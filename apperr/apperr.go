@@ -161,6 +161,19 @@ func PermissionDenied(code, message string) *Error {
 	return New(KindPermissionDenied, code, message)
 }
 
+// TooLarge declares a KindTooLarge error.
+func TooLarge(code, message string) *Error { return New(KindTooLarge, code, message) }
+
+// ResourceExhausted declares a KindResourceExhausted error: a quota or a
+// rate limit ran out ("the plan's renders for this month are used up").
+// Over HTTP it answers 429.
+func ResourceExhausted(code, message string) *Error {
+	return New(KindResourceExhausted, code, message)
+}
+
+// Unavailable declares a KindUnavailable error.
+func Unavailable(code, message string) *Error { return New(KindUnavailable, code, message) }
+
 // Internal declares a KindInternal error with a message of its own, for a
 // failure worth naming ("could not issue the token"). Unnamed failures need
 // no declaration: From turns them into ErrInternal.

@@ -4,6 +4,10 @@ All notable changes to `github.com/imlargo/medusa/auth`. The format follows [Kee
 
 ## [Unreleased]
 
+### Added
+
+- `auth.AsBearer(prefix)`, an option of `APIKeys`: the key is also read from `Authorization: Bearer`. With a prefix, only bearer tokens that start with it are looked up as keys, so API keys and JWTs can share a route.
+
 ## [0.3.0] - 2026-11-28
 
 ### Added

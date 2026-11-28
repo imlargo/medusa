@@ -127,3 +127,21 @@ func TestDeclaredListsEveryDeclarationOnceSortedByCode(t *testing.T) {
 		t.Errorf("Declared() = %v, want [%v %v]", got, a, b)
 	}
 }
+
+// Each constructor declares its kind, which is what picks the HTTP status.
+func TestConstructorsDeclareTheirKind(t *testing.T) {
+	tests := []struct {
+		err  *apperr.Error
+		kind apperr.Kind
+	}{
+		{apperr.ResourceExhausted("constructors.quota_used_up", "the plan's quota is used up"), apperr.KindResourceExhausted},
+		{apperr.TooLarge("constructors.file_too_large", "the file is too large"), apperr.KindTooLarge},
+		{apperr.Unavailable("constructors.renderer_down", "the renderer is not available"), apperr.KindUnavailable},
+	}
+
+	for _, tt := range tests {
+		if got := tt.err.Kind(); got != tt.kind {
+			t.Errorf("%s has kind %s, want %s", tt.err.Code(), got, tt.kind)
+		}
+	}
+}
