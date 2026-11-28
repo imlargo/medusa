@@ -306,7 +306,7 @@ Every module (the core and each battery) is versioned and released on its own, w
 - Only a table's owner writes it. A feature never imports another feature's `internal/db`, which the compiler refuses, and never writes its tables in its own queries, which CI refuses.
 - Never send `err.Error()` to a client. Declare an error for the case, or let it become `server.internal`.
 - Features depend on each other in one direction (`account` imports `user`). When two features need each other, the shared part is a third feature, or one publishes an event the other subscribes to. Writes across features share a `store.WithTx`.
-- Calls to other services go through `httpclient`, one client per service, never `http.DefaultClient`: it has no timeout. A dependency's rejection (`*httpclient.StatusError`) is handled where it is made or it becomes a 500; never forward a dependency's status or body to a client.
+- Calls to other services go through `httpclient`, one client per service, never `http.DefaultClient`: it has no timeout. A client that sends requests to URLs someone else chose (a presigned upload, a callback) is built with `httpclient.WithNoRedirects()`. A dependency's rejection (`*httpclient.StatusError`) is handled where it is made or it becomes a 500; never forward a dependency's status or body to a client.
 - Every goroutine has an owner that stops and waits for it: a `job`, a `lifecycle.Server`, or a function that waits before returning.
 - A job is enqueued, and an event published, in the transaction of the write that causes it (`tx.Enqueue`, `tx.Publish`), never after the commit: a crash in between would lose it. Handlers and subscribers are safe to run twice.
 - Split a package by feature before it reaches about 50 files.

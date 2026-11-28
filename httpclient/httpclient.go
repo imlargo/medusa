@@ -19,11 +19,16 @@
 //	if statusErr, ok := errors.AsType[*httpclient.StatusError](err); ok && statusErr.Status == http.StatusNotFound { ... }
 //
 // A failure that is the other service's (it cannot be reached, it timed out,
-// it answered 429, 502, 503 or 504) is [ErrUnavailable] with the detail as
-// its cause, so a handler that returns it answers 503 instead of 500. Any
+// it answered 429, 500, 502, 503 or 504) is [ErrUnavailable] with the detail
+// as its cause, so a handler that returns it answers 503 instead of 500. Any
 // other status is returned as the *StatusError alone: a 400 or a 404 from a
 // dependency is this service's bug or this service's decision, and only the
-// caller knows which, so left unhandled it becomes a 500.
+// caller knows which, so left unhandled it becomes a 500. [WithRetryOn]
+// changes which statuses count as the other service's failure.
+//
+// Errors name the method, the host and the path of the request, never its
+// query string or the user in its URL: in a presigned URL those are the
+// credential, and errors end up in logs.
 //
 // # What is retried
 //
@@ -31,17 +36,27 @@
 // Idempotency-Key header, are retried on the failures listed above, waiting
 // longer each time and honoring Retry-After. A POST without that header is
 // never retried: the first attempt may have been applied.
+//
+// # Redirects
+//
+// Redirects are followed as net/http does: up to ten, with the body sent
+// again on 307 and 308, and a POST turned into a GET on 301, 302 and 303. A
+// client that sends requests to URLs someone else chose should not follow
+// them: [WithNoRedirects] returns the 3xx as a *StatusError, and
+// [WithCheckRedirect] decides for each one.
 package httpclient
 
 import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math/rand/v2"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -88,6 +103,8 @@ var ErrUnavailable = apperr.New(apperr.KindUnavailable, "upstream.unavailable", 
 // StatusError is a response with a status outside 2xx.
 type StatusError struct {
 	Method string
+
+	// URL is the request's URL without its query string or user.
 	URL    string
 	Status int
 
@@ -112,6 +129,19 @@ type Client struct {
 	maxBytes int64
 	retries  int
 	backoff  time.Duration
+	retryOn  []int
+}
+
+// DefaultRetryOn returns the statuses that mean "not now" rather than "no":
+// 429, 500, 502, 503 and 504. It is the set [WithRetryOn] replaces.
+func DefaultRetryOn() []int {
+	return []int{
+		http.StatusTooManyRequests,
+		http.StatusInternalServerError,
+		http.StatusBadGateway,
+		http.StatusServiceUnavailable,
+		http.StatusGatewayTimeout,
+	}
 }
 
 // Option configures a Client.
@@ -126,6 +156,7 @@ func New(opts ...Option) *Client {
 		maxBytes: DefaultMaxResponseBytes,
 		retries:  DefaultRetries,
 		backoff:  DefaultBackoff,
+		retryOn:  DefaultRetryOn(),
 	}
 	for _, opt := range opts {
 		opt(c)
@@ -171,6 +202,34 @@ func WithBackoff(d time.Duration) Option {
 	return func(c *Client) { c.backoff = d }
 }
 
+// WithRetryOn replaces the statuses that are the other service's failure:
+// a request that is safe to repeat is retried on them, and the error is
+// [ErrUnavailable]. The default is [DefaultRetryOn]. Leave out 500 for a
+// service whose 500 means the request itself can never succeed:
+//
+//	httpclient.WithRetryOn(429, 502, 503, 504)
+func WithRetryOn(statuses ...int) Option {
+	return func(c *Client) { c.retryOn = statuses }
+}
+
+// WithNoRedirects stops the client from following redirects: a 3xx is
+// returned as a *[StatusError], with the Location in its Header. Use it when
+// the URL comes from someone else (a presigned upload, a callback), so that
+// a host allowed by the caller cannot send the request, and its body,
+// somewhere else.
+func WithNoRedirects() Option {
+	return WithCheckRedirect(func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse })
+}
+
+// WithCheckRedirect decides whether each redirect is followed, as
+// http.Client.CheckRedirect does: req is the request about to be sent and
+// via the ones already made. An error stops the call and is returned as the
+// cause of [ErrUnavailable]; http.ErrUseLastResponse returns the 3xx as a
+// *[StatusError] instead.
+func WithCheckRedirect(check func(req *http.Request, via []*http.Request) error) Option {
+	return func(c *Client) { c.http.CheckRedirect = check }
+}
+
 // WithTransport replaces the transport, for a proxy, custom TLS or tracing.
 func WithTransport(rt http.RoundTripper) Option {
 	return func(c *Client) { c.http.Transport = rt }
@@ -193,15 +252,15 @@ func (c *Client) Do(req *http.Request) (*http.Response, error) {
 			if ctx.Err() != nil {
 				// The caller gave up or ran out of time: its own outcome,
 				// not the other service's.
-				return nil, fmt.Errorf("%s %s: %w", req.Method, req.URL, ctx.Err())
+				return nil, fmt.Errorf("%s %s: %w", req.Method, safeURL(req.URL), ctx.Err())
 			}
-			err = ErrUnavailable.WithCause(fmt.Errorf("%s %s: %w", req.Method, req.URL, err))
+			err = ErrUnavailable.WithCause(fmt.Errorf("%s %s: %w", req.Method, safeURL(req.URL), withoutURL(err)))
 		case resp.StatusCode >= 200 && resp.StatusCode < 300:
 			resp.Body = http.MaxBytesReader(nil, resp.Body, c.maxBytes)
 			return resp, nil
 		default:
 			statusErr := newStatusError(req, resp)
-			if !isUnavailable(resp.StatusCode) {
+			if !slices.Contains(c.retryOn, resp.StatusCode) {
 				return nil, statusErr
 			}
 			wait = retryAfter(resp.Header)
@@ -261,7 +320,7 @@ func (c *Client) JSON(ctx context.Context, method, path string, in, out any) err
 		return nil
 	}
 	if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
-		return fmt.Errorf("%s %s: decode response: %w", req.Method, req.URL, err)
+		return fmt.Errorf("%s %s: decode response: %w", req.Method, safeURL(req.URL), err)
 	}
 	return nil
 }
@@ -307,21 +366,27 @@ func newStatusError(req *http.Request, resp *http.Response) *StatusError {
 
 	return &StatusError{
 		Method: req.Method,
-		URL:    req.URL.Redacted(),
+		URL:    safeURL(req.URL),
 		Status: resp.StatusCode,
 		Body:   body,
 		Header: resp.Header,
 	}
 }
 
-// isUnavailable reports whether a status is the other service saying "not
-// now" rather than "no".
-func isUnavailable(status int) bool {
-	switch status {
-	case http.StatusTooManyRequests, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
-		return true
+// safeURL is u as it may appear in an error or a log: without its query
+// string, fragment and user, any of which may be a credential.
+func safeURL(u *url.URL) string {
+	safe := url.URL{Scheme: u.Scheme, Host: u.Host, Path: u.Path}
+	return safe.String()
+}
+
+// withoutURL unwraps the *url.Error that net/http returns, whose message
+// repeats the whole URL, and keeps what went wrong.
+func withoutURL(err error) error {
+	if urlErr, ok := errors.AsType[*url.Error](err); ok {
+		return urlErr.Err
 	}
-	return false
+	return err
 }
 
 // canRetry reports whether sending req again cannot apply it twice, and its
