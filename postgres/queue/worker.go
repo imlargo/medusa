@@ -6,9 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"math/rand/v2"
 	"os"
 	"runtime/debug"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -60,13 +62,55 @@ type Job struct {
 
 	EnqueuedAt time.Time
 
-	leaseToken string
+	// Key is the key the job was enqueued with, through Unique or
+	// UniqueWhileActive. Empty when it had none.
+	Key string
+
+	// LeaseToken identifies this claim of the job. It is new on every claim,
+	// also when the job is released or retried, so it tells this run from
+	// any other: store it with the run's side effects to fence them, or ask
+	// [Client.HoldsLease]. Empty in a give-up hook reached through the
+	// reaper, where no run holds the job.
+	LeaseToken string
+
+	claimedAt time.Time
 }
 
 // HandlerFunc runs a job. An error sends the job back to be retried; a
-// [Permanent] one fails it at once. It must return when ctx is canceled: the
-// worker is stopping, or the job's lease was lost and another worker has it.
+// [Permanent] one fails it at once.
+//
+// It must return when ctx is canceled. That happens when the worker is
+// stopping, and when the job's lease is lost: another worker has the job, or
+// the lease could not be renewed, because the database is unreachable, for
+// long enough that it is about to expire. context.Cause(ctx) is then
+// [ErrLeaseLost]. A handler that keeps working after that races the run that
+// takes the job over.
 type HandlerFunc func(ctx context.Context, job *Job) error
+
+// ErrLeaseLost is the cause a handler's context is canceled with when its
+// job's lease is gone. The run's outcome is not recorded.
+var ErrLeaseLost = errors.New("queue: the job's lease was lost")
+
+// ErrLeaseExpired is the error a give-up hook receives for a job whose
+// worker died, or lost the database, on its last attempt.
+var ErrLeaseExpired = errors.New("queue: " + leaseExpiredMessage)
+
+// GiveUpFunc is told that a job was failed for good: it ran out of attempts,
+// failed with a [Permanent] error, or its worker died on its last attempt
+// (cause is then [ErrLeaseExpired], and job.LeaseToken is empty).
+//
+// It runs inside the transaction that marks the job failed, which ctx
+// carries: a write made through postgres.ConnFrom(ctx, pool), or a job
+// enqueued with EnqueueTx on that connection, commits with the job's failure
+// or not at all. If it returns an error the transaction rolls back, the job
+// stays as it was, and the hook is called again when the reaper next gives
+// the job up, about one lease later.
+//
+// Keep it short and inside the database: no network calls. The job's row is
+// locked while it runs, and it may run in a worker that has no handler for
+// the job's kind. ctx is not the handler's: it carries nothing WithJobContext
+// adds.
+type GiveUpFunc func(ctx context.Context, job *Job, cause error) error
 
 type handler struct {
 	fn       HandlerFunc
@@ -106,6 +150,13 @@ func Permanent(err error) error {
 	return &permanentError{err: err}
 }
 
+// IsPermanent reports whether err, or an error it wraps, was marked with
+// [Permanent].
+func IsPermanent(err error) bool {
+	_, permanent := errors.AsType[*permanentError](err)
+	return permanent
+}
+
 // Queues names the queues a worker serves and how many jobs of each it runs
 // at once.
 type Queues map[string]int
@@ -128,6 +179,7 @@ type Worker struct {
 	backoff      func(attempt int) time.Duration
 	jobContext   func(ctx context.Context, job *Job) context.Context
 	onFinish     func(ctx context.Context, job *Job, took time.Duration, err error)
+	onGiveUp     GiveUpFunc
 
 	started   atomic.Bool
 	stopLoops context.CancelFunc
@@ -163,7 +215,9 @@ func WithPollInterval(d time.Duration) WorkerOption {
 
 // WithLease sets how long a claim lasts without being renewed. The worker
 // renews it three times per lease, so a lease only expires when the worker
-// is gone or cannot reach the database.
+// is gone or cannot reach the database. In the second case the handler's
+// context is canceled after two thirds of the lease without a renewal,
+// before another worker can take the job.
 func WithLease(d time.Duration) WorkerOption {
 	return func(w *Worker) { w.lease = d }
 }
@@ -201,6 +255,18 @@ func WithJobContext(fn func(ctx context.Context, job *Job) context.Context) Work
 // job.MaxAttempts to report only the last.
 func WithOnFinish(fn func(ctx context.Context, job *Job, took time.Duration, err error)) WorkerOption {
 	return func(w *Worker) { w.onFinish = fn }
+}
+
+// WithOnGiveUp is called when a job of this worker's queues is failed for
+// good, in the transaction that fails it. It is where an application that
+// keeps its own record of a job's work ends that record, so none is left
+// "running" for a job that will never run again. See [GiveUpFunc].
+//
+// A job is given up by the worker that ran its last attempt or, when that
+// worker died, by any worker that serves its queue: give every worker of a
+// queue the same hook.
+func WithOnGiveUp(fn GiveUpFunc) WorkerOption {
+	return func(w *Worker) { w.onGiveUp = fn }
 }
 
 // Worker builds a worker for queues. Register every handler before starting
@@ -435,8 +501,8 @@ func (w *Worker) run(jobsCtx context.Context, job *Job) {
 		return
 	}
 
-	ctx, cancel := context.WithCancel(w.jobContext(jobsCtx, job))
-	defer cancel()
+	ctx, cancel := context.WithCancelCause(w.jobContext(jobsCtx, job))
+	defer cancel(nil)
 	if h.timeout > 0 {
 		var cancelTimeout context.CancelFunc
 		ctx, cancelTimeout = context.WithTimeout(ctx, h.timeout)
@@ -462,7 +528,7 @@ func (w *Worker) run(jobsCtx context.Context, job *Job) {
 	err := w.call(ctx, h.fn, job)
 	took := time.Since(start)
 
-	cancel()
+	cancel(nil)
 	<-heartbeatDone
 	w.onFinish(ctx, job, took, err)
 
@@ -478,10 +544,10 @@ func (w *Worker) run(jobsCtx context.Context, job *Job) {
 		w.logger.Info("queue job released on shutdown", attrs...)
 		w.record(job, func(ctx context.Context) (bool, error) { return w.client.release(ctx, job, 0) })
 	default:
-		_, permanent := errors.AsType[*permanentError](err)
+		permanent := IsPermanent(err)
 		w.logger.Error("queue job failed", append(attrs, slog.Any("error", err), slog.Bool("permanent", permanent))...)
 		w.record(job, func(ctx context.Context) (bool, error) {
-			return w.client.fail(ctx, job, err, permanent, w.backoff(job.Attempt))
+			return w.client.fail(ctx, job, err, permanent, w.backoff(job.Attempt), w.onGiveUp)
 		})
 	}
 }
@@ -512,10 +578,16 @@ func (w *Worker) call(ctx context.Context, fn HandlerFunc, job *Job) (err error)
 }
 
 // heartbeat renews the job's lease until ctx ends, and cancels the run when
-// the lease is gone.
-func (w *Worker) heartbeat(ctx context.Context, job *Job, lost *atomic.Bool, cancel context.CancelFunc) {
-	ticker := time.NewTicker(w.lease / 3)
+// the lease is gone: another worker has the job, or no renewal got through
+// for so long that the lease is about to expire.
+func (w *Worker) heartbeat(ctx context.Context, job *Job, lost *atomic.Bool, cancel context.CancelCauseFunc) {
+	interval := w.lease / 3
+	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
+
+	// When the lease was last known to be extended, measured before the
+	// request that did it, so it is never later than the database's own.
+	renewed := job.claimedAt
 
 	for {
 		select {
@@ -524,16 +596,32 @@ func (w *Worker) heartbeat(ctx context.Context, job *Job, lost *atomic.Bool, can
 		case <-ticker.C:
 		}
 
-		owned, err := w.client.renew(ctx, job, w.lease)
-		if err != nil {
-			// The database is unreachable: keep trying until the lease
-			// expires there, where another worker's reaper decides.
-			continue
-		}
-		if !owned {
+		attempt := time.Now()
+		// Bounded, so a connection that hangs cannot outlast the lease.
+		renewCtx, cancelRenew := context.WithTimeout(ctx, interval)
+		owned, err := w.client.renew(renewCtx, job, w.lease)
+		cancelRenew()
+
+		switch {
+		case err != nil:
+			if ctx.Err() != nil {
+				return
+			}
+			// The database is unreachable. One more failed renewal would
+			// end past the lease, where another worker may already have the
+			// job: stop the handler while the job is still this worker's.
+			if time.Since(renewed) >= 2*interval {
+				w.logger.ErrorContext(ctx, "queue could not renew a job's lease; stopping its handler", slog.Int64("job", job.ID), slog.Any("error", err))
+				lost.Store(true)
+				cancel(ErrLeaseLost)
+				return
+			}
+		case !owned:
 			lost.Store(true)
-			cancel()
+			cancel(ErrLeaseLost)
 			return
+		default:
+			renewed = attempt
 		}
 	}
 }
@@ -554,8 +642,8 @@ func (w *Worker) record(job *Job, write func(ctx context.Context) (bool, error))
 	}
 }
 
-// maintain does the work no single job owns: returning jobs whose worker
-// died, deleting old finished jobs, and enqueueing periodic ones.
+// maintain does the work no single job owns: recovering the jobs of this
+// worker's queues whose worker died, deleting old finished jobs, and enqueueing periodic ones.
 func (w *Worker) maintain(ctx context.Context) {
 	reap := time.NewTicker(w.lease / 2)
 	defer reap.Stop()
@@ -575,10 +663,12 @@ func (w *Worker) maintain(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-reap.C:
-			if n, err := w.client.reap(ctx); err != nil {
+			requeued, givenUp, err := w.client.reap(ctx, slices.Collect(maps.Keys(w.queues)), w.onGiveUp)
+			if err != nil {
 				w.logger.ErrorContext(ctx, "queue reaper failed", slog.Any("error", err))
-			} else if n > 0 {
-				w.logger.WarnContext(ctx, "queue recovered jobs whose lease expired", slog.Int64("jobs", n))
+			}
+			if requeued+givenUp > 0 {
+				w.logger.WarnContext(ctx, "queue recovered jobs whose lease expired", slog.Int64("requeued", requeued), slog.Int64("failed", givenUp))
 			}
 		case <-clean.C:
 			if w.retention > 0 {

@@ -213,7 +213,9 @@ flowchart LR
 
 - **Enqueued with its cause.** `store.Enqueue` inside `store.WithTx` adds the job in the transaction of the write, so a job exists exactly when its cause is committed.
 - **One worker at a time.** A worker claims a job under a lease it renews while the handler runs. Any number of worker replicas share the queues.
-- **A dead worker loses its jobs.** When a lease expires, another worker's reaper puts the job back, or fails it if its attempts are spent. The interrupted run counts as an attempt.
+- **A dead worker loses its jobs.** When a lease expires, the reaper of another worker of the same queue puts the job back, or fails it if its attempts are spent. The interrupted run counts as an attempt.
+- **A worker cut off from the database stops its handlers.** After two thirds of a lease without a renewal the handler's context is canceled, before another worker can take the job.
+- **The application is told when a job is given up,** in the transaction that fails it (`queue.WithOnGiveUp`), whether its last attempt failed or its worker died.
 - **Retries.** A handler's error sends the job back after a growing wait (5 s, 10 s, 20 s... up to 10 minutes). Out of attempts (3 by default), it stays in `medusa_jobs` as `failed` with its `last_error`.
 - **At least once.** A job can run twice, so handlers are safe to repeat.
 - **The request ID follows.** A job keeps the ID of the request that enqueued it, and the worker's logs carry it. From there it goes on: `httpclient` and `webhook.Signer` send it as `X-Request-ID`, and the service that receives it adopts it, so one ID joins the logs of a request, its jobs, the calls they make and the callbacks that come back. A scheduled job, which no request caused, starts an ID of its own.
