@@ -3,7 +3,9 @@ package queue
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -11,8 +13,10 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/imlargo/medusa/postgres"
 	"github.com/imlargo/medusa/postgres/pgtest"
 )
 
@@ -301,8 +305,8 @@ func TestAnExpiredLeaseIsTakenOverAndItsOldHolderIsFencedOut(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if n, err := c.reap(ctx); err != nil || n != 1 {
-		t.Fatalf("reap() = %d, %v, want 1", n, err)
+	if n, _, err := c.reap(ctx, []string{DefaultQueue}, nil); err != nil || n != 1 {
+		t.Fatalf("reap() = %d, %v, want 1 job requeued", n, err)
 	}
 	taken, err := c.claim(ctx, DefaultQueue, 1, "healthy", time.Minute)
 	if err != nil || len(taken) != 1 || taken[0].Attempt != 2 {
@@ -338,8 +342,8 @@ func TestAnInterruptedJobWithOneAttemptFails(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, err := c.reap(ctx); err != nil {
-		t.Fatal(err)
+	if _, n, err := c.reap(ctx, []string{DefaultQueue}, nil); err != nil || n != 1 {
+		t.Fatalf("reap() = %d, %v, want 1 job given up", n, err)
 	}
 	if row := readJob(t, pool, id); row.status != "failed" || row.lastError == "" {
 		t.Errorf("job = %+v, want it failed with a reason", row)
@@ -719,5 +723,364 @@ func TestAWorkerMakesUpTheLatestSlotItsDowntimeMissed(t *testing.T) {
 	}
 	if lateJobs != 0 {
 		t.Errorf("jobs made up outside the window = %d, want 0", lateJobs)
+	}
+}
+
+// mirror is an application table that follows a job's state, as a service
+// that shows the job to its users would keep.
+func createMirror(t *testing.T, pool *pgxpool.Pool) {
+	t.Helper()
+	if _, err := pool.Exec(t.Context(), "CREATE TABLE mirror (job_key text PRIMARY KEY, state text NOT NULL, reason text NOT NULL DEFAULT '')"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func mirrorState(t *testing.T, pool *pgxpool.Pool, key string) string {
+	t.Helper()
+	var state string
+	if err := pool.QueryRow(t.Context(), "SELECT state FROM mirror WHERE job_key = $1", key).Scan(&state); err != nil {
+		t.Fatalf("read mirror %s: %v", key, err)
+	}
+	return state
+}
+
+// The application hears of a job that is given up in the transaction that
+// fails it: its own record and a follow-up job change with the job, and it
+// is told once, on the last attempt only.
+func TestGivingAJobUpTellsTheApplicationInTheSameTransaction(t *testing.T) {
+	t.Parallel()
+	c, pool := newClient(t)
+	createMirror(t, pool)
+	ctx := t.Context()
+
+	if _, err := pool.Exec(ctx, "INSERT INTO mirror (job_key, state) VALUES ('render:7', 'running')"); err != nil {
+		t.Fatal(err)
+	}
+
+	var (
+		mu    sync.Mutex
+		calls []Job
+		cause error
+	)
+	worker := fastWorker(c, Queues{DefaultQueue: 1}, WithOnGiveUp(func(ctx context.Context, job *Job, err error) error {
+		mu.Lock()
+		calls, cause = append(calls, *job), err
+		mu.Unlock()
+
+		conn := postgres.ConnFrom(ctx, pool)
+		if _, err := conn.Exec(ctx, "UPDATE mirror SET state = 'failed', reason = $2 WHERE job_key = $1", job.Key, err.Error()); err != nil {
+			return err
+		}
+		_, _, err = c.EnqueueTx(ctx, conn, "notify", job.Key, In("callbacks"))
+		return err
+	}))
+	failure := errors.New("the renderer crashed")
+	worker.Handle("render", func(context.Context, *Job) error { return failure })
+	startWorker(t, worker)
+
+	id, _, err := c.Enqueue(ctx, "render", receipt{OrderID: 7}, Unique("render:7"), MaxAttempts(2))
+	if err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the job to be given up", func() bool { return readJob(t, pool, id).status == "failed" })
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(calls) != 1 {
+		t.Fatalf("the hook ran %d times, want once, on the last attempt", len(calls))
+	}
+	got := calls[0]
+	if got.ID != id || got.Kind != "render" || got.Key != "render:7" || got.Attempt != 2 || string(got.Payload) != `{"order_id": 7}` && string(got.Payload) != `{"order_id":7}` {
+		t.Errorf("the hook got %+v, want the job with its kind, key, payload and attempt 2", got)
+	}
+	if !errors.Is(cause, failure) {
+		t.Errorf("the hook got cause %v, want the handler's error", cause)
+	}
+	if state := mirrorState(t, pool, "render:7"); state != "failed" {
+		t.Errorf("mirror = %q, want failed", state)
+	}
+	var callbacks int
+	if err := pool.QueryRow(ctx, "SELECT count(*) FROM medusa_jobs WHERE kind = 'notify' AND queue = 'callbacks'").Scan(&callbacks); err != nil || callbacks != 1 {
+		t.Errorf("callback jobs = %d, %v, want the one the hook enqueued", callbacks, err)
+	}
+}
+
+// A hook that fails undoes the give-up, and what it wrote with it. The job
+// is not lost: the reaper gives it up again when its lease expires.
+func TestAFailingGiveUpHookRollsBackAndIsCalledAgainByTheReaper(t *testing.T) {
+	t.Parallel()
+	c, pool := newClient(t)
+	createMirror(t, pool)
+	ctx := t.Context()
+
+	if _, err := pool.Exec(ctx, "INSERT INTO mirror (job_key, state) VALUES ('render:8', 'running')"); err != nil {
+		t.Fatal(err)
+	}
+	id, _, _ := c.Enqueue(ctx, "render", nil, UniqueWhileActive("render:8"), MaxAttempts(1))
+	claimed, err := c.claim(ctx, DefaultQueue, 1, "w", time.Minute)
+	if err != nil || len(claimed) != 1 {
+		t.Fatalf("claim() = %v, %v", jobIDs(claimed), err)
+	}
+
+	broken := errors.New("the mirror is locked")
+	failing := func(ctx context.Context, job *Job, _ error) error {
+		if _, err := postgres.ConnFrom(ctx, pool).Exec(ctx, "UPDATE mirror SET state = 'failed' WHERE job_key = $1", job.Key); err != nil {
+			return err
+		}
+		return broken
+	}
+	if _, err := c.fail(ctx, claimed[0], errors.New("boom"), false, 0, failing); !errors.Is(err, broken) {
+		t.Fatalf("fail() with a failing hook = %v, want the hook's error", err)
+	}
+	if row := readJob(t, pool, id); row.status != "running" {
+		t.Errorf("job = %+v, want it still running: the give-up was rolled back", row)
+	}
+	if state := mirrorState(t, pool, "render:8"); state != "running" {
+		t.Errorf("mirror = %q, want the hook's write rolled back", state)
+	}
+
+	// Its lease expires, and a worker that never registered the kind reaps it.
+	if _, err := pool.Exec(ctx, "UPDATE medusa_jobs SET lease_expires = now() - interval '1 second' WHERE id = $1", id); err != nil {
+		t.Fatal(err)
+	}
+	var reaped Job
+	var cause error
+	working := func(ctx context.Context, job *Job, err error) error {
+		reaped, cause = *job, err
+		_, execErr := postgres.ConnFrom(ctx, pool).Exec(ctx, "UPDATE mirror SET state = 'failed' WHERE job_key = $1", job.Key)
+		return execErr
+	}
+
+	// A worker of another queue leaves it alone: it does not have the hook.
+	if _, n, err := c.reap(ctx, []string{"other"}, working); err != nil || n != 0 {
+		t.Fatalf("reap() by a worker of another queue = %d, %v, want nothing given up", n, err)
+	}
+	if _, n, err := c.reap(ctx, []string{DefaultQueue}, working); err != nil || n != 1 {
+		t.Fatalf("reap() = %d, %v, want 1 job given up", n, err)
+	}
+
+	if reaped.ID != id || reaped.Key != "render:8" || reaped.Kind != "render" || reaped.Attempt != 1 || !errors.Is(cause, ErrLeaseExpired) {
+		t.Errorf("the hook got %+v with %v, want the job and ErrLeaseExpired", reaped, cause)
+	}
+	if row := readJob(t, pool, id); row.status != "failed" {
+		t.Errorf("job = %+v, want failed", row)
+	}
+	if state := mirrorState(t, pool, "render:8"); state != "failed" {
+		t.Errorf("mirror = %q, want failed", state)
+	}
+}
+
+// renewFails is a connection whose lease renewals fail while broken is set,
+// as they do when the worker loses the database.
+type renewFails struct {
+	postgres.Conn
+	broken atomic.Bool
+}
+
+func (c *renewFails) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
+	if c.broken.Load() && strings.Contains(sql, "SET lease_expires") {
+		return pgconn.CommandTag{}, errors.New("connection refused")
+	}
+	return c.Conn.Exec(ctx, sql, args...)
+}
+
+// A worker cut off from the database cannot know whether it still has the
+// job. Its handler is stopped before the lease runs out, so it is not still
+// working when another worker takes the job over.
+func TestAHandlerIsCanceledWhenItsLeaseCannotBeRenewed(t *testing.T) {
+	t.Parallel()
+
+	pool := pgtest.New(t, noMigrations)
+	if err := Install(t.Context(), pool); err != nil {
+		t.Fatal(err)
+	}
+	conn := &renewFails{Conn: pool}
+	conn.broken.Store(true)
+	c := New(conn)
+
+	const lease = 1500 * time.Millisecond
+	type stop struct {
+		cause error
+		after time.Duration
+	}
+	stopped := make(chan stop, 1)
+	worker := fastWorker(c, Queues{DefaultQueue: 1}, WithLease(lease))
+	worker.Handle("upload", func(ctx context.Context, _ *Job) error {
+		if !conn.broken.Load() {
+			return nil // the run that takes over
+		}
+		start := time.Now()
+		<-ctx.Done()
+		stopped <- stop{cause: context.Cause(ctx), after: time.Since(start)}
+		conn.broken.Store(false)
+		return ctx.Err()
+	})
+	startWorker(t, worker)
+
+	id, _, err := c.Enqueue(t.Context(), "upload", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	select {
+	case got := <-stopped:
+		if !errors.Is(got.cause, ErrLeaseLost) {
+			t.Errorf("the handler's context ended with %v, want ErrLeaseLost", got.cause)
+		}
+		if got.after >= lease {
+			t.Errorf("the handler was stopped after %v, want before its %v lease ran out", got.after, lease)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the handler kept running although its lease could not be renewed")
+	}
+
+	// The job is not lost: its lease expires and it runs again.
+	eventually(t, "the job to run again and succeed", func() bool { return readJob(t, pool, id).status == "succeeded" })
+}
+
+// Each claim has a token of its own, which is how a run tells itself from
+// the one that replaced it.
+func TestTheLeaseTokenChangesOnEveryClaimAndFencesTheOldRun(t *testing.T) {
+	t.Parallel()
+	c, pool := newClient(t)
+	ctx := t.Context()
+
+	id, _, _ := c.Enqueue(ctx, "k", nil)
+	first, err := c.claim(ctx, DefaultQueue, 1, "a", time.Minute)
+	if err != nil || len(first) != 1 || first[0].LeaseToken == "" {
+		t.Fatalf("claim() = %v, %v, want a job with a lease token", jobIDs(first), err)
+	}
+	if held, err := c.HoldsLease(ctx, first[0]); err != nil || !held {
+		t.Errorf("HoldsLease() by the holder = %v, %v, want true", held, err)
+	}
+
+	// Released and claimed again: the attempt number repeats, the token does not.
+	if _, err := c.release(ctx, first[0], 0); err != nil {
+		t.Fatal(err)
+	}
+	second, err := c.claim(ctx, DefaultQueue, 1, "b", time.Minute)
+	if err != nil || len(second) != 1 {
+		t.Fatalf("second claim() = %v, %v", jobIDs(second), err)
+	}
+	if second[0].Attempt != first[0].Attempt {
+		t.Fatalf("attempt = %d then %d, want the same after a release", first[0].Attempt, second[0].Attempt)
+	}
+	if second[0].LeaseToken == first[0].LeaseToken {
+		t.Error("the lease token is the same after a new claim")
+	}
+
+	if held, err := c.HoldsLease(ctx, first[0]); err != nil || held {
+		t.Errorf("HoldsLease() by the old run = %v, %v, want false", held, err)
+	}
+
+	// Inside a transaction the answer holds until it ends: the job cannot be
+	// reaped in between, even with its lease expired.
+	if _, err := pool.Exec(ctx, "UPDATE medusa_jobs SET lease_expires = now() - interval '1 second' WHERE id = $1", id); err != nil {
+		t.Fatal(err)
+	}
+	err = postgres.Transact(ctx, pool, func(ctx context.Context) error {
+		if held, err := c.HoldsLease(ctx, second[0]); err != nil || !held {
+			t.Errorf("HoldsLease() in a transaction = %v, %v, want true", held, err)
+		}
+		if requeued, _, err := c.reap(context.WithoutCancel(t.Context()), []string{DefaultQueue}, nil); err != nil || requeued != 0 {
+			t.Errorf("reap() while the lease is being checked = %d, %v, want the job skipped", requeued, err)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCancelRemovesAJobThatHasNotStarted(t *testing.T) {
+	t.Parallel()
+	c, pool := newClient(t)
+	ctx := t.Context()
+
+	if _, _, err := c.Enqueue(ctx, "render", nil, Unique("render:1"), After(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if canceled, err := c.Cancel(ctx, "render:1"); err != nil || !canceled {
+		t.Fatalf("Cancel() of a waiting job = %v, %v, want true", canceled, err)
+	}
+	if canceled, err := c.Cancel(ctx, "render:1"); err != nil || canceled {
+		t.Errorf("Cancel() again = %v, %v, want false", canceled, err)
+	}
+	// The key is free.
+	if _, enqueued, err := c.Enqueue(ctx, "render", nil, Unique("render:1")); err != nil || !enqueued {
+		t.Errorf("Enqueue() with the canceled job's key = %v, %v, want it accepted", enqueued, err)
+	}
+
+	// A job that has started is not canceled.
+	running, _, _ := c.Enqueue(ctx, "render", nil, UniqueWhileActive("render:2"))
+	if _, err := c.claim(ctx, DefaultQueue, 2, "w", time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	if canceled, err := c.Cancel(ctx, "render:2"); err != nil || canceled {
+		t.Errorf("Cancel() of a running job = %v, %v, want false", canceled, err)
+	}
+	if row := readJob(t, pool, running); row.status != "running" {
+		t.Errorf("job = %+v, want it untouched", row)
+	}
+
+	// Canceled with the change that makes it pointless, or not at all.
+	if _, _, err := c.Enqueue(ctx, "render", nil, Unique("render:3"), After(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	rollback := errors.New("rollback")
+	err := postgres.Transact(ctx, pool, func(ctx context.Context) error {
+		if canceled, err := c.Cancel(ctx, "render:3"); err != nil || !canceled {
+			t.Errorf("Cancel() in a transaction = %v, %v, want true", canceled, err)
+		}
+		return rollback
+	})
+	if !errors.Is(err, rollback) {
+		t.Fatal(err)
+	}
+	if _, enqueued, _ := c.Enqueue(ctx, "render", nil, Unique("render:3")); enqueued {
+		t.Error("the job canceled in a rolled back transaction is gone, want it kept")
+	}
+}
+
+func TestStatusReportsJobsByID(t *testing.T) {
+	t.Parallel()
+	c, _ := newClient(t)
+	ctx := t.Context()
+
+	waiting, _, _ := c.Enqueue(ctx, "k", nil, After(time.Hour))
+	failing, _, _ := c.Enqueue(ctx, "k", nil, MaxAttempts(1))
+	claimed, err := c.claim(ctx, DefaultQueue, 1, "w", time.Minute)
+	if err != nil || len(claimed) != 1 {
+		t.Fatalf("claim() = %v, %v", jobIDs(claimed), err)
+	}
+	if _, err := c.fail(ctx, claimed[0], errors.New("boom"), false, 0, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	const missing = 1 << 40
+	statuses, err := c.Status(ctx, waiting, failing, missing)
+	if err != nil {
+		t.Fatalf("Status() = %v", err)
+	}
+	if len(statuses) != 2 {
+		t.Errorf("Status() returned %d jobs, want the 2 that exist", len(statuses))
+	}
+	if got := statuses[waiting]; got.State != StateQueued || got.Attempts != 0 {
+		t.Errorf("waiting job = %+v, want queued with no attempts", got)
+	}
+	if got := statuses[failing]; got.State != StateFailed || got.Attempts != 1 || got.LastError != "boom" {
+		t.Errorf("failed job = %+v, want failed after 1 attempt with its error", got)
+	}
+}
+
+func TestIsPermanent(t *testing.T) {
+	t.Parallel()
+
+	cause := errors.New("no such order")
+	if !IsPermanent(Permanent(cause)) || !IsPermanent(fmt.Errorf("send receipt: %w", Permanent(cause))) {
+		t.Error("IsPermanent() = false for a permanent error, want true also when wrapped")
+	}
+	if IsPermanent(cause) || IsPermanent(nil) {
+		t.Error("IsPermanent() = true for an ordinary error or nil, want false")
 	}
 }

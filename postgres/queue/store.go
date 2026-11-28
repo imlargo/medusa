@@ -2,8 +2,13 @@ package queue
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/imlargo/medusa/postgres"
 )
 
 // Every write that ends or extends a claim names the lease token, and
@@ -16,6 +21,7 @@ import (
 func (c *Client) claim(ctx context.Context, queue string, limit int, owner string, lease time.Duration) ([]*Job, error) {
 	// RETURNING gives rows in no particular order, so the claimed ones are
 	// sorted again: the worker starts them in the order they were chosen.
+	claimedAt := time.Now()
 	rows, err := c.conn.Query(ctx, `
 		WITH claimed AS (
 		    UPDATE medusa_jobs
@@ -35,7 +41,7 @@ func (c *Client) claim(ctx context.Context, queue string, limit int, owner strin
 		    RETURNING *
 		)
 		SELECT id, queue, kind, payload, attempts, max_attempts, correlation_id, metadata, lease_token::text, enqueued_at,
-		       EXTRACT(EPOCH FROM now() - scheduled_for)::double precision
+		       EXTRACT(EPOCH FROM now() - scheduled_for)::double precision, COALESCE(unique_key, active_key, '')
 		FROM claimed
 		ORDER BY priority DESC, scheduled_for, id`,
 		queue, limit, owner, lease.Seconds())
@@ -50,10 +56,11 @@ func (c *Client) claim(ctx context.Context, queue string, limit int, owner strin
 			job    Job
 			waited float64
 		)
-		if err := rows.Scan(&job.ID, &job.Queue, &job.Kind, &job.Payload, &job.Attempt, &job.MaxAttempts, &job.CorrelationID, &job.Metadata, &job.leaseToken, &job.EnqueuedAt, &waited); err != nil {
+		if err := rows.Scan(&job.ID, &job.Queue, &job.Kind, &job.Payload, &job.Attempt, &job.MaxAttempts, &job.CorrelationID, &job.Metadata, &job.LeaseToken, &job.EnqueuedAt, &waited, &job.Key); err != nil {
 			return nil, fmt.Errorf("claim from %s: %w", queue, err)
 		}
 		job.Waited = time.Duration(waited * float64(time.Second))
+		job.claimedAt = claimedAt
 		jobs = append(jobs, &job)
 	}
 	if err := rows.Err(); err != nil {
@@ -81,18 +88,44 @@ func (c *Client) succeed(ctx context.Context, job *Job) (bool, error) {
 }
 
 // fail records a failed run: back to the queue after retryIn while attempts
-// remain and the failure is not permanent, failed for good otherwise.
-func (c *Client) fail(ctx context.Context, job *Job, cause error, permanent bool, retryIn time.Duration) (bool, error) {
-	return c.fenced(ctx, job, `
-		UPDATE medusa_jobs
-		SET status        = CASE WHEN attempts < max_attempts AND NOT $4 THEN 'queued' ELSE 'failed' END,
-		    scheduled_for = CASE WHEN attempts < max_attempts AND NOT $4 THEN now() + make_interval(secs => $5::double precision) ELSE scheduled_for END,
-		    finished_at   = CASE WHEN attempts < max_attempts AND NOT $4 THEN NULL ELSE now() END,
-		    active_key    = CASE WHEN attempts < max_attempts AND NOT $4 THEN active_key ELSE NULL END,
-		    last_error = $3,
-		    lease_token = NULL, lease_owner = '', lease_expires = NULL
-		WHERE id = $1 AND lease_token = $2::uuid AND status = 'running'`,
-		cause.Error(), permanent, retryIn.Seconds())
+// remain and the failure is not permanent, failed for good otherwise. A job
+// failed for good is handed to onGiveUp in the same transaction; if that
+// returns an error nothing is recorded, and the reaper gives the job up again
+// once its lease expires.
+func (c *Client) fail(ctx context.Context, job *Job, cause error, permanent bool, retryIn time.Duration, onGiveUp GiveUpFunc) (bool, error) {
+	owned := false
+	err := postgres.Transact(ctx, c.conn, func(ctx context.Context) error {
+		var status string
+		err := postgres.ConnFrom(ctx, c.conn).QueryRow(ctx, `
+			UPDATE medusa_jobs
+			SET status        = CASE WHEN attempts < max_attempts AND NOT $4 THEN 'queued' ELSE 'failed' END,
+			    scheduled_for = CASE WHEN attempts < max_attempts AND NOT $4 THEN now() + make_interval(secs => $5::double precision) ELSE scheduled_for END,
+			    finished_at   = CASE WHEN attempts < max_attempts AND NOT $4 THEN NULL ELSE now() END,
+			    active_key    = CASE WHEN attempts < max_attempts AND NOT $4 THEN active_key ELSE NULL END,
+			    last_error = $3,
+			    lease_token = NULL, lease_owner = '', lease_expires = NULL
+			WHERE id = $1 AND lease_token = $2::uuid AND status = 'running'
+			RETURNING status`,
+			job.ID, job.LeaseToken, cause.Error(), permanent, retryIn.Seconds()).Scan(&status)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		owned = true
+
+		if status == string(StateFailed) && onGiveUp != nil {
+			if err := onGiveUp(ctx, job, cause); err != nil {
+				return fmt.Errorf("give-up hook: %w", err)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return false, fmt.Errorf("job %d: %w", job.ID, err)
+	}
+	return owned, nil
 }
 
 // release hands the job back as if it had not been claimed: the attempt is
@@ -111,7 +144,7 @@ func (c *Client) release(ctx context.Context, job *Job, delay time.Duration) (bo
 // fenced runs a write that only the holder of the job's lease may make, and
 // reports whether this worker still is that holder.
 func (c *Client) fenced(ctx context.Context, job *Job, sql string, args ...any) (bool, error) {
-	tag, err := c.conn.Exec(ctx, sql, append([]any{job.ID, job.leaseToken}, args...)...)
+	tag, err := c.conn.Exec(ctx, sql, append([]any{job.ID, job.LeaseToken}, args...)...)
 	if err != nil {
 		return false, fmt.Errorf("job %d: %w", job.ID, err)
 	}
@@ -131,26 +164,104 @@ func (c *Client) supersede(ctx context.Context, job *Job) error {
 	return nil
 }
 
-// reap returns running jobs whose lease expired: their worker died or lost
-// the database. The interrupted run counts as an attempt, so a job that must
-// not repeat (MaxAttempts(1)) is failed instead of run again.
-func (c *Client) reap(ctx context.Context) (int64, error) {
+// leaseExpiredMessage is the last_error of a job the reaper recovered.
+const leaseExpiredMessage = "the worker stopped renewing the lease before the job ended"
+
+// giveUpBatch is how many expired jobs one pass of the reaper gives up.
+const giveUpBatch = 100
+
+// reap recovers the running jobs of queues whose lease expired: their worker
+// died or lost the database. The interrupted run counts as an attempt. A job
+// with attempts left goes back to the queue. One without, such as a job that
+// must not repeat (MaxAttempts(1)), is failed and handed to onGiveUp, each in
+// a transaction of its own, so one job's hook failing does not hold the
+// others. It returns how many jobs it requeued and how many it gave up.
+func (c *Client) reap(ctx context.Context, queues []string, onGiveUp GiveUpFunc) (requeued, givenUp int64, err error) {
 	tag, err := c.conn.Exec(ctx, `
 		UPDATE medusa_jobs
-		SET status      = CASE WHEN attempts < max_attempts THEN 'queued' ELSE 'failed' END,
-		    finished_at = CASE WHEN attempts < max_attempts THEN NULL ELSE now() END,
-		    active_key  = CASE WHEN attempts < max_attempts THEN active_key ELSE NULL END,
-		    last_error = 'the worker stopped renewing the lease before the job ended',
+		SET status = 'queued',
+		    last_error = $2,
 		    lease_token = NULL, lease_owner = '', lease_expires = NULL
 		WHERE id IN (
 		    SELECT id FROM medusa_jobs
-		    WHERE status = 'running' AND lease_expires < now()
+		    WHERE status = 'running' AND lease_expires < now() AND attempts < max_attempts AND queue = ANY($1)
 		    FOR UPDATE SKIP LOCKED
-		)`)
+		)`, queues, leaseExpiredMessage)
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
-	return tag.RowsAffected(), nil
+	requeued = tag.RowsAffected()
+
+	rows, err := c.conn.Query(ctx, `
+		SELECT id FROM medusa_jobs
+		WHERE status = 'running' AND lease_expires < now() AND attempts >= max_attempts AND queue = ANY($1)
+		ORDER BY lease_expires
+		LIMIT $2`, queues, giveUpBatch)
+	if err != nil {
+		return requeued, 0, err
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	if err != nil {
+		return requeued, 0, err
+	}
+
+	var failures []error
+	for _, id := range ids {
+		gaveUp, err := c.giveUpExpired(ctx, id, onGiveUp)
+		if err != nil {
+			failures = append(failures, fmt.Errorf("job %d: %w", id, err))
+		}
+		if gaveUp {
+			givenUp++
+		}
+	}
+	return requeued, givenUp, errors.Join(failures...)
+}
+
+// giveUpExpired fails one job whose lease expired with no attempts left, and
+// hands it to onGiveUp in the same transaction. It reports false when the
+// job is no longer expired, or another worker is giving it up.
+func (c *Client) giveUpExpired(ctx context.Context, id int64, onGiveUp GiveUpFunc) (bool, error) {
+	gaveUp := false
+	err := postgres.Transact(ctx, c.conn, func(ctx context.Context) error {
+		conn := postgres.ConnFrom(ctx, c.conn)
+
+		job := Job{}
+		err := conn.QueryRow(ctx, `
+			SELECT id, queue, kind, payload, attempts, max_attempts, correlation_id, metadata, enqueued_at,
+			       COALESCE(unique_key, active_key, '')
+			FROM medusa_jobs
+			WHERE id = $1 AND status = 'running' AND lease_expires < now()
+			FOR UPDATE SKIP LOCKED`, id,
+		).Scan(&job.ID, &job.Queue, &job.Kind, &job.Payload, &job.Attempt, &job.MaxAttempts, &job.CorrelationID, &job.Metadata, &job.EnqueuedAt, &job.Key)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+
+		if _, err := conn.Exec(ctx, `
+			UPDATE medusa_jobs
+			SET status = 'failed', finished_at = now(), active_key = NULL,
+			    last_error = $2,
+			    lease_token = NULL, lease_owner = '', lease_expires = NULL
+			WHERE id = $1`, id, leaseExpiredMessage); err != nil {
+			return err
+		}
+		gaveUp = true
+
+		if onGiveUp != nil {
+			if err := onGiveUp(ctx, &job, ErrLeaseExpired); err != nil {
+				return fmt.Errorf("give-up hook: %w", err)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return false, err
+	}
+	return gaveUp, nil
 }
 
 // deleteFinished removes succeeded and superseded jobs older than retention.
