@@ -4,6 +4,20 @@ All notable changes to `github.com/imlargo/medusa/postgres`. The format follows 
 
 ## [Unreleased]
 
+### Changed
+
+- `queue`: a worker recovers expired jobs only in the queues it serves. Before, any worker recovered the jobs of every queue. A queue that no running worker serves keeps its expired jobs as `running` until one starts.
+- `queue`: a handler's context is canceled when its job's lease cannot be renewed for two thirds of the lease, with the cause `ErrLeaseLost`. Before, a worker cut off from the database kept its handler running after another worker had taken the job.
+
+### Added
+
+- `queue.WithOnGiveUp`: a hook called when a job is failed for good, by its last attempt or by the reaper, inside the transaction that fails it. An error from the hook rolls the give-up back, and the reaper calls it again.
+- `queue.Job.LeaseToken`, a value that is new on every claim, and `Client.HoldsLease`, to fence a run's writes against the run that replaced it.
+- `queue.Job.Key`: the key the job was enqueued with.
+- `queue.Client.Cancel(ctx, key)` removes a job that has not started, by its unique key.
+- `queue.Client.Status(ctx, ids...)` returns the state of jobs by ID.
+- `queue.IsPermanent(err)`.
+
 ## [0.4.0] - 2026-11-28
 
 ### Added

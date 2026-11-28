@@ -246,3 +246,166 @@ func TestAResponseOverTheCapFails(t *testing.T) {
 		t.Errorf("err = %v, want *http.MaxBytesError", err)
 	}
 }
+
+// A presigned URL's query string is its credential, and errors are logged
+// and stored: none of them may carry it, whatever went wrong.
+func TestErrorsNeverCarryTheQueryStringOrTheUser(t *testing.T) {
+	const secret = "X-Amz-Signature=5d672d79c15b13162d9279b0855cfba6789a8edb4c82c400e06b5924a6f2b5d7"
+
+	assertSafe := func(t *testing.T, err error) {
+		t.Helper()
+		if err == nil {
+			t.Fatal("err = nil, want a failure")
+		}
+		for _, leaked := range []string{"X-Amz-Signature", "5d672d79", "s3cret", "?"} {
+			if strings.Contains(err.Error(), leaked) {
+				t.Errorf("err = %q, want no %q in it", err, leaked)
+			}
+		}
+		if statusErr, ok := errors.AsType[*httpclient.StatusError](err); ok && strings.ContainsAny(statusErr.URL, "?@") {
+			t.Errorf("StatusError.URL = %q, want the scheme, host and path only", statusErr.URL)
+		}
+		if !strings.Contains(err.Error(), "/bucket/key.png") {
+			t.Errorf("err = %q, want it to still name the path", err)
+		}
+	}
+	withCredentials := func(base string) string {
+		return strings.Replace(base, "http://", "http://user:s3cret@", 1) + "/bucket/key.png?" + secret
+	}
+
+	t.Run("a rejection", func(t *testing.T) {
+		srv, _ := server(t, status(http.StatusForbidden))
+		assertSafe(t, fast().JSON(t.Context(), http.MethodGet, withCredentials(srv.URL), nil, nil))
+	})
+
+	t.Run("an unavailable service", func(t *testing.T) {
+		srv, _ := server(t, status(http.StatusServiceUnavailable))
+		assertSafe(t, fast(httpclient.WithRetries(0)).JSON(t.Context(), http.MethodGet, withCredentials(srv.URL), nil, nil))
+	})
+
+	t.Run("an unreachable service", func(t *testing.T) {
+		srv, _ := server(t, status(http.StatusOK))
+		url := withCredentials(srv.URL)
+		srv.Close()
+		assertSafe(t, fast(httpclient.WithRetries(0)).JSON(t.Context(), http.MethodGet, url, nil, nil))
+	})
+
+	t.Run("a timeout", func(t *testing.T) {
+		srv, _ := server(t, func(http.ResponseWriter, *http.Request) { time.Sleep(200 * time.Millisecond) })
+		client := fast(httpclient.WithRetries(0), httpclient.WithTimeout(20*time.Millisecond))
+		assertSafe(t, client.JSON(t.Context(), http.MethodGet, withCredentials(srv.URL), nil, nil))
+	})
+
+	t.Run("a canceled call", func(t *testing.T) {
+		srv, _ := server(t, func(http.ResponseWriter, *http.Request) { time.Sleep(200 * time.Millisecond) })
+		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+		defer cancel()
+		assertSafe(t, fast().JSON(ctx, http.MethodGet, withCredentials(srv.URL), nil, nil))
+	})
+
+	t.Run("a response that is not JSON", func(t *testing.T) {
+		srv, _ := server(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("<html>")) })
+		var out struct{}
+		assertSafe(t, fast().JSON(t.Context(), http.MethodGet, withCredentials(srv.URL), nil, &out))
+	})
+
+	t.Run("a refused redirect", func(t *testing.T) {
+		srv, _ := server(t, func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, "/elsewhere", http.StatusFound) })
+		refuse := httpclient.WithCheckRedirect(func(*http.Request, []*http.Request) error { return errors.New("redirects are not allowed") })
+		assertSafe(t, fast(refuse, httpclient.WithRetries(0)).JSON(t.Context(), http.MethodGet, withCredentials(srv.URL), nil, nil))
+	})
+}
+
+// A URL someone else chose must not be able to send the request, and its
+// body, somewhere else.
+func TestRedirectsAreNotFollowedWhenToldNotTo(t *testing.T) {
+	var received atomic.Int32
+	target := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { received.Add(1) }))
+	defer target.Close()
+
+	srv, calls := server(t, func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL+"/stolen", http.StatusTemporaryRedirect)
+	})
+
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPut, srv.URL+"/upload", strings.NewReader("the file"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := fast(httpclient.WithNoRedirects()).Do(req)
+	if err == nil {
+		_ = resp.Body.Close()
+	}
+
+	statusErr, ok := errors.AsType[*httpclient.StatusError](err)
+	if !ok || statusErr.Status != http.StatusTemporaryRedirect {
+		t.Fatalf("err = %v, want a StatusError with the 307", err)
+	}
+	if got := statusErr.Header.Get("Location"); got != target.URL+"/stolen" {
+		t.Errorf("Location = %q, want the redirect's target for the caller to judge", got)
+	}
+	if errors.Is(err, httpclient.ErrUnavailable) {
+		t.Error("a redirect is reported as the service being unavailable")
+	}
+	if received.Load() != 0 || calls.Load() != 1 {
+		t.Errorf("the target received %d requests after %d to the first host, want 0 after 1", received.Load(), calls.Load())
+	}
+}
+
+func TestRedirectsAreFollowedByDefault(t *testing.T) {
+	srv, calls := server(t,
+		func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, "/moved", http.StatusFound) },
+		status(http.StatusOK),
+	)
+
+	if err := fast().JSON(t.Context(), http.MethodGet, srv.URL, nil, nil); err != nil {
+		t.Fatalf("JSON() = %v, want the redirect followed", err)
+	}
+	if calls.Load() != 2 {
+		t.Errorf("requests = %d, want 2", calls.Load())
+	}
+}
+
+// S3 asks clients to retry its 500. Whether a 500 is worth repeating
+// depends on the service, so the set is the caller's to change.
+func TestWhichStatusesAreRetriedIsConfigurable(t *testing.T) {
+	t.Run("a 500 is retried by default when repeating is safe", func(t *testing.T) {
+		srv, calls := server(t, status(http.StatusInternalServerError), status(http.StatusOK))
+
+		if err := fast().JSON(t.Context(), http.MethodGet, srv.URL, nil, nil); err != nil {
+			t.Fatalf("JSON() = %v, want the second attempt to succeed", err)
+		}
+		if calls.Load() != 2 {
+			t.Errorf("requests = %d, want 2", calls.Load())
+		}
+	})
+
+	t.Run("a POST is still sent once", func(t *testing.T) {
+		srv, calls := server(t, status(http.StatusInternalServerError))
+
+		err := fast().JSON(t.Context(), http.MethodPost, srv.URL, map[string]int{"amount": 5}, nil)
+
+		if !errors.Is(err, httpclient.ErrUnavailable) || calls.Load() != 1 {
+			t.Errorf("err = %v after %d requests, want ErrUnavailable after 1", err, calls.Load())
+		}
+	})
+
+	t.Run("a set without 500", func(t *testing.T) {
+		srv, calls := server(t, status(http.StatusInternalServerError))
+		client := fast(httpclient.WithRetryOn(http.StatusServiceUnavailable))
+
+		err := client.JSON(t.Context(), http.MethodGet, srv.URL, nil, nil)
+
+		if errors.Is(err, httpclient.ErrUnavailable) || calls.Load() != 1 {
+			t.Errorf("err = %v after %d requests, want the StatusError alone after 1", err, calls.Load())
+		}
+	})
+
+	t.Run("a status added to the set", func(t *testing.T) {
+		srv, calls := server(t, status(http.StatusConflict), status(http.StatusOK))
+		client := fast(httpclient.WithRetryOn(append(httpclient.DefaultRetryOn(), http.StatusConflict)...))
+
+		if err := client.JSON(t.Context(), http.MethodPut, srv.URL, nil, nil); err != nil || calls.Load() != 2 {
+			t.Errorf("JSON() = %v after %d requests, want success on the second", err, calls.Load())
+		}
+	})
+}

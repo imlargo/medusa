@@ -62,7 +62,7 @@ Batteries:
 | `postgres/pgtest` | `New(t, migrations)`: a fresh database per test, cloned from a template migrated once per set of migrations |
 | `postgres/events` | A fact to several consumers, on the queue: `PublishTx`, `NewSubscribers`, `Subscribe` (one job per subscriber, retried on its own), `Attach(worker)` |
 | `postgres/flagstore` | Feature flags in a table: `Install`, `New(conn)`, `Load`, `Set`, `Delete`. The loader of the core's `flags` |
-| `postgres/queue` | Jobs on Postgres: `Install`, `New(conn)`, `Enqueue`/`EnqueueTx`, `Worker(logger, queues)`, `Register`, `Schedule` (cron), `Periodic`, `Stats`, `Failed`, `Retry` |
+| `postgres/queue` | Jobs on Postgres: `Install`, `New(conn)`, `Enqueue`/`EnqueueTx`, `Cancel`, `Worker(logger, queues)`, `Register`, `Schedule` (cron), `Periodic`, `WithOnGiveUp`, `HoldsLease`, `Status`, `Stats`, `Failed`, `Retry` |
 | `auth` | `Principal` in the context: `Middleware(authenticators...)`, `Enrich`, `Require(scopes...)`, `PrincipalFrom(ctx)`, `SubjectFrom[S](ctx)`; authenticators `NewJWT[S]` (`Sign`, `Parse`, `WithScopes`, `WithTenant`) and `APIKeys(lookup)` (`X-API-Key`, and a bearer token with `AsBearer(prefix)`); `NewRefresher(store, ttl)` for opaque refresh tokens that rotate (`Issue`, `Rotate`, `Revoke`) over a `RefreshStore` the app implements |
 | `auth/password` | `New()`: `Hash` (argon2id, refuses what the policy rejects), `Verify` (also bcrypt, reports when to rehash), `Check`; errors `password.too_short`, `password.too_long`, `password.breached` |
 | `storage` | S3/R2 object storage: `NewFileStorage`, upload (sized, stream, presigned PUT), download, `Head`, `Copy`, `List`, bulk delete, key validation |
@@ -205,6 +205,12 @@ Work caused by a request (send the receipt, process the upload) or by the clock 
 
 A handler returns an error to be retried later, and `queue.Permanent(err)` when no retry can help. A job out of attempts stays in `medusa_jobs` with `status = 'failed'` and its `last_error`; `queue.Client.Failed` lists them and `Retry(id)` puts one back.
 
+When the application keeps its own row for a job's work (a render, an export), three things keep the two in step:
+
+- **The job is given up:** `queue.WithOnGiveUp(func(ctx, job, cause) error)` on every worker of the queue. It runs in the transaction that fails the job, also when the worker died and another one reaps it: end the row there, through `postgres.ConnFrom(ctx, pool)`. No network calls inside it.
+- **The run lost the job:** the handler's `ctx` is canceled with the cause `queue.ErrLeaseLost` when another worker has the job or the database has been unreachable for most of the lease. Return then. Before a write only the current run may make, call `jobs.HoldsLease(ctx, job)` inside the write's transaction; for a side effect outside the database, store `job.LeaseToken` with it.
+- **The work is no longer wanted:** `jobs.Cancel(ctx, key)` removes a job that has not started, by the key it was enqueued with.
+
 The worker serves `/metrics` and `/health` on `WORKER_PORT`: `jobs_ready`, `jobs_oldest_ready_seconds`, `jobs_failed`, `jobs_wait_seconds`, `jobs_run_duration_seconds` and `jobs_runs_total`, by queue and kind.
 
 `job.Every` is only for work that belongs to one process, such as refreshing a cache it holds: every replica runs it, and nothing survives a crash. Never start a goroutine with `go` for long-lived work: nobody stops it, and a panic in it kills the process.
@@ -306,7 +312,7 @@ Every module (the core and each battery) is versioned and released on its own, w
 - Only a table's owner writes it. A feature never imports another feature's `internal/db`, which the compiler refuses, and never writes its tables in its own queries, which CI refuses.
 - Never send `err.Error()` to a client. Declare an error for the case, or let it become `server.internal`.
 - Features depend on each other in one direction (`account` imports `user`). When two features need each other, the shared part is a third feature, or one publishes an event the other subscribes to. Writes across features share a `store.WithTx`.
-- Calls to other services go through `httpclient`, one client per service, never `http.DefaultClient`: it has no timeout. A dependency's rejection (`*httpclient.StatusError`) is handled where it is made or it becomes a 500; never forward a dependency's status or body to a client.
+- Calls to other services go through `httpclient`, one client per service, never `http.DefaultClient`: it has no timeout. A client that sends requests to URLs someone else chose (a presigned upload, a callback) is built with `httpclient.WithNoRedirects()`. A dependency's rejection (`*httpclient.StatusError`) is handled where it is made or it becomes a 500; never forward a dependency's status or body to a client.
 - Every goroutine has an owner that stops and waits for it: a `job`, a `lifecycle.Server`, or a function that waits before returning.
 - A job is enqueued, and an event published, in the transaction of the write that causes it (`tx.Enqueue`, `tx.Publish`), never after the commit: a crash in between would lose it. Handlers and subscribers are safe to run twice.
 - Split a package by feature before it reaches about 50 files.

@@ -4,8 +4,19 @@ All notable changes to the Medusa core (`github.com/imlargo/medusa`). Each batte
 
 ## [Unreleased]
 
+### Changed
+
+- `httpclient`: a 500 from the service called is now retried, for requests that are safe to repeat, and reported as `ErrUnavailable` like 502, 503 and 504. Before, it was returned as a `*StatusError` alone. To keep that, build the client with `httpclient.WithRetryOn(429, 502, 503, 504)`.
+- `httpclient`: `StatusError.URL` no longer has the query string.
+
+### Fixed
+
+- `httpclient`: errors carried the full URL of the request, query string included, which for a presigned URL is its credential. They now name the scheme, host and path only.
+
 ### Added
 
+- `httpclient.WithNoRedirects` returns a 3xx as a `*StatusError` instead of following it, and `httpclient.WithCheckRedirect` decides for each redirect.
+- `httpclient.WithRetryOn` sets the statuses that are retried and reported as `ErrUnavailable`; `httpclient.DefaultRetryOn` is the default set.
 - `apperr.ResourceExhausted` declares a quota or rate-limit error, which answers 429. `apperr.TooLarge` and `apperr.Unavailable` complete the constructors: every kind a business rule can pick now has one.
 
 ## [0.4.0] - 2026-11-28

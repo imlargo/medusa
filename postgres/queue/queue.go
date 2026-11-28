@@ -24,13 +24,16 @@
 // At least once. A claim is a lease with a token: the worker renews it while
 // the handler runs, and every write that ends the job names the token. A
 // worker that stalls past its lease loses the job to another one, its
-// handler's context is canceled, and its late result is discarded. Handlers
+// handler's context is canceled, and its late result is discarded. A worker
+// that cannot renew, because it lost the database, cancels its handler
+// before the lease runs out. Handlers
 // therefore have to be safe to run again; give a job MaxAttempts(1) when it is
 // not, and it fails instead of repeating.
 //
 // A handler that returns an error is retried later, waiting longer each time,
 // until its attempts run out. Then the job is failed, and stays in the table
-// until someone looks at it.
+// until someone looks at it. [WithOnGiveUp] tells the application, in the
+// same transaction.
 //
 // # Schema
 //
@@ -245,6 +248,102 @@ func (c *Client) EnqueueTx(ctx context.Context, tx postgres.Conn, kind string, p
 		return 0, false, fmt.Errorf("queue: enqueue %s: %w", kind, err)
 	}
 	return id, true, nil
+}
+
+// Cancel removes the job that was enqueued with key, through Unique or
+// UniqueWhileActive, if it has not started: the work is no longer wanted. It
+// reports false when no such job is waiting: it is running, it ended, or it
+// never existed. The key is free again afterwards.
+//
+// It joins the transaction ctx carries (postgres.Transact), so a job can be
+// canceled together with the change that makes it pointless.
+func (c *Client) Cancel(ctx context.Context, key string) (bool, error) {
+	tag, err := postgres.ConnFrom(ctx, c.conn).Exec(ctx, `
+		DELETE FROM medusa_jobs
+		WHERE status = 'queued' AND (unique_key = $1 OR active_key = $1)`, key)
+	if err != nil {
+		return false, fmt.Errorf("queue: cancel %s: %w", key, err)
+	}
+	return tag.RowsAffected() > 0, nil
+}
+
+// HoldsLease reports whether job's run still holds its lease: no other
+// worker has taken the job over. Call it inside postgres.Transact, with that
+// transaction's context, before a write that only the current run may make:
+// the job's row stays locked until the transaction ends, so the job cannot
+// change hands in between. Outside a transaction the answer may be stale by
+// the time it is read.
+//
+// For a side effect outside the database, such as an upload, check right
+// before it and keep it idempotent: nothing can lock across that boundary.
+func (c *Client) HoldsLease(ctx context.Context, job *Job) (bool, error) {
+	var held bool
+	err := postgres.ConnFrom(ctx, c.conn).QueryRow(ctx, `
+		SELECT true FROM medusa_jobs
+		WHERE id = $1 AND lease_token = $2::uuid AND status = 'running'
+		FOR SHARE`, job.ID, job.LeaseToken).Scan(&held)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("queue: check the lease of job %d: %w", job.ID, err)
+	}
+	return held, nil
+}
+
+// State is where a job is in its life.
+type State string
+
+// The states of a job.
+const (
+	// StateQueued jobs wait for their time or for a worker.
+	StateQueued State = "queued"
+	// StateRunning jobs are claimed by a worker.
+	StateRunning State = "running"
+	// StateSucceeded jobs ended well. They are deleted after the retention.
+	StateSucceeded State = "succeeded"
+	// StateFailed jobs were given up. They stay until retried.
+	StateFailed State = "failed"
+	// StateSuperseded jobs were covered by another run of a Coalesce handler.
+	StateSuperseded State = "superseded"
+)
+
+// JobStatus is the state of one job.
+type JobStatus struct {
+	ID    int64
+	State State
+
+	// Attempts is how many times the job has been claimed.
+	Attempts int
+
+	// LastError is the error of its last failed run.
+	LastError string
+}
+
+// Status returns the state of the jobs with ids, by ID. A job that is not in
+// the result does not exist any more: it was canceled, or it ended and its
+// retention passed. It is for an application that keeps its own record of a
+// job and checks it against the queue.
+func (c *Client) Status(ctx context.Context, ids ...int64) (map[int64]JobStatus, error) {
+	rows, err := postgres.ConnFrom(ctx, c.conn).Query(ctx, `
+		SELECT id, status, attempts, last_error FROM medusa_jobs WHERE id = ANY($1)`, ids)
+	if err != nil {
+		return nil, fmt.Errorf("queue: status: %w", err)
+	}
+	defer rows.Close()
+
+	statuses := make(map[int64]JobStatus, len(ids))
+	for rows.Next() {
+		var status JobStatus
+		if err := rows.Scan(&status.ID, &status.State, &status.Attempts, &status.LastError); err != nil {
+			return nil, fmt.Errorf("queue: status: %w", err)
+		}
+		statuses[status.ID] = status
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("queue: status: %w", err)
+	}
+	return statuses, nil
 }
 
 // FailedJob is a job that ran out of attempts, as an operator sees it.
