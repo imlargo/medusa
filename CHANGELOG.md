@@ -17,6 +17,7 @@ All notable changes to the Medusa core (`github.com/imlargo/medusa`). Each batte
 
 - `httpclient.WithNoRedirects` returns a 3xx as a `*StatusError` instead of following it, and `httpclient.WithCheckRedirect` decides for each redirect.
 - `httpclient.WithRetryOn` sets the statuses that are retried and reported as `ErrUnavailable`; `httpclient.DefaultRetryOn` is the default set.
+- `apperr.ResourceExhausted` declares a quota or rate-limit error, which answers 429. `apperr.TooLarge` and `apperr.Unavailable` complete the constructors: every kind a business rule can pick now has one.
 
 ## [0.4.0] - 2026-11-28
 
