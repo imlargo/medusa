@@ -13,6 +13,9 @@ const (
 	envDatabaseURL = "DATABASE_URL"
 	envRedisURL    = "REDIS_URL"
 
+	envMailURL  = "MAIL_URL"
+	envMailFrom = "MAIL_FROM"
+
 	envJWTSecret            = "JWT_SECRET"
 	envJWTIssuer            = "JWT_ISSUER"
 	envJWTTokenExpiration   = "JWT_TOKEN_EXPIRATION" //nolint:gosec // G101: the name of a variable, not a credential

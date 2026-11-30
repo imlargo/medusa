@@ -52,7 +52,7 @@ Butter's backend is being designed on Medusa as three deployables: `api` (HTTP, 
 | c | More than one replica: `redis`, rate limits, SSE, websockets | 2.5, 4.2, 4.3, 4.5 | #30 |
 | c | Module boundaries at scale (done) | 2.14 | #31 |
 | c | The API contract: typed input, cursors, docs (done); stored idempotency results (open) | 2.1, 5.1, 5.2, 5.3 | #32 |
-| c | Feature flags (done) and mail | 2.15, 2.10 | #33 |
+| c | Feature flags and mail (done) | 2.15, 2.10 | #33 |
 
 Order a is what nothing can be built without. Order b is built with the engine as first consumer: it is small, has its own database and needs no user auth. Order c is built with Butter's `api` and `worker`.
 
@@ -99,7 +99,7 @@ Each one is an opt-in module (ADR 0002), built with the app as its first consume
 | 2.7 | **`storage` out of the core** into its own battery, so an API without object storage stops downloading the AWS SDK. Breaking for the core. Done. | S | |
 | 2.8 | **Test kit**: `pgtest` starts a Postgres container (testcontainers-go) when `TEST_DATABASE_URL` is empty, and clones a migrated template database instead of migrating per test. Migrations take goose's session lock. Done but the container, which adds a dependency. | M | |
 | 2.9 | **`webhook`**: signed delivery out and verification in, on the Standard Webhooks spec, delivered as `queue` jobs. Inbound webhooks (Stripe, cal.com, a posting provider) are verified and stored before they are processed, so a failed handler is retried from the stored event. Done as a core package (standard library only) plus a recipe: the stored event is a `queue` job with a `Unique` key. Stripe's own scheme is left to its SDK. | M | 2.4 |
-| 2.10 | **`mail`**: a `Sender` interface, SMTP (wneessen/go-mail) and a development sender that logs, sent as `queue` jobs. | S | 2.4 |
+| 2.10 | **`mail`**: a `Sender` interface, SMTP (wneessen/go-mail) and a development sender that logs, sent as `queue` jobs. Done as the `mail` battery: a `Message` is plain data, so it is a job's payload, and `IsPermanent` tells the queue when not to retry. | S | 2.4 |
 | 2.11 | **`storage` for uploads that skip the API**: presigned PUT, upload of a stream of unknown size (multipart), `Head` and `Exists`, `Copy`, `List` by prefix. Done (`storage/v0.2.0`). Presigned multipart for browsers is not built: Butter's largest upload is 1 GB, and a single PUT takes 5 GiB. | M | |
 | 2.12 | **Service-to-service auth**: API keys per client (a key store, not one static key) with the client as the `Principal`, and signed callbacks between services (HMAC over the body with a timestamp, the Standard Webhooks scheme of 2.9). Done: `auth.APIKeys` and `webhook.Signer`/`Verifier`. | M | 1.5 |
 | 2.13 | **`events`: a transactional outbox with several consumers per event.** A fact is written in the same transaction as the change; a dispatcher delivers it at least once to each registered handler, retried independently and idempotent by event and handler. On top of `queue`. Done as `postgres/events` (ADR 0006), unreleased. | L | 2.4 |

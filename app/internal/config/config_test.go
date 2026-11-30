@@ -14,6 +14,9 @@ func validEnv(t *testing.T) {
 	t.Helper()
 	t.Setenv(envDatabaseURL, "postgres://user:pass@localhost:5432/medusa")
 	t.Setenv(envJWTSecret, strings.Repeat("s", minJWTSecretLength))
+	// Production does not start without a mail server.
+	t.Setenv(envMailURL, "smtp://localhost:1025")
+	t.Setenv(envMailFrom, "no-reply@example.com")
 }
 
 func TestLoadAppliesDefaults(t *testing.T) {
@@ -136,6 +139,16 @@ func TestLoadErrors(t *testing.T) {
 			name:    "weak secret in production",
 			env:     map[string]string{envAppEnv: "production", envJWTSecret: "short"},
 			wantErr: envJWTSecret + ": must be at least",
+		},
+		{
+			name:    "production without a mail server",
+			env:     map[string]string{envAppEnv: "production", envMailURL: ""},
+			wantErr: envMailURL + ": required in production",
+		},
+		{
+			name:    "mail server without a sender",
+			env:     map[string]string{envMailFrom: ""},
+			wantErr: envMailFrom + ": required when",
 		},
 		{
 			name:    "rate limiter without requests",
