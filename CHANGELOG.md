@@ -4,9 +4,19 @@ All notable changes to the Medusa core (`github.com/imlargo/medusa`). Each batte
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-11-29
+
+### Changed
+
+- `webhook`: `Signer.NewRequest` refuses a URL that is not an absolute `http` or `https` one, with `webhook.ErrInvalidURL`. Before, it built a request that failed when sent.
+
 ### Fixed
 
-- `webhook`: `Signer.NewRequest` returned an error that quoted the whole URL, query string included, when the URL did not parse. It now returns `webhook.ErrInvalidURL`, which says nothing of the URL. A URL that is not an absolute `http` or `https` one is refused the same way; before, it failed when the request was sent.
+- `webhook`: `Signer.NewRequest` returned an error that quoted the whole URL, query string included, when the URL did not parse. It now returns `webhook.ErrInvalidURL`, which says nothing of the URL.
+
+### Added
+
+- `webhook.ErrInvalidURL`.
 
 ## [0.5.0] - 2026-11-29
 
@@ -75,7 +85,8 @@ The first release of Medusa as a toolkit. `v0.0.1` was an application template; 
 - `job`: periodic background work owned by `lifecycle`.
 - `metrics`: Prometheus HTTP metrics on an injected registry.
 
-[Unreleased]: https://github.com/imlargo/medusa/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/imlargo/medusa/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/imlargo/medusa/releases/tag/v0.6.0
 [0.5.0]: https://github.com/imlargo/medusa/releases/tag/v0.5.0
 [0.4.0]: https://github.com/imlargo/medusa/releases/tag/v0.4.0
 [0.3.0]: https://github.com/imlargo/medusa/releases/tag/v0.3.0
