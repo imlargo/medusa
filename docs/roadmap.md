@@ -4,9 +4,9 @@ Where Medusa is going and how the work is run. Status and context live in [conte
 
 The goal: a batteries-included Go framework on Gin whose batteries are opt-in (ADR 0002), so that the code most APIs need is written once, here, and never again in each app. Its model is FastAPI: types are the single source of truth for validation, documentation and errors, and the short way to write something is also the safe one.
 
-## Where it stands (2026-11-29)
+## Where it stands (2026-11-30)
 
-On `main` and released: the core `v0.6.0`, `api/v0.1.0`, `auth/v0.4.0`, `env/v0.1.0`, `postgres/v0.6.0`, `storage/v0.2.0`, `tracing/v0.1.0`.
+On `main` and released: the core `v0.7.0`, `api/v0.1.0`, `auth/v0.4.0`, `env/v0.1.0`, `mail/v0.1.0`, `postgres/v0.7.0`, `redis/v0.1.0`, `storage/v0.2.0`, `tracing/v0.1.0`.
 
 - Medusa separated from the app (ADR 0001); pgx + sqlc + goose instead of GORM.
 - Core: `medusa`, `apperr`, `httperr`, `middleware`, `health`, `httpserver`, `lifecycle`, `job`, `metrics`. The core no longer pulls the AWS SDK or godotenv.

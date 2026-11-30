@@ -4,6 +4,8 @@ All notable changes to the Medusa core (`github.com/imlargo/medusa`). Each batte
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-11-30
+
 ### Added
 
 - `middleware.Idempotency(store, caller)`: a request sent with an `Idempotency-Key` header runs once, and the same key sent again gets the first answer, marked `Idempotency-Replayed: true`. Only a success is kept; a refused or failed request frees its key. The same key with another request answers 422 `request.idempotency_key_reused`, and a second request while the first runs answers 409 `request.idempotency_in_progress`. Keys are kept apart per caller.
@@ -90,7 +92,8 @@ The first release of Medusa as a toolkit. `v0.0.1` was an application template; 
 - `job`: periodic background work owned by `lifecycle`.
 - `metrics`: Prometheus HTTP metrics on an injected registry.
 
-[Unreleased]: https://github.com/imlargo/medusa/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/imlargo/medusa/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/imlargo/medusa/releases/tag/v0.7.0
 [0.6.0]: https://github.com/imlargo/medusa/releases/tag/v0.6.0
 [0.5.0]: https://github.com/imlargo/medusa/releases/tag/v0.5.0
 [0.4.0]: https://github.com/imlargo/medusa/releases/tag/v0.4.0
