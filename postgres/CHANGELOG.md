@@ -4,6 +4,10 @@ All notable changes to `github.com/imlargo/medusa/postgres`. The format follows 
 
 ## [Unreleased]
 
+### Added
+
+- `queue.PanicIsPermanent()`, a handler option: the job fails on its first panic, with the `*PanicError` as the give-up cause, instead of using every attempt. The default is unchanged.
+
 ## [0.5.0] - 2026-11-29
 
 ### Changed

@@ -1084,3 +1084,57 @@ func TestIsPermanent(t *testing.T) {
 		t.Error("IsPermanent() = true for an ordinary error or nil, want false")
 	}
 }
+
+// A panic caused by the job's own input repeats on every attempt. A handler
+// that says so is not run again, and the application hears at once.
+func TestAPanicEndsTheJobAtOnceWhenTheHandlerSaysItIsPermanent(t *testing.T) {
+	t.Parallel()
+	c, pool := newClient(t)
+
+	var runs atomic.Int32
+	causes := make(chan error, 4)
+	worker := fastWorker(c, Queues{DefaultQueue: 2}, WithOnGiveUp(func(_ context.Context, _ *Job, cause error) error {
+		causes <- cause
+		return nil
+	}))
+	worker.Handle("render", func(context.Context, *Job) error {
+		runs.Add(1)
+		panic("index out of range")
+	}, PanicIsPermanent())
+	// The default is unchanged: a panic is an attempt like any other.
+	var retried atomic.Int32
+	worker.Handle("flaky", func(context.Context, *Job) error {
+		if retried.Add(1) == 1 {
+			panic("a dependency returned nil")
+		}
+		return nil
+	})
+	startWorker(t, worker)
+
+	id, _, err := c.Enqueue(t.Context(), "render", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	flaky, _, err := c.Enqueue(t.Context(), "flaky", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	eventually(t, "the panicking job to fail", func() bool { return readJob(t, pool, id).status == "failed" })
+	eventually(t, "the other job to succeed on its retry", func() bool { return readJob(t, pool, flaky).status == "succeeded" })
+
+	if row := readJob(t, pool, id); row.attempts != 1 || runs.Load() != 1 {
+		t.Errorf("job = %+v after %d runs, want it failed on its first attempt", row, runs.Load())
+	}
+	select {
+	case cause := <-causes:
+		if panicErr, ok := errors.AsType[*PanicError](cause); !ok || panicErr.Value != "index out of range" || len(panicErr.Stack) == 0 {
+			t.Errorf("the give-up cause = %v, want the *PanicError with its value and stack", cause)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the give-up hook was not called")
+	}
+	if got := readJob(t, pool, flaky).attempts; got != 2 {
+		t.Errorf("the job without the option took %d attempts, want 2: its panic was retried", got)
+	}
+}

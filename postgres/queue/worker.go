@@ -113,9 +113,10 @@ var ErrLeaseExpired = errors.New("queue: " + leaseExpiredMessage)
 type GiveUpFunc func(ctx context.Context, job *Job, cause error) error
 
 type handler struct {
-	fn       HandlerFunc
-	coalesce bool
-	timeout  time.Duration
+	fn             HandlerFunc
+	coalesce       bool
+	timeout        time.Duration
+	panicPermanent bool
 }
 
 // HandlerOption configures how one kind of job runs.
@@ -133,6 +134,19 @@ func Coalesce() HandlerOption {
 // failed attempt.
 func Timeout(d time.Duration) HandlerOption {
 	return func(h *handler) { h.timeout = d }
+}
+
+// PanicIsPermanent fails the job on its first panic instead of retrying it:
+// the job is given up with the *[PanicError] as the cause. Use it where a
+// panic comes from the job's own input, so every attempt would repeat it,
+// and an attempt is expensive. A job whose worker dies, or loses its lease,
+// is still retried.
+//
+// Without it a panic is a failed attempt like any other, which suits a panic
+// that depends on something outside the job, such as a nil from a dependency
+// that was down.
+func PanicIsPermanent() HandlerOption {
+	return func(h *handler) { h.panicPermanent = true }
 }
 
 // permanentError marks a failure no retry can fix.
@@ -545,6 +559,9 @@ func (w *Worker) run(jobsCtx context.Context, job *Job) {
 		w.record(job, func(ctx context.Context) (bool, error) { return w.client.release(ctx, job, 0) })
 	default:
 		permanent := IsPermanent(err)
+		if _, panicked := errors.AsType[*PanicError](err); panicked && h.panicPermanent {
+			permanent = true
+		}
 		w.logger.Error("queue job failed", append(attrs, slog.Any("error", err), slog.Bool("permanent", permanent))...)
 		w.record(job, func(ctx context.Context) (bool, error) {
 			return w.client.fail(ctx, job, err, permanent, w.backoff(job.Attempt), w.onGiveUp)
@@ -553,7 +570,8 @@ func (w *Worker) run(jobsCtx context.Context, job *Job) {
 }
 
 // PanicError is the error a handler's panic becomes. The run counts as a
-// failed attempt, and WithOnFinish receives this error with the stack.
+// failed attempt, the job's last one for a handler registered with
+// [PanicIsPermanent], and WithOnFinish receives this error with the stack.
 type PanicError struct {
 	// Value is what was passed to panic.
 	Value any
