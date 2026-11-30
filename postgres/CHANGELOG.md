@@ -4,6 +4,10 @@ All notable changes to `github.com/imlargo/medusa/postgres`. The format follows 
 
 ## [Unreleased]
 
+### Changed
+
+- `queue.Client.Cancel` now also covers a job that is running, and returns true for it: the handler's context is canceled with the cause `ErrCanceled` at its worker's next lease renewal, and the job is removed without a retry and without the give-up hook. Before, it returned false and left the job alone. Run `queue.Install` before deploying workers of this version: it adds a column.
+
 ### Added
 
 - `queue.PanicIsPermanent()`, a handler option: the job fails on its first panic, with the `*PanicError` as the give-up cause, instead of using every attempt. The default is unchanged.

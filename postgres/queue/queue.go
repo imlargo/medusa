@@ -250,21 +250,46 @@ func (c *Client) EnqueueTx(ctx context.Context, tx postgres.Conn, kind string, p
 	return id, true, nil
 }
 
-// Cancel removes the job that was enqueued with key, through Unique or
-// UniqueWhileActive, if it has not started: the work is no longer wanted. It
-// reports false when no such job is waiting: it is running, it ended, or it
-// never existed. The key is free again afterwards.
+// Cancel ends the job that was enqueued with key, through Unique or
+// UniqueWhileActive, because its work is no longer wanted. It reports
+// whether there was such a job to cancel: false when it already ended, or
+// never existed.
+//
+// A job that has not started is removed at once, and its key is free again.
+//
+// A job that is running is asked to stop. Its worker learns of it when it
+// next renews the lease, within a third of the lease (20 seconds with the
+// default), and cancels the handler's context with the cause [ErrCanceled].
+// When the handler returns an error, the job is removed: it is not retried,
+// and the give-up hook is not called, since nobody has to be told of an end
+// they asked for. A handler that finishes its work first, and returns nil,
+// succeeds as usual. So does one that ignores its context.
 //
 // It joins the transaction ctx carries (postgres.Transact), so a job can be
 // canceled together with the change that makes it pointless.
 func (c *Client) Cancel(ctx context.Context, key string) (bool, error) {
-	tag, err := postgres.ConnFrom(ctx, c.conn).Exec(ctx, `
-		DELETE FROM medusa_jobs
-		WHERE status = 'queued' AND (unique_key = $1 OR active_key = $1)`, key)
+	conn := postgres.ConnFrom(ctx, c.conn)
+
+	// Marked first, whatever its state, then removed if it is waiting. A job
+	// that changes state in between still carries the mark, and whoever
+	// moves it next removes it.
+	tag, err := conn.Exec(ctx, `
+		UPDATE medusa_jobs
+		SET cancel_requested_at = COALESCE(cancel_requested_at, now())
+		WHERE status IN ('queued', 'running') AND (unique_key = $1 OR active_key = $1)`, key)
 	if err != nil {
 		return false, fmt.Errorf("queue: cancel %s: %w", key, err)
 	}
-	return tag.RowsAffected() > 0, nil
+	if tag.RowsAffected() == 0 {
+		return false, nil
+	}
+
+	if _, err := conn.Exec(ctx, `
+		DELETE FROM medusa_jobs
+		WHERE status = 'queued' AND cancel_requested_at IS NOT NULL AND (unique_key = $1 OR active_key = $1)`, key); err != nil {
+		return false, fmt.Errorf("queue: cancel %s: %w", key, err)
+	}
+	return true, nil
 }
 
 // HoldsLease reports whether job's run still holds its lease: no other

@@ -215,6 +215,7 @@ flowchart LR
 - **One worker at a time.** A worker claims a job under a lease it renews while the handler runs. Any number of worker replicas share the queues.
 - **A dead worker loses its jobs.** When a lease expires, the reaper of another worker of the same queue puts the job back, or fails it if its attempts are spent. The interrupted run counts as an attempt.
 - **A worker cut off from the database stops its handlers.** After two thirds of a lease without a renewal the handler's context is canceled, before another worker can take the job.
+- **A job can be canceled by its key,** waiting or running. A running one is told through its context at the next lease renewal, and is removed, not retried.
 - **The application is told when a job is given up,** in the transaction that fails it (`queue.WithOnGiveUp`), whether its last attempt failed or its worker died.
 - **Retries.** A handler's error sends the job back after a growing wait (5 s, 10 s, 20 s... up to 10 minutes). Out of attempts (3 by default), it stays in `medusa_jobs` as `failed` with its `last_error`.
 - **At least once.** A job can run twice, so handlers are safe to repeat.
