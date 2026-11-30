@@ -60,7 +60,7 @@ func TestAnEventPublishedOnOneReplicaReachesAClientOfAnother(t *testing.T) {
 	req.Header.Set("Accept", "text/event-stream")
 	req.Header.Set("Authorization", "Bearer "+token)
 
-	resp, err := http.DefaultClient.Do(req) //nolint:gosec // G704: the URL is the test's own server
+	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatalf("open the stream: %v", err)
 	}
