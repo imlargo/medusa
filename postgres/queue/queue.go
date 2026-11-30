@@ -266,7 +266,14 @@ func (c *Client) EnqueueTx(ctx context.Context, tx postgres.Conn, kind string, p
 // succeeds as usual. So does one that ignores its context.
 //
 // It joins the transaction ctx carries (postgres.Transact), so a job can be
-// canceled together with the change that makes it pointless.
+// canceled together with the change that makes it pointless. In that
+// transaction call Cancel before writing the application's own rows: a
+// handler that checks [Client.HoldsLease] locks the job first and its own
+// rows second, and two transactions that take the same locks in opposite
+// orders can deadlock, which Postgres ends by failing one of them.
+//
+// Cancel does not undo work. "Canceled" means the job will not run again,
+// not that it had no effect: what a handler did before it heard stays done.
 func (c *Client) Cancel(ctx context.Context, key string) (bool, error) {
 	conn := postgres.ConnFrom(ctx, c.conn)
 
@@ -300,6 +307,10 @@ func (c *Client) Cancel(ctx context.Context, key string) (bool, error) {
 // the job's row stays locked until the transaction ends, so the job cannot
 // change hands in between. Outside a transaction the answer may be stale by
 // the time it is read.
+//
+// Call it first in the transaction, before writing the application's own
+// rows: [Client.Cancel] takes the job's lock first too, and the same order on
+// both sides is what keeps them from deadlocking.
 //
 // For a side effect outside the database, such as an upload, check right
 // before it and keep it idempotent: nothing can lock across that boundary.
