@@ -4,6 +4,8 @@ All notable changes to `github.com/imlargo/medusa/redis`. The format follows [Ke
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-11-30
+
 ### Added
 
 - `Open` returns a go-redis client for a `redis://` or `rediss://` URL after checking that the server answers. `WithDB`, `WithPoolSize` and `WithTimeouts` tune it. No error quotes the URL.
@@ -12,4 +14,5 @@ All notable changes to `github.com/imlargo/medusa/redis`. The format follows [Ke
 - `Publish` and `Subscribe`: messages to every replica subscribed at that moment. A `Subscriber` starts and stops with the application's lifecycle.
 - `redistest`: a client for tests on `TEST_REDIS_URL`, and a prefix per test.
 
-[Unreleased]: https://github.com/imlargo/medusa/commits/main/redis
+[Unreleased]: https://github.com/imlargo/medusa/compare/redis/v0.1.0...HEAD
+[0.1.0]: https://github.com/imlargo/medusa/releases/tag/redis/v0.1.0

@@ -4,6 +4,8 @@ All notable changes to `github.com/imlargo/medusa/mail`. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-11-30
+
 ### Added
 
 - `Message`: one email as plain data (recipients, subject, a text body, an HTML body or both, extra headers). It marshals to JSON, so it is a job's payload as it is.
@@ -12,4 +14,5 @@ All notable changes to `github.com/imlargo/medusa/mail`. The format follows [Kee
 - `NewLog` sends nothing and writes each message to the log, for development.
 - `IsPermanent` says whether a retry can help: false for a timeout or an SMTP 4xx reply, true for an invalid message or a 5xx reply.
 
-[Unreleased]: https://github.com/imlargo/medusa/commits/main/mail
+[Unreleased]: https://github.com/imlargo/medusa/compare/mail/v0.1.0...HEAD
+[0.1.0]: https://github.com/imlargo/medusa/releases/tag/mail/v0.1.0

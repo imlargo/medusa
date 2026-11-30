@@ -4,6 +4,8 @@ All notable changes to `github.com/imlargo/medusa/postgres`. The format follows 
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-11-30
+
 ### Added
 
 - `postgres/idempotency`: the store of the core's `middleware.Idempotency`, in a table of its own. `Install` creates it, `New(pool)` builds the store, and `Purge` deletes the expired rows.
@@ -79,7 +81,8 @@ All notable changes to `github.com/imlargo/medusa/postgres`. The format follows 
 - `Conn`, `IsNoRows`, `IsUniqueViolation`.
 - `pgtest.New`: a fresh database per test, cloned from a template migrated once.
 
-[Unreleased]: https://github.com/imlargo/medusa/compare/postgres/v0.6.0...HEAD
+[Unreleased]: https://github.com/imlargo/medusa/compare/postgres/v0.7.0...HEAD
+[0.7.0]: https://github.com/imlargo/medusa/releases/tag/postgres/v0.7.0
 [0.6.0]: https://github.com/imlargo/medusa/releases/tag/postgres/v0.6.0
 [0.5.0]: https://github.com/imlargo/medusa/releases/tag/postgres/v0.5.0
 [0.4.0]: https://github.com/imlargo/medusa/releases/tag/postgres/v0.4.0

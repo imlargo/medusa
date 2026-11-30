@@ -91,7 +91,9 @@ Released on 2026-11-29 as the core `v0.5.0`, `postgres/v0.5.0` and `auth/v0.4.0`
 
 Released the same day as the core `v0.6.0` and `postgres/v0.6.0`, from the engine's adoption of those (#67, #68, #69): a handler can make its panics permanent, `Cancel` stops a running job, and the webhook signer no longer quotes a URL in its errors.
 
-Every module is released; nothing waits on `main`. Open: mail, more than one replica, and stored `Idempotency-Key` results.
+Released on 2026-11-30 as the core `v0.7.0`, `postgres/v0.7.0`, `mail/v0.1.0` and `redis/v0.1.0` (#30, #32, #33): the `mail` battery, stored `Idempotency-Key` results, the `redis` battery, and rate limits and SSE shared across replicas in the example app.
+
+Every module is released; nothing waits on `main`. Open: websockets reachable from any replica (#77).
 
 Decided on 2026-11-27: the queue is written in Medusa on `SKIP LOCKED` (D7), auth v1 ships password and OIDC logins with opaque, rotating refresh tokens (D1, D6), and the API contract is built on Huma (D3).
 
