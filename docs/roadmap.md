@@ -51,7 +51,7 @@ Butter's backend is being designed on Medusa as three deployables: `api` (HTTP, 
 | c | Events through a transactional outbox (done) | 2.13 | #29 |
 | c | More than one replica: `redis`, rate limits, SSE, websockets | 2.5, 4.2, 4.3, 4.5 | #30 |
 | c | Module boundaries at scale (done) | 2.14 | #31 |
-| c | The API contract: typed input, cursors, docs (done); stored idempotency results (open) | 2.1, 5.1, 5.2, 5.3 | #32 |
+| c | The API contract: typed input, cursors, docs, stored idempotency results (done) | 2.1, 5.1, 5.2, 5.3 | #32 |
 | c | Feature flags and mail (done) | 2.15, 2.10 | #33 |
 
 Order a is what nothing can be built without. Order b is built with the engine as first consumer: it is small, has its own database and needs no user auth. Order c is built with Butter's `api` and `worker`.
@@ -146,7 +146,7 @@ From "a set of packages" to "an app in 30 lines of `main`".
 | ID | Item | Size | Depends on |
 |---|---|---|---|
 | 5.1 | **Cursor pagination**: opaque cursors next to page/offset. Done in `api`: `Page`, `List`, `NewList`. | M | |
-| 5.2 | **`Idempotency-Key`** for unsafe methods, results stored in Postgres first. The header is documented with `api.Idempotent`; storing and replaying results is not built. | L | |
+| 5.2 | **`Idempotency-Key`** for unsafe methods, results stored in Postgres first. Done: `middleware.Idempotency` in the core stores and replays the answer of a successful request, over a store interface; `postgres/idempotency` is the store. The header is documented with `api.Idempotent`. | L | |
 | 5.3 | **Binding beyond the JSON body**: one typed input for path, query, header and body in the `Handle` adapters. Comes with 2.1, on Huma (D3). Done. | M | 2.1 |
 
 ### Phase 6: Tooling and adoption

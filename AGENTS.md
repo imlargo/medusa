@@ -44,7 +44,7 @@ Core:
 | `medusa` (root) | `Context`, `Handle`/`HandleCreate`/`HandleUpdate`/`HandleGet`/`HandleDelete`, response writers, `RequestIDKey`, `RequestIDFrom(ctx)`, `LogHandler`, the request errors (`ErrValidation`, `ErrMissingCredentials`...) |
 | `apperr` | `Error`, `Kind`, declaring constructors (`NotFound`, `Conflict`, `FailedPrecondition`, `ResourceExhausted`...), `From`, `Declared` (every declared error, for the catalog) |
 | `httperr` | `Status(kind)`, `Problem` (RFC 9457), `NewProblem`, `Write` for plain net/http |
-| `middleware` | `RequestID`, `SecureHeaders`, `ReportErrors`, `Recover`, `Timeout`, `CORS`, `BodyLimit`, `Metrics`, `RateLimit`, `APIKey`, `BearerAPIKey` |
+| `middleware` | `RequestID`, `SecureHeaders`, `ReportErrors`, `Recover`, `Timeout`, `CORS`, `BodyLimit`, `Metrics`, `RateLimit`, `Idempotency`, `APIKey`, `BearerAPIKey` |
 | `health` | `Service.Register(name, fn)`, `Service.Drain(ctx, delay)`, `Handler.Live`, `Handler.Ready` |
 | `httpserver` | `New(handler, logger, opts...)`: serves any `http.Handler` with graceful shutdown |
 | `job` | `Every(name, interval, fn, opts...)`: periodic background work, run and stopped by `lifecycle` |
@@ -62,6 +62,7 @@ Batteries:
 | `postgres/pgtest` | `New(t, migrations)`: a fresh database per test, cloned from a template migrated once per set of migrations |
 | `postgres/events` | A fact to several consumers, on the queue: `PublishTx`, `NewSubscribers`, `Subscribe` (one job per subscriber, retried on its own), `Attach(worker)` |
 | `postgres/flagstore` | Feature flags in a table: `Install`, `New(conn)`, `Load`, `Set`, `Delete`. The loader of the core's `flags` |
+| `postgres/idempotency` | The store of `middleware.Idempotency`: `Install`, `New(pool)`, `Purge` |
 | `postgres/queue` | Jobs on Postgres: `Install`, `New(conn)`, `Enqueue`/`EnqueueTx`, `Cancel`, `Worker(logger, queues)`, `Register`, `Schedule` (cron), `Periodic`, `WithOnGiveUp`, `HoldsLease`, `Status`, `Stats`, `Failed`, `Retry` |
 | `auth` | `Principal` in the context: `Middleware(authenticators...)`, `Enrich`, `Require(scopes...)`, `PrincipalFrom(ctx)`, `SubjectFrom[S](ctx)`; authenticators `NewJWT[S]` (`Sign`, `Parse`, `WithScopes`, `WithTenant`) and `APIKeys(lookup)` (`X-API-Key`, and a bearer token with `AsBearer(prefix)`); `NewRefresher(store, ttl)` for opaque refresh tokens that rotate (`Issue`, `Rotate`, `Revoke`) over a `RefreshStore` the app implements |
 | `auth/password` | `New()`: `Hash` (argon2id, refuses what the policy rejects), `Verify` (also bcrypt, reports when to rehash), `Check`; errors `password.too_short`, `password.too_long`, `password.breached` |
@@ -77,7 +78,7 @@ Batteries:
 app/
   cmd/api/main.go               entry point, calls bootstrap
   cmd/api/bootstrap/            wiring: container.go (dependencies), routes.go (every route), app.go
-  cmd/migrate/                  applies migrations and installs the job queue, run as its own deploy step
+  cmd/migrate/                  applies migrations, installs the job queue and the idempotency store; its own deploy step
   cmd/worker/                   runs queued jobs; wired in bootstrap/worker.go
   internal/config/              loads and validates env vars
   internal/database/migrations/ the one migration history, assembled from every feature's (migrations.FS)
@@ -138,6 +139,9 @@ The route is in the OpenAPI document as soon as it is registered: there is nothi
 | The exact bytes of the body (a signed webhook) | `RawBody []byte` in the input, and `api.Request(ctx)` for the headers |
 | A stream or a websocket | A Gin handler on `g.public.Router()`, listed with `api.Document` |
 | A route left out of the document | `api.Hidden()` |
+| A write a client can retry without repeating it | `api.Idempotent()` on the route; the protected group already runs `middleware.Idempotency` |
+
+A client that sends an `Idempotency-Key` header with a POST, PUT, PATCH or DELETE on a protected route gets the first answer again when it repeats the key, and the handler does not run twice. Nothing changes in the handler. Only a success is stored: a request the handler refused runs again. The stored answer is written after the handler returns, so a process that dies in between leaves the key free after two minutes; a write that must never repeat also takes the key as a `header:"Idempotency-Key"` field and puts it under a unique constraint in its own transaction.
 
 ### Add a business rule and its error
 
@@ -303,7 +307,7 @@ Every module (the core and each battery) is versioned and released on its own, w
 | `app/` | `TEST_DATABASE_URL=postgres://... go test ./...` | Also runs the database tests (skipped without the URL) |
 | `app/` | `make run` / `make dev` | Runs the API / with hot reload |
 | `app/` | `make worker` | Runs the worker that executes queued jobs |
-| `app/` | `make migrate` | Applies pending migrations and installs the job queue's table |
+| `app/` | `make migrate` | Applies pending migrations and installs the tables of the job queue and the idempotency store |
 | `app/` | `make sqlc` | Regenerates every feature's `internal/db` (Docker; the `sqlc` 1.30.0 release binary run in `app/` gives the same output) |
 | root | `docker build -f app/Dockerfile .` | Builds the API image |
 

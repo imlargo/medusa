@@ -127,15 +127,28 @@ func registerRoutes(router *gin.Engine, c *Container) {
 		v1.Use(middleware.RateLimit(c.RateLimiter))
 	}
 
+	// After the authentication, so a key belongs to the user who sent it.
+	guards := []gin.HandlerFunc{auth.Middleware(c.JWT)}
+	if c.Idempotency != nil {
+		guards = append(guards, middleware.Idempotency(c.Idempotency, idempotencyCaller))
+	}
+
 	groups := apiGroups{
 		public: contract.Group(v1),
 		// The middleware that guards the group and the scheme the document
 		// shows for it are one declaration.
-		protected: contract.Group(v1, api.Secured(api.BearerAuth, auth.Middleware(c.JWT))),
+		protected: contract.Group(v1, api.Secured(api.BearerAuth, guards...)),
 	}
 
 	registerAccountRoutes(groups, c)
 	registerEventRoutes(groups, c)
+}
+
+// idempotencyCaller scopes an Idempotency-Key to the signed-in user: two users
+// that send the same key never see each other's answer.
+func idempotencyCaller(r *http.Request) string {
+	caller, _ := auth.PrincipalFrom(r.Context())
+	return caller.Subject
 }
 
 // allowedOrigins is the configured CORS origins plus the server's own URL,
@@ -193,6 +206,9 @@ func registerEventRoutes(g apiGroups, c *Container) {
 		api.Summary("Publish an event to your own stream"),
 		api.Status(http.StatusCreated),
 		api.Errors(auth.ErrInvalidToken, events.ErrPublishFailed),
+		// A client that timed out can send the same key again and not
+		// publish the event twice.
+		api.Idempotent(),
 	)
 }
 
