@@ -4,6 +4,8 @@ All notable changes to `github.com/imlargo/medusa/postgres`. The format follows 
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-11-29
+
 ### Changed
 
 - `queue.Client.Cancel` now also covers a job that is running, and returns true for it: the handler's context is canceled with the cause `ErrCanceled` at its worker's next lease renewal, and the job is removed without a retry and without the give-up hook. Before, it returned false and left the job alone. Run `queue.Install` before deploying workers of this version: it adds a column.
@@ -73,7 +75,8 @@ All notable changes to `github.com/imlargo/medusa/postgres`. The format follows 
 - `Conn`, `IsNoRows`, `IsUniqueViolation`.
 - `pgtest.New`: a fresh database per test, cloned from a template migrated once.
 
-[Unreleased]: https://github.com/imlargo/medusa/compare/postgres/v0.5.0...HEAD
+[Unreleased]: https://github.com/imlargo/medusa/compare/postgres/v0.6.0...HEAD
+[0.6.0]: https://github.com/imlargo/medusa/releases/tag/postgres/v0.6.0
 [0.5.0]: https://github.com/imlargo/medusa/releases/tag/postgres/v0.5.0
 [0.4.0]: https://github.com/imlargo/medusa/releases/tag/postgres/v0.4.0
 [0.3.0]: https://github.com/imlargo/medusa/releases/tag/postgres/v0.3.0

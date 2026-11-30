@@ -89,6 +89,8 @@ Then released on 2026-11-28 as `api/v0.1.0`, `tracing/v0.1.0`, the core `v0.4.0`
 
 Released on 2026-11-29 as the core `v0.5.0`, `postgres/v0.5.0` and `auth/v0.4.0`, from what Butter's render engine found building on `v0.4.0` (#60, #61, #62): the queue's give-up hook, lease-loss cancellation and fencing token; `httpclient` without redirects and with no query string in errors; API keys as bearer tokens.
 
+Released the same day as the core `v0.6.0` and `postgres/v0.6.0`, from the engine's adoption of those (#67, #68, #69): a handler can make its panics permanent, `Cancel` stops a running job, and the webhook signer no longer quotes a URL in its errors.
+
 Every module is released; nothing waits on `main`. Open: mail, more than one replica, and stored `Idempotency-Key` results.
 
 Decided on 2026-11-27: the queue is written in Medusa on `SKIP LOCKED` (D7), auth v1 ships password and OIDC logins with opaque, rotating refresh tokens (D1, D6), and the API contract is built on Huma (D3).

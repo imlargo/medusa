@@ -6,7 +6,7 @@ The goal: a batteries-included Go framework on Gin whose batteries are opt-in (A
 
 ## Where it stands (2026-11-29)
 
-On `main` and released: the core `v0.5.0`, `api/v0.1.0`, `auth/v0.4.0`, `env/v0.1.0`, `postgres/v0.5.0`, `storage/v0.2.0`, `tracing/v0.1.0`.
+On `main` and released: the core `v0.6.0`, `api/v0.1.0`, `auth/v0.4.0`, `env/v0.1.0`, `postgres/v0.6.0`, `storage/v0.2.0`, `tracing/v0.1.0`.
 
 - Medusa separated from the app (ADR 0001); pgx + sqlc + goose instead of GORM.
 - Core: `medusa`, `apperr`, `httperr`, `middleware`, `health`, `httpserver`, `lifecycle`, `job`, `metrics`. The core no longer pulls the AWS SDK or godotenv.
