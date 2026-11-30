@@ -203,3 +203,43 @@ func TestNewRequestCarriesTheRequestID(t *testing.T) {
 		t.Errorf("X-Request-ID = %q, want req-1", got)
 	}
 }
+
+// A callback URL can carry the receiver's token in its query. One that does
+// not parse must not put that token into an error, which is logged and
+// stored with the job that sends the webhook.
+func TestNewRequestSaysNothingOfAURLThatIsNotValid(t *testing.T) {
+	signer, err := NewSigner(testSecret)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	urls := map[string]string{
+		"a control character": "https://hooks.example.com/cb?token=s3cret-token\x7f",
+		"a bad escape":        "https://hooks.example.com/cb%zz?token=s3cret-token",
+		"a bad port":          "https://user:s3cret-token@hooks.example.com:port/cb",
+		"no scheme":           "hooks.example.com/cb?token=s3cret-token",
+		"another scheme":      "file:///etc/passwd?token=s3cret-token",
+		"no host":             "https:///cb?token=s3cret-token",
+	}
+	for name, url := range urls {
+		t.Run(name, func(t *testing.T) {
+			_, err := signer.NewRequest(t.Context(), url, "evt_1", []byte(`{}`))
+
+			if !errors.Is(err, ErrInvalidURL) {
+				t.Fatalf("NewRequest() = %v, want ErrInvalidURL", err)
+			}
+			for _, leaked := range []string{"s3cret", "token", "hooks.example.com", "?"} {
+				if strings.Contains(err.Error(), leaked) {
+					t.Errorf("err = %q, want nothing of the URL in it, found %q", err, leaked)
+				}
+			}
+		})
+	}
+
+	// A valid URL is sent as it was given, query included.
+	const valid = "https://hooks.example.com/cb?token=s3cret-token&x=%2Fa"
+	req, err := signer.NewRequest(t.Context(), valid, "evt_1", []byte(`{}`))
+	if err != nil || req.URL.String() != valid {
+		t.Errorf("NewRequest() = %v, %v, want the request to the URL as given", req, err)
+	}
+}

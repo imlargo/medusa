@@ -43,6 +43,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	neturl "net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -128,12 +129,27 @@ func (s *Signer) Headers(id string, at time.Time, body []byte) http.Header {
 	return header
 }
 
+// ErrInvalidURL is what [Signer.NewRequest] returns for a URL that cannot be
+// a request's. It says nothing about the URL, which may carry a token in its
+// query, and trying again cannot help.
+var ErrInvalidURL = errors.New("webhook: the URL is not valid")
+
 // NewRequest builds the POST that delivers a JSON body to url, signed now.
 // It carries the request ID of ctx, when there is one, so the receiver's
-// logs join the sender's.
+// logs join the sender's. A url that does not parse is [ErrInvalidURL].
 func (s *Signer) NewRequest(ctx context.Context, url, id string, body []byte) (*http.Request, error) {
+	// Parsed here, not by net/http: its error quotes the whole URL, and the
+	// parser's own may quote a piece of it. Neither reaches the caller.
+	target, err := neturl.Parse(url)
+	if err != nil || target.Host == "" || (target.Scheme != "http" && target.Scheme != "https") {
+		return nil, ErrInvalidURL
+	}
+
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
 	if err != nil {
+		if _, isURL := errors.AsType[*neturl.Error](err); isURL {
+			return nil, ErrInvalidURL
+		}
 		return nil, fmt.Errorf("webhook: build request: %w", err)
 	}
 
