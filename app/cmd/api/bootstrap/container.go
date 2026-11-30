@@ -18,6 +18,7 @@ import (
 	"github.com/imlargo/medusa"
 	"github.com/imlargo/medusa/auth"
 	"github.com/imlargo/medusa/health"
+	"github.com/imlargo/medusa/mail"
 	"github.com/imlargo/medusa/metrics"
 	"github.com/imlargo/medusa/postgres"
 	"github.com/imlargo/medusa/storage"
@@ -54,6 +55,10 @@ type Container struct {
 	DB    *pgxpool.Pool
 	Store *store.Store
 	JWT   *auth.JWT[int64]
+
+	// Mail sends through SMTP, or writes each message to the log when no
+	// server is configured.
+	Mail mail.Sender
 
 	// Infrastructure, optional.
 	RedisClient *redis.Client       // nil unless Redis is configured
@@ -193,6 +198,10 @@ func (c *Container) initInfrastructure(ctx context.Context, opts Options) error 
 	})
 
 	c.Store = store.New(db)
+
+	if c.Mail, err = newMailSender(cfg.Mail, c.Logger); err != nil {
+		return err
+	}
 
 	jwtAuth, err := auth.NewJWT[int64](cfg.Auth.JwtSecret, auth.WithIssuer(cfg.Auth.JwtIssuer))
 	if err != nil {
@@ -350,6 +359,20 @@ func (c *Container) buildHandlers() *Handlers {
 		Account: account.NewHandler(c.Services.Account),
 		Events:  events.NewHandler(c.Events, c.EventsLifecycle, c.JWT),
 	}
+}
+
+// newMailSender picks the SMTP server when one is configured. Without one the
+// messages go to the log, which the configuration refuses in production.
+func newMailSender(cfg config.MailConfig, logger *slog.Logger) (mail.Sender, error) {
+	if !cfg.Enabled() {
+		return mail.NewLog(logger, mail.WithFrom(cfg.From)), nil
+	}
+
+	sender, err := mail.NewSMTP(cfg.URL, mail.WithFrom(cfg.From))
+	if err != nil {
+		return nil, fmt.Errorf("initialize mail: %w", err)
+	}
+	return sender, nil
 }
 
 // LeaveRotation makes /ready answer 503 and waits the configured drain

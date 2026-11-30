@@ -227,7 +227,9 @@ flowchart LR
 
 **Events** (`postgres/events`, ADR 0006) ride on the same queue. Publishing enqueues one job in the writer's transaction; a worker turns it into one job per subscriber, each retried on its own.
 
-The example app publishes one event, `account.registered`, which the `account.welcome` subscriber reacts to, and schedules one job, `account.purge_sessions`.
+The example app publishes one event, `account.registered`, which the `account.welcome` subscriber reacts to with a welcome email, and schedules one job, `account.purge_sessions`.
+
+**Mail** (`mail`) is sent from those jobs. With `MAIL_URL` the sender is an SMTP server, over STARTTLS or TLS; without it each message is written to the log and nothing is sent. A send that fails is retried by the queue, unless the server refused the message for good (an SMTP 5xx reply), which fails the job at once. A message can be sent twice when a job runs twice.
 
 `job.Every` remains for periodic work that belongs to one process (the app has none): no overlap, failures contained, canceled and awaited on shutdown, and run by every replica.
 
@@ -255,6 +257,7 @@ All configuration comes from environment variables, optionally loaded from a `.e
   - Gin release mode
   - docs off by default
   - a JWT secret of at least 32 characters
+  - `MAIL_URL` required, because without it mail is written to the log
   - no statement logging
 
 ## Deployment

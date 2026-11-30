@@ -56,6 +56,7 @@ type Config struct {
 	CORS        CORSConfig
 	RateLimiter RateLimiterConfig
 	Redis       RedisConfig
+	Mail        MailConfig
 	Storage     StorageConfig
 }
 
@@ -171,6 +172,18 @@ type RedisConfig struct {
 // Enabled reports whether Redis is configured.
 func (c RedisConfig) Enabled() bool { return c.URL != "" }
 
+// MailConfig says how mail is sent. Without a URL nothing is sent and every
+// message is written to the log, which is refused in production.
+type MailConfig struct {
+	// URL is the SMTP server: smtp://user:password@host:587 or smtps://.
+	URL string
+	// From is the sender of every message.
+	From string
+}
+
+// Enabled reports whether an SMTP server is configured.
+func (c MailConfig) Enabled() bool { return c.URL != "" }
+
 // StorageConfig holds the object storage credentials and the provider to talk
 // to. Storage is optional: an empty bucket name disables it.
 type StorageConfig struct {
@@ -230,6 +243,10 @@ func Load() (*Config, error) {
 		},
 		Redis: RedisConfig{
 			URL: l.String(envRedisURL, ""),
+		},
+		Mail: MailConfig{
+			URL:  l.String(envMailURL, ""),
+			From: l.String(envMailFrom, ""),
 		},
 		Storage: StorageConfig{
 			Provider: storage.Provider(strings.ToLower(l.String(envStorageProvider, string(storage.ProviderR2)))),
@@ -350,6 +367,15 @@ func (c *Config) Validate() error {
 			errs = append(errs, fmt.Errorf("%s: must be positive when the rate limiter is enabled, got %s",
 				envRateLimiterTimeFrame, c.RateLimiter.TimeFrame))
 		}
+	}
+
+	// The sender that stands in for SMTP writes each message to the log,
+	// with the addresses and links in it.
+	if c.Environment.IsProduction() && !c.Mail.Enabled() {
+		errs = append(errs, fmt.Errorf("%s: required in %s", envMailURL, EnvProduction))
+	}
+	if c.Mail.Enabled() && c.Mail.From == "" {
+		errs = append(errs, fmt.Errorf("%s: required when %s is set", envMailFrom, envMailURL))
 	}
 
 	errs = append(errs, c.Storage.validate())

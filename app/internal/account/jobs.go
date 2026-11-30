@@ -2,9 +2,13 @@ package account
 
 import (
 	"context"
-	"log/slog"
+	"errors"
 
+	"github.com/imlargo/medusa/mail"
 	"github.com/imlargo/medusa/postgres/events"
+	"github.com/imlargo/medusa/postgres/queue"
+
+	"github.com/imlargo/medusa/app/internal/user"
 )
 
 // EventRegistered is published when an account is created.
@@ -24,12 +28,30 @@ const (
 	KindPurgeSessions = "account.purge_sessions"
 )
 
-// Welcome reacts to a new account. It is where a welcome email would be
-// sent; until the app has mail, it records that the account was welcomed.
-func Welcome(logger *slog.Logger) func(ctx context.Context, event events.Event[Registered]) error {
+// Welcome reacts to a new account with a welcome email. A delivery that runs
+// twice sends two: the mail server has no way to tell.
+func Welcome(users *user.Repository, sender mail.Sender) func(ctx context.Context, event events.Event[Registered]) error {
 	return func(ctx context.Context, event events.Event[Registered]) error {
-		logger.InfoContext(ctx, "account welcomed", slog.Int64("user_id", event.Data.UserID), slog.String("event_id", event.ID))
-		return nil
+		account, err := users.Get(ctx, event.Data.UserID)
+		if errors.Is(err, user.ErrNotFound) {
+			// The account was deleted before its welcome: nobody to write to.
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+
+		err = sender.Send(ctx, mail.Message{
+			To:      []string{account.Email},
+			Subject: "Welcome",
+			Text:    "Your account is ready.\n",
+		})
+		if mail.IsPermanent(err) {
+			// The address does not exist or the message is malformed: the
+			// same send fails the same way.
+			return queue.Permanent(err)
+		}
+		return err
 	}
 }
 

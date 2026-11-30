@@ -23,6 +23,7 @@ import (
 	"github.com/imlargo/medusa/app/internal/account"
 	"github.com/imlargo/medusa/app/internal/config"
 	"github.com/imlargo/medusa/app/internal/store"
+	"github.com/imlargo/medusa/app/internal/user"
 )
 
 // workerConcurrency is how many jobs of the default queue one worker process
@@ -103,7 +104,7 @@ func NewWorker(ctx context.Context, name string) (*App, error) {
 // job, the way registerRoutes installs every route.
 func registerJobs(worker *queue.Worker, jobs *queue.Client, c *Container) {
 	subscribers := events.NewSubscribers(jobs)
-	events.Subscribe(subscribers, account.EventRegistered, account.SubscriberWelcome, account.Welcome(c.Logger))
+	events.Subscribe(subscribers, account.EventRegistered, account.SubscriberWelcome, account.Welcome(user.NewRepository(c.DB), c.Mail))
 	subscribers.Attach(worker)
 
 	// Daily, at a quiet hour. With CatchUp a deploy at that minute delays the
