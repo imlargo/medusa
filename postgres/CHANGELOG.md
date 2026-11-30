@@ -4,6 +4,8 @@ All notable changes to `github.com/imlargo/medusa/postgres`. The format follows 
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-11-29
+
 ### Changed
 
 - `queue`: a worker recovers expired jobs only in the queues it serves. Before, any worker recovered the jobs of every queue. A queue that no running worker serves keeps its expired jobs as `running` until one starts.
@@ -62,7 +64,8 @@ All notable changes to `github.com/imlargo/medusa/postgres`. The format follows 
 - `Conn`, `IsNoRows`, `IsUniqueViolation`.
 - `pgtest.New`: a fresh database per test, cloned from a template migrated once.
 
-[Unreleased]: https://github.com/imlargo/medusa/compare/postgres/v0.4.0...HEAD
+[Unreleased]: https://github.com/imlargo/medusa/compare/postgres/v0.5.0...HEAD
+[0.5.0]: https://github.com/imlargo/medusa/releases/tag/postgres/v0.5.0
 [0.4.0]: https://github.com/imlargo/medusa/releases/tag/postgres/v0.4.0
 [0.3.0]: https://github.com/imlargo/medusa/releases/tag/postgres/v0.3.0
 [0.2.0]: https://github.com/imlargo/medusa/releases/tag/postgres/v0.2.0

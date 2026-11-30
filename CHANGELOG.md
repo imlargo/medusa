@@ -4,6 +4,8 @@ All notable changes to the Medusa core (`github.com/imlargo/medusa`). Each batte
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-11-29
+
 ### Changed
 
 - `httpclient`: a 500 from the service called is now retried, for requests that are safe to repeat, and reported as `ErrUnavailable` like 502, 503 and 504. Before, it was returned as a `*StatusError` alone. To keep that, build the client with `httpclient.WithRetryOn(429, 502, 503, 504)`.
@@ -69,7 +71,8 @@ The first release of Medusa as a toolkit. `v0.0.1` was an application template; 
 - `job`: periodic background work owned by `lifecycle`.
 - `metrics`: Prometheus HTTP metrics on an injected registry.
 
-[Unreleased]: https://github.com/imlargo/medusa/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/imlargo/medusa/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/imlargo/medusa/releases/tag/v0.5.0
 [0.4.0]: https://github.com/imlargo/medusa/releases/tag/v0.4.0
 [0.3.0]: https://github.com/imlargo/medusa/releases/tag/v0.3.0
 [0.2.0]: https://github.com/imlargo/medusa/releases/tag/v0.2.0
