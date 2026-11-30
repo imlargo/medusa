@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/imlargo/medusa/postgres"
@@ -313,7 +312,7 @@ func TestAnExpiredLeaseIsTakenOverAndItsOldHolderIsFencedOut(t *testing.T) {
 		t.Fatalf("second claim() = %v, %v, want the job on attempt 2", jobIDs(taken), err)
 	}
 
-	if owned, err := c.renew(ctx, stalled[0], time.Minute); err != nil || owned {
+	if owned, _, err := c.renew(ctx, stalled[0], time.Minute); err != nil || owned {
 		t.Errorf("renew() by the stalled worker = %v, %v, want false", owned, err)
 	}
 	if owned, err := c.succeed(ctx, stalled[0]); err != nil || owned {
@@ -877,12 +876,16 @@ type renewFails struct {
 	broken atomic.Bool
 }
 
-func (c *renewFails) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
+func (c *renewFails) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
 	if c.broken.Load() && strings.Contains(sql, "SET lease_expires") {
-		return pgconn.CommandTag{}, errors.New("connection refused")
+		return failedRow{errors.New("connection refused")}
 	}
-	return c.Conn.Exec(ctx, sql, args...)
+	return c.Conn.QueryRow(ctx, sql, args...)
 }
+
+type failedRow struct{ err error }
+
+func (r failedRow) Scan(...any) error { return r.err }
 
 // A worker cut off from the database cannot know whether it still has the
 // job. Its handler is stopped before the lease runs out, so it is not still
@@ -1011,16 +1014,29 @@ func TestCancelRemovesAJobThatHasNotStarted(t *testing.T) {
 		t.Errorf("Enqueue() with the canceled job's key = %v, %v, want it accepted", enqueued, err)
 	}
 
-	// A job that has started is not canceled.
+	// A job that has started stays until its worker stops it.
 	running, _, _ := c.Enqueue(ctx, "render", nil, UniqueWhileActive("render:2"))
 	if _, err := c.claim(ctx, DefaultQueue, 2, "w", time.Minute); err != nil {
 		t.Fatal(err)
 	}
-	if canceled, err := c.Cancel(ctx, "render:2"); err != nil || canceled {
-		t.Errorf("Cancel() of a running job = %v, %v, want false", canceled, err)
+	if canceled, err := c.Cancel(ctx, "render:2"); err != nil || !canceled {
+		t.Errorf("Cancel() of a running job = %v, %v, want true: it was asked to stop", canceled, err)
 	}
 	if row := readJob(t, pool, running); row.status != "running" {
-		t.Errorf("job = %+v, want it untouched", row)
+		t.Errorf("job = %+v, want it still running until its worker hears", row)
+	}
+
+	// A job that ended is not there to cancel.
+	done, _, _ := c.Enqueue(ctx, "render", nil, Unique("render:done"))
+	finished, err := c.claim(ctx, DefaultQueue, 1, "w", time.Minute)
+	if err != nil || len(finished) != 1 || finished[0].ID != done {
+		t.Fatalf("claim() = %v, %v", jobIDs(finished), err)
+	}
+	if _, err := c.succeed(ctx, finished[0]); err != nil {
+		t.Fatal(err)
+	}
+	if canceled, err := c.Cancel(ctx, "render:done"); err != nil || canceled {
+		t.Errorf("Cancel() of a finished job = %v, %v, want false", canceled, err)
 	}
 
 	// Canceled with the change that makes it pointless, or not at all.
@@ -1028,7 +1044,7 @@ func TestCancelRemovesAJobThatHasNotStarted(t *testing.T) {
 		t.Fatal(err)
 	}
 	rollback := errors.New("rollback")
-	err := postgres.Transact(ctx, pool, func(ctx context.Context) error {
+	err = postgres.Transact(ctx, pool, func(ctx context.Context) error {
 		if canceled, err := c.Cancel(ctx, "render:3"); err != nil || !canceled {
 			t.Errorf("Cancel() in a transaction = %v, %v, want true", canceled, err)
 		}
@@ -1137,4 +1153,155 @@ func TestAPanicEndsTheJobAtOnceWhenTheHandlerSaysItIsPermanent(t *testing.T) {
 	if got := readJob(t, pool, flaky).attempts; got != 2 {
 		t.Errorf("the job without the option took %d attempts, want 2: its panic was retried", got)
 	}
+}
+
+func jobExists(t *testing.T, pool *pgxpool.Pool, id int64) bool {
+	t.Helper()
+	var exists bool
+	if err := pool.QueryRow(t.Context(), "SELECT EXISTS (SELECT 1 FROM medusa_jobs WHERE id = $1)", id).Scan(&exists); err != nil {
+		t.Fatal(err)
+	}
+	return exists
+}
+
+// A long job its user no longer wants is stopped where it runs: the handler
+// is told why, the job is not retried, and nobody is told it was given up.
+func TestCancelStopsARunningJob(t *testing.T) {
+	t.Parallel()
+	c, pool := newClient(t)
+
+	started := make(chan struct{}, 1)
+	causes := make(chan error, 1)
+	var runs, givenUp atomic.Int32
+	worker := fastWorker(c, Queues{DefaultQueue: 1},
+		WithLease(600*time.Millisecond), // renewed, and so told, every 200ms
+		WithOnGiveUp(func(context.Context, *Job, error) error { givenUp.Add(1); return nil }),
+	)
+	worker.Handle("render", func(ctx context.Context, _ *Job) error {
+		runs.Add(1)
+		started <- struct{}{}
+		select {
+		case <-ctx.Done():
+			causes <- context.Cause(ctx)
+			return ctx.Err()
+		case <-time.After(10 * time.Second):
+			return errors.New("the handler was never told to stop")
+		}
+	})
+	startWorker(t, worker)
+
+	id, _, err := c.Enqueue(t.Context(), "render", nil, Unique("render:9"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-started
+
+	if canceled, err := c.Cancel(t.Context(), "render:9"); err != nil || !canceled {
+		t.Fatalf("Cancel() of a running job = %v, %v, want true", canceled, err)
+	}
+
+	select {
+	case cause := <-causes:
+		if !errors.Is(cause, ErrCanceled) {
+			t.Errorf("the handler's context ended with %v, want ErrCanceled", cause)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the handler was not stopped")
+	}
+
+	eventually(t, "the canceled job to be removed", func() bool { return !jobExists(t, pool, id) })
+	// Long enough for a retry or a reaper pass, had either been coming.
+	time.Sleep(500 * time.Millisecond)
+	if runs.Load() != 1 || givenUp.Load() != 0 {
+		t.Errorf("runs = %d, give-ups = %d, want one run and no give-up", runs.Load(), givenUp.Load())
+	}
+	if _, enqueued, err := c.Enqueue(t.Context(), "other", nil, Unique("render:9"), After(time.Hour)); err != nil || !enqueued {
+		t.Errorf("Enqueue() with the canceled job's key = %v, %v, want the key free", enqueued, err)
+	}
+}
+
+// The cancel is not lost when the worker is: whoever moves the job next
+// removes it instead of running it again.
+func TestACanceledJobIsNeverHandedBack(t *testing.T) {
+	t.Parallel()
+	c, pool := newClient(t)
+	ctx := t.Context()
+
+	claimOne := func(key string, opts ...EnqueueOption) (*Job, int64) {
+		t.Helper()
+		id, _, err := c.Enqueue(ctx, "render", nil, append(opts, Unique(key))...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		claimed, err := c.claim(ctx, DefaultQueue, 1, "w", time.Minute)
+		if err != nil || len(claimed) != 1 || claimed[0].ID != id {
+			t.Fatalf("claim() = %v, %v, want job %d", jobIDs(claimed), err, id)
+		}
+		if canceled, err := c.Cancel(ctx, key); err != nil || !canceled {
+			t.Fatalf("Cancel() = %v, %v, want true", canceled, err)
+		}
+		return claimed[0], id
+	}
+	hook := func(context.Context, *Job, error) error {
+		t.Error("the give-up hook ran for a canceled job")
+		return nil
+	}
+
+	t.Run("its worker shuts down", func(t *testing.T) {
+		job, id := claimOne("cancel:release")
+		if owned, err := c.release(ctx, job, 0); err != nil || !owned {
+			t.Fatalf("release() = %v, %v, want true", owned, err)
+		}
+		if jobExists(t, pool, id) {
+			t.Error("the job is back in the queue, want it removed")
+		}
+	})
+
+	t.Run("its run fails with attempts left", func(t *testing.T) {
+		job, id := claimOne("cancel:fail")
+		if owned, err := c.fail(ctx, job, errors.New("boom"), false, 0, hook); err != nil || !owned {
+			t.Fatalf("fail() = %v, %v, want true", owned, err)
+		}
+		if jobExists(t, pool, id) {
+			t.Error("the job is waiting for a retry, want it removed")
+		}
+	})
+
+	t.Run("its run fails on its last attempt", func(t *testing.T) {
+		job, id := claimOne("cancel:last", MaxAttempts(1))
+		if _, err := c.fail(ctx, job, errors.New("boom"), false, 0, hook); err != nil {
+			t.Fatal(err)
+		}
+		if jobExists(t, pool, id) {
+			t.Error("the job is kept as failed, want it removed")
+		}
+	})
+
+	t.Run("its worker dies", func(t *testing.T) {
+		_, id := claimOne("cancel:reap")
+		_, last := claimOne("cancel:reap-last", MaxAttempts(1))
+		if _, err := pool.Exec(ctx, "UPDATE medusa_jobs SET lease_expires = now() - interval '1 second' WHERE id = ANY($1)", []int64{id, last}); err != nil {
+			t.Fatal(err)
+		}
+		if requeued, givenUp, err := c.reap(ctx, []string{DefaultQueue}, hook); err != nil || requeued != 0 || givenUp != 0 {
+			t.Fatalf("reap() = %d requeued, %d given up, %v, want neither", requeued, givenUp, err)
+		}
+		if jobExists(t, pool, id) || jobExists(t, pool, last) {
+			t.Error("a canceled job survived the reaper, want both removed")
+		}
+	})
+
+	t.Run("it finishes first", func(t *testing.T) {
+		job, id := claimOne("cancel:late")
+		// The run still has its lease, and may not write its result.
+		if held, err := c.HoldsLease(ctx, job); err != nil || held {
+			t.Errorf("HoldsLease() of a canceled run = %v, %v, want false", held, err)
+		}
+		if owned, err := c.succeed(ctx, job); err != nil || !owned {
+			t.Fatalf("succeed() = %v, %v, want true", owned, err)
+		}
+		if row := readJob(t, pool, id); row.status != "succeeded" {
+			t.Errorf("job = %+v, want succeeded: the work was done before the cancel was heard", row)
+		}
+	})
 }

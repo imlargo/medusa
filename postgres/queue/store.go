@@ -69,13 +69,22 @@ func (c *Client) claim(ctx context.Context, queue string, limit int, owner strin
 	return jobs, nil
 }
 
-// renew extends the job's lease.
-func (c *Client) renew(ctx context.Context, job *Job, lease time.Duration) (bool, error) {
-	return c.fenced(ctx, job, `
+// renew extends the job's lease, and reports whether this worker still holds
+// it and whether someone asked for the job to be canceled.
+func (c *Client) renew(ctx context.Context, job *Job, lease time.Duration) (owned, canceled bool, err error) {
+	err = c.conn.QueryRow(ctx, `
 		UPDATE medusa_jobs
 		SET lease_expires = now() + make_interval(secs => $3::double precision)
-		WHERE id = $1 AND lease_token = $2::uuid AND status = 'running'`,
-		lease.Seconds())
+		WHERE id = $1 AND lease_token = $2::uuid AND status = 'running'
+		RETURNING cancel_requested_at IS NOT NULL`,
+		job.ID, job.LeaseToken, lease.Seconds()).Scan(&canceled)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, false, nil
+	}
+	if err != nil {
+		return false, false, fmt.Errorf("job %d: %w", job.ID, err)
+	}
+	return true, canceled, nil
 }
 
 // succeed ends the job.
@@ -91,12 +100,17 @@ func (c *Client) succeed(ctx context.Context, job *Job) (bool, error) {
 // remain and the failure is not permanent, failed for good otherwise. A job
 // failed for good is handed to onGiveUp in the same transaction; if that
 // returns an error nothing is recorded, and the reaper gives the job up again
-// once its lease expires.
+// once its lease expires. A job someone canceled is removed instead, whatever
+// the failure, and nobody is told: its end was asked for.
 func (c *Client) fail(ctx context.Context, job *Job, cause error, permanent bool, retryIn time.Duration, onGiveUp GiveUpFunc) (bool, error) {
 	owned := false
 	err := postgres.Transact(ctx, c.conn, func(ctx context.Context) error {
-		var status string
-		err := postgres.ConnFrom(ctx, c.conn).QueryRow(ctx, `
+		var (
+			status   string
+			canceled bool
+		)
+		conn := postgres.ConnFrom(ctx, c.conn)
+		err := conn.QueryRow(ctx, `
 			UPDATE medusa_jobs
 			SET status        = CASE WHEN attempts < max_attempts AND NOT $4 THEN 'queued' ELSE 'failed' END,
 			    scheduled_for = CASE WHEN attempts < max_attempts AND NOT $4 THEN now() + make_interval(secs => $5::double precision) ELSE scheduled_for END,
@@ -105,8 +119,8 @@ func (c *Client) fail(ctx context.Context, job *Job, cause error, permanent bool
 			    last_error = $3,
 			    lease_token = NULL, lease_owner = '', lease_expires = NULL
 			WHERE id = $1 AND lease_token = $2::uuid AND status = 'running'
-			RETURNING status`,
-			job.ID, job.LeaseToken, cause.Error(), permanent, retryIn.Seconds()).Scan(&status)
+			RETURNING status, cancel_requested_at IS NOT NULL`,
+			job.ID, job.LeaseToken, cause.Error(), permanent, retryIn.Seconds()).Scan(&status, &canceled)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
@@ -115,6 +129,10 @@ func (c *Client) fail(ctx context.Context, job *Job, cause error, permanent bool
 		}
 		owned = true
 
+		if canceled {
+			_, err := conn.Exec(ctx, "DELETE FROM medusa_jobs WHERE id = $1", job.ID)
+			return err
+		}
 		if status == string(StateFailed) && onGiveUp != nil {
 			if err := onGiveUp(ctx, job, cause); err != nil {
 				return fmt.Errorf("give-up hook: %w", err)
@@ -129,16 +147,41 @@ func (c *Client) fail(ctx context.Context, job *Job, cause error, permanent bool
 }
 
 // release hands the job back as if it had not been claimed: the attempt is
-// not spent. It is due again after delay.
+// not spent. It is due again after delay. A job someone canceled is removed
+// instead of handed back.
 func (c *Client) release(ctx context.Context, job *Job, delay time.Duration) (bool, error) {
-	return c.fenced(ctx, job, `
-		UPDATE medusa_jobs
-		SET status = 'queued',
-		    attempts = GREATEST(attempts - 1, 0),
-		    scheduled_for = now() + make_interval(secs => $3::double precision),
-		    lease_token = NULL, lease_owner = '', lease_expires = NULL
-		WHERE id = $1 AND lease_token = $2::uuid AND status = 'running'`,
-		delay.Seconds())
+	owned := false
+	err := postgres.Transact(ctx, c.conn, func(ctx context.Context) error {
+		conn := postgres.ConnFrom(ctx, c.conn)
+
+		var canceled bool
+		err := conn.QueryRow(ctx, `
+			UPDATE medusa_jobs
+			SET status = 'queued',
+			    attempts = GREATEST(attempts - 1, 0),
+			    scheduled_for = now() + make_interval(secs => $3::double precision),
+			    lease_token = NULL, lease_owner = '', lease_expires = NULL
+			WHERE id = $1 AND lease_token = $2::uuid AND status = 'running'
+			RETURNING cancel_requested_at IS NOT NULL`,
+			job.ID, job.LeaseToken, delay.Seconds()).Scan(&canceled)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		owned = true
+
+		if canceled {
+			_, err := conn.Exec(ctx, "DELETE FROM medusa_jobs WHERE id = $1", job.ID)
+			return err
+		}
+		return nil
+	})
+	if err != nil {
+		return false, fmt.Errorf("job %d: %w", job.ID, err)
+	}
+	return owned, nil
 }
 
 // fenced runs a write that only the holder of the job's lease may make, and
@@ -175,8 +218,18 @@ const giveUpBatch = 100
 // with attempts left goes back to the queue. One without, such as a job that
 // must not repeat (MaxAttempts(1)), is failed and handed to onGiveUp, each in
 // a transaction of its own, so one job's hook failing does not hold the
-// others. It returns how many jobs it requeued and how many it gave up.
+// others. A job someone canceled is removed instead: its worker died before
+// it could be. It returns how many jobs it requeued and how many it gave up.
 func (c *Client) reap(ctx context.Context, queues []string, onGiveUp GiveUpFunc) (requeued, givenUp int64, err error) {
+	// The statements below leave canceled jobs alone, so one canceled while
+	// this runs waits for the next pass instead of coming back queued.
+	if _, err := c.conn.Exec(ctx, `
+		DELETE FROM medusa_jobs
+		WHERE status = 'running' AND lease_expires < now() AND cancel_requested_at IS NOT NULL AND queue = ANY($1)`,
+		queues); err != nil {
+		return 0, 0, err
+	}
+
 	tag, err := c.conn.Exec(ctx, `
 		UPDATE medusa_jobs
 		SET status = 'queued',
@@ -185,6 +238,7 @@ func (c *Client) reap(ctx context.Context, queues []string, onGiveUp GiveUpFunc)
 		WHERE id IN (
 		    SELECT id FROM medusa_jobs
 		    WHERE status = 'running' AND lease_expires < now() AND attempts < max_attempts AND queue = ANY($1)
+		      AND cancel_requested_at IS NULL
 		    FOR UPDATE SKIP LOCKED
 		)`, queues, leaseExpiredMessage)
 	if err != nil {
@@ -195,6 +249,7 @@ func (c *Client) reap(ctx context.Context, queues []string, onGiveUp GiveUpFunc)
 	rows, err := c.conn.Query(ctx, `
 		SELECT id FROM medusa_jobs
 		WHERE status = 'running' AND lease_expires < now() AND attempts >= max_attempts AND queue = ANY($1)
+		  AND cancel_requested_at IS NULL
 		ORDER BY lease_expires
 		LIMIT $2`, queues, giveUpBatch)
 	if err != nil {
@@ -231,7 +286,7 @@ func (c *Client) giveUpExpired(ctx context.Context, id int64, onGiveUp GiveUpFun
 			SELECT id, queue, kind, payload, attempts, max_attempts, correlation_id, metadata, enqueued_at,
 			       COALESCE(unique_key, active_key, '')
 			FROM medusa_jobs
-			WHERE id = $1 AND status = 'running' AND lease_expires < now()
+			WHERE id = $1 AND status = 'running' AND lease_expires < now() AND cancel_requested_at IS NULL
 			FOR UPDATE SKIP LOCKED`, id,
 		).Scan(&job.ID, &job.Queue, &job.Kind, &job.Payload, &job.Attempt, &job.MaxAttempts, &job.CorrelationID, &job.Metadata, &job.EnqueuedAt, &job.Key)
 		if errors.Is(err, pgx.ErrNoRows) {

@@ -209,7 +209,7 @@ When the application keeps its own row for a job's work (a render, an export), t
 
 - **The job is given up:** `queue.WithOnGiveUp(func(ctx, job, cause) error)` on every worker of the queue. It runs in the transaction that fails the job, also when the worker died and another one reaps it: end the row there, through `postgres.ConnFrom(ctx, pool)`. No network calls inside it.
 - **The run lost the job:** the handler's `ctx` is canceled with the cause `queue.ErrLeaseLost` when another worker has the job or the database has been unreachable for most of the lease. Return then. Before a write only the current run may make, call `jobs.HoldsLease(ctx, job)` inside the write's transaction; for a side effect outside the database, store `job.LeaseToken` with it.
-- **The work is no longer wanted:** `jobs.Cancel(ctx, key)` removes a job that has not started, by the key it was enqueued with.
+- **The work is no longer wanted:** `jobs.Cancel(ctx, key)`, by the key the job was enqueued with. A job that has not started is removed. One that is running has its handler's `ctx` canceled with the cause `queue.ErrCanceled` within a third of the lease, and is removed when the handler returns: no retry, no give-up hook.
 
 The worker serves `/metrics` and `/health` on `WORKER_PORT`: `jobs_ready`, `jobs_oldest_ready_seconds`, `jobs_failed`, `jobs_wait_seconds`, `jobs_run_duration_seconds` and `jobs_runs_total`, by queue and kind.
 

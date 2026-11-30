@@ -80,7 +80,8 @@ type Job struct {
 // [Permanent] one fails it at once.
 //
 // It must return when ctx is canceled. That happens when the worker is
-// stopping, and when the job's lease is lost: another worker has the job, or
+// stopping, when the job is canceled (context.Cause(ctx) is [ErrCanceled]),
+// and when the job's lease is lost: another worker has the job, or
 // the lease could not be renewed, because the database is unreachable, for
 // long enough that it is about to expire. context.Cause(ctx) is then
 // [ErrLeaseLost]. A handler that keeps working after that races the run that
@@ -90,6 +91,10 @@ type HandlerFunc func(ctx context.Context, job *Job) error
 // ErrLeaseLost is the cause a handler's context is canceled with when its
 // job's lease is gone. The run's outcome is not recorded.
 var ErrLeaseLost = errors.New("queue: the job's lease was lost")
+
+// ErrCanceled is the cause a handler's context is canceled with when the job
+// was canceled through [Client.Cancel] while it ran.
+var ErrCanceled = errors.New("queue: the job was canceled")
 
 // ErrLeaseExpired is the error a give-up hook receives for a job whose
 // worker died, or lost the database, on its last attempt.
@@ -553,6 +558,13 @@ func (w *Worker) run(jobsCtx context.Context, job *Job) {
 	case err == nil:
 		w.logger.Debug("queue job succeeded", attrs...)
 		w.record(job, func(ctx context.Context) (bool, error) { return w.client.succeed(ctx, job) })
+	case errors.Is(context.Cause(ctx), ErrCanceled):
+		// Stopped because someone canceled it: recording the failure removes
+		// the job, with no retry and no give-up.
+		w.logger.Info("queue job canceled", attrs...)
+		w.record(job, func(ctx context.Context) (bool, error) {
+			return w.client.fail(ctx, job, err, true, 0, w.onGiveUp)
+		})
 	case jobsCtx.Err() != nil:
 		// Interrupted by shutdown, not failed: back to the queue as it was.
 		w.logger.Info("queue job released on shutdown", attrs...)
@@ -596,7 +608,7 @@ func (w *Worker) call(ctx context.Context, fn HandlerFunc, job *Job) (err error)
 }
 
 // heartbeat renews the job's lease until ctx ends, and cancels the run when
-// the lease is gone: another worker has the job, or no renewal got through
+// someone canceled the job or the lease is gone: another worker has the job, or no renewal got through
 // for so long that the lease is about to expire.
 func (w *Worker) heartbeat(ctx context.Context, job *Job, lost *atomic.Bool, cancel context.CancelCauseFunc) {
 	interval := w.lease / 3
@@ -617,7 +629,7 @@ func (w *Worker) heartbeat(ctx context.Context, job *Job, lost *atomic.Bool, can
 		attempt := time.Now()
 		// Bounded, so a connection that hangs cannot outlast the lease.
 		renewCtx, cancelRenew := context.WithTimeout(ctx, interval)
-		owned, err := w.client.renew(renewCtx, job, w.lease)
+		owned, canceled, err := w.client.renew(renewCtx, job, w.lease)
 		cancelRenew()
 
 		switch {
@@ -637,6 +649,12 @@ func (w *Worker) heartbeat(ctx context.Context, job *Job, lost *atomic.Bool, can
 		case !owned:
 			lost.Store(true)
 			cancel(ErrLeaseLost)
+			return
+		case canceled:
+			// Still this worker's job: the handler is told to stop, and the
+			// write that records its outcome removes the job.
+			w.logger.InfoContext(ctx, "queue job was canceled; stopping its handler", slog.Int64("job", job.ID))
+			cancel(ErrCanceled)
 			return
 		default:
 			renewed = attempt
