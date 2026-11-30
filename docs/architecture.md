@@ -96,6 +96,7 @@ Middleware runs in this order:
 | 8 | `middleware.Timeout` | all but event streams | The request's context gets a `REQUEST_TIMEOUT` deadline; work past it answers 503 `server.timeout` |
 | 9 | `middleware.RateLimit` | `/v1` | 429 over quota; credential endpoints get a tighter rule |
 | 10 | `auth.Middleware` | protected `/v1` routes | Valid bearer token (signature, expiry, issuer) required; puts the caller, a `Principal`, in the request's context, where handlers, services and the jobs they enqueue read it |
+| 11 | `middleware.Idempotency` | protected `/v1` routes | A POST, PUT, PATCH or DELETE with an `Idempotency-Key` header runs once per user and key; the same key again answers with the stored response |
 
 Routes outside `/v1` are deliberately free of auth and rate limiting:
 
@@ -270,7 +271,7 @@ flowchart LR
     migrate --> workers["start worker replicas"]
 ```
 
-- **One image, three binaries.** `migrate` runs with `--entrypoint /usr/local/bin/migrate` before the new version starts, never from each replica: it applies the migrations and installs the queue's table. The worker runs from the same image with `--entrypoint /usr/local/bin/worker`.
+- **One image, three binaries.** `migrate` runs with `--entrypoint /usr/local/bin/migrate` before the new version starts, never from each replica: it applies the migrations and installs the tables of the queue and of the stored `Idempotency-Key` answers. The worker runs from the same image with `--entrypoint /usr/local/bin/worker`.
 - **Build context.** The image builds from the repository root because the app compiles against the Medusa module next to it.
 - **Container defaults.** The container listens on `0.0.0.0:8000` and runs as a non-root user.
 

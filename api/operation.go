@@ -74,8 +74,9 @@ func Scopes(guard func(scopes ...string) gin.HandlerFunc, scopes ...string) Oper
 
 // Idempotent documents that the route takes an Idempotency-Key header: a
 // client that sends the same key again gets the first answer instead of a
-// second effect. Declaring it lets clients send the key from the first
-// version of the API; the handler reads it from a header field of its input.
+// second effect. The core's middleware.Idempotency, installed on the route's
+// group, is what keeps and replays the answer; a handler that also needs the
+// key reads it from a header field of its input.
 func Idempotent() OperationOption {
 	return func(o *operation) {
 		o.huma.Parameters = append(o.huma.Parameters, &huma.Param{

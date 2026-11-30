@@ -4,6 +4,10 @@ All notable changes to `github.com/imlargo/medusa/postgres`. The format follows 
 
 ## [Unreleased]
 
+### Added
+
+- `postgres/idempotency`: the store of the core's `middleware.Idempotency`, in a table of its own. `Install` creates it, `New(pool)` builds the store, and `Purge` deletes the expired rows.
+
 ## [0.6.0] - 2026-11-29
 
 ### Changed

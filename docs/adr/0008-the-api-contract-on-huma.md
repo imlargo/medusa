@@ -38,4 +38,5 @@ Routes written with `medusa.Handle` keep working, on the same groups. They are n
 - Huma's error constructors are process-wide, so the first `api.New` in a process sets them for every Huma API in it.
 - The success envelope is gone from typed routes: a client of the example app reads `user` and `tokens` at the top of the body.
 - A 406 or a 415 from content negotiation answers a problem with the codes `request.not_acceptable` and `request.unsupported_media_type`, which have no `apperr` kind.
-- Not built yet: stored results for `Idempotency-Key` (the header is documented with `api.Idempotent`), and several documents for several audiences (tags and `Hidden` for now).
+- `api.Idempotent` documents the `Idempotency-Key` header; the results are stored by `middleware.Idempotency` in the core, outside this battery, because it wraps any Gin route.
+- Not built yet: several documents for several audiences (tags and `Hidden` for now).

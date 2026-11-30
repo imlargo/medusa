@@ -40,6 +40,7 @@ Each is its own module, with its own dependencies and versions. Choosing one is 
 | `postgres/pgtest` | `New(t, migrations)`: a fresh migrated database per test on `TEST_DATABASE_URL` | (same module) |
 | `postgres/events` | Events to several consumers through the queue: published in the writer's transaction, one retried delivery per subscriber | (same module) |
 | `postgres/flagstore` | Feature flags in a table, changed without a deploy | (same module) |
+| `postgres/idempotency` | Stored answers for requests sent with an `Idempotency-Key` | (same module) |
 | `postgres/queue` | A job queue: enqueued in the caller's transaction, claimed with leases, retried, periodic jobs once per cluster | (same module) |
 | `auth` | The caller as a `Principal` in the context: bearer tokens (`JWT[S]`) and API keys per client tried in order, scopes with `Require`, the tenant per request with `Enrich` | golang-jwt v5 |
 | `api` | The API contract, FastAPI style: one typed input per route drives binding, validation, OpenAPI 3.1 and the documented errors; resources answered without an envelope | Huma v2 |

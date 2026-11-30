@@ -18,6 +18,10 @@ Every error the API answers with, as the `code` of its RFC 9457 problem. Generat
 | `password.too_long` | 400 | invalid | the password must be at most 128 characters long |
 | `password.too_short` | 400 | invalid | the password must be at least 12 characters long |
 | `request.body_too_large` | 413 | too_large | the request body is too large |
+| `request.idempotency_in_progress` | 409 | conflict | a request with this Idempotency-Key is still running |
+| `request.idempotency_key_invalid` | 400 | invalid | the Idempotency-Key header must be at most 255 characters |
+| `request.idempotency_key_reused` | 422 | failed_precondition | this Idempotency-Key was already used with a different request |
+| `request.idempotency_not_replayable` | 409 | conflict | the request with this Idempotency-Key succeeded, but its response was not kept |
 | `request.invalid_cursor` | 400 | invalid | the cursor is not valid: start again without one |
 | `request.invalid_parameter` | 400 | invalid | a path or query parameter is invalid |
 | `request.malformed_body` | 400 | invalid | the request body could not be parsed |

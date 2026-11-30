@@ -21,6 +21,7 @@ import (
 	"github.com/imlargo/medusa/mail"
 	"github.com/imlargo/medusa/metrics"
 	"github.com/imlargo/medusa/postgres"
+	"github.com/imlargo/medusa/postgres/idempotency"
 	"github.com/imlargo/medusa/storage"
 	"github.com/imlargo/medusa/tracing"
 
@@ -55,6 +56,9 @@ type Container struct {
 	DB    *pgxpool.Pool
 	Store *store.Store
 	JWT   *auth.JWT[int64]
+
+	// Idempotency keeps the answers of requests sent with an Idempotency-Key.
+	Idempotency *idempotency.Store
 
 	// Mail sends through SMTP, or writes each message to the log when no
 	// server is configured.
@@ -198,6 +202,7 @@ func (c *Container) initInfrastructure(ctx context.Context, opts Options) error 
 	})
 
 	c.Store = store.New(db)
+	c.Idempotency = idempotency.New(db)
 
 	if c.Mail, err = newMailSender(cfg.Mail, c.Logger); err != nil {
 		return err

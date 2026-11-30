@@ -11,6 +11,7 @@ import (
 	"syscall"
 
 	"github.com/imlargo/medusa/postgres"
+	"github.com/imlargo/medusa/postgres/idempotency"
 	"github.com/imlargo/medusa/postgres/queue"
 
 	"github.com/imlargo/medusa/app/internal/config"
@@ -48,5 +49,9 @@ func run() error {
 	}
 	defer pool.Close()
 
-	return queue.Install(ctx, pool)
+	if err := queue.Install(ctx, pool); err != nil {
+		return err
+	}
+	// So do the stored answers of requests sent with an Idempotency-Key.
+	return idempotency.Install(ctx, pool)
 }

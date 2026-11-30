@@ -4,6 +4,11 @@ All notable changes to the Medusa core (`github.com/imlargo/medusa`). Each batte
 
 ## [Unreleased]
 
+### Added
+
+- `middleware.Idempotency(store, caller)`: a request sent with an `Idempotency-Key` header runs once, and the same key sent again gets the first answer, marked `Idempotency-Replayed: true`. Only a success is kept; a refused or failed request frees its key. The same key with another request answers 422 `request.idempotency_key_reused`, and a second request while the first runs answers 409 `request.idempotency_in_progress`. Keys are kept apart per caller.
+- `middleware.IdempotencyStore`, the interface a store implements with standard types only. `postgres/idempotency` is one.
+
 ## [0.6.0] - 2026-11-29
 
 ### Changed
