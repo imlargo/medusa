@@ -12,14 +12,17 @@ require (
 	github.com/imlargo/medusa/env v0.0.0
 	github.com/imlargo/medusa/mail v0.0.0
 	github.com/imlargo/medusa/postgres v0.0.0
+	github.com/imlargo/medusa/redis v0.0.0
 	github.com/imlargo/medusa/storage v0.0.0
 	github.com/imlargo/medusa/tracing v0.0.0
 	github.com/imlargo/ratelimit v0.1.1
+	github.com/imlargo/ratelimit/backends/redis v0.1.1
 	github.com/imlargo/ratelimit/metrics/prometheus v0.1.1
 	github.com/imlargo/sse v0.1.0
+	github.com/imlargo/sse/logs/redislog v0.1.0
 	github.com/jackc/pgx/v5 v5.12.0
 	github.com/prometheus/client_golang v1.24.1
-	github.com/redis/go-redis/v9 v9.22.0
+	github.com/redis/go-redis/v9 v9.24.1
 	golang.org/x/crypto v0.59.0
 )
 
@@ -122,6 +125,7 @@ replace (
 	github.com/imlargo/medusa/env => ../env
 	github.com/imlargo/medusa/mail => ../mail
 	github.com/imlargo/medusa/postgres => ../postgres
+	github.com/imlargo/medusa/redis => ../redis
 	github.com/imlargo/medusa/storage => ../storage
 	github.com/imlargo/medusa/tracing => ../tracing
 )

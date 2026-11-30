@@ -2,6 +2,9 @@ package bootstrap
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -9,11 +12,13 @@ import (
 	"time"
 
 	"github.com/imlargo/ratelimit"
+	ratelimitredis "github.com/imlargo/ratelimit/backends/redis"
 	ratelimitprom "github.com/imlargo/ratelimit/metrics/prometheus"
 	"github.com/imlargo/sse"
+	"github.com/imlargo/sse/logs/redislog"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/prometheus/client_golang/prometheus"
-	"github.com/redis/go-redis/v9"
+	goredis "github.com/redis/go-redis/v9"
 
 	"github.com/imlargo/medusa"
 	"github.com/imlargo/medusa/auth"
@@ -22,12 +27,12 @@ import (
 	"github.com/imlargo/medusa/metrics"
 	"github.com/imlargo/medusa/postgres"
 	"github.com/imlargo/medusa/postgres/idempotency"
+	"github.com/imlargo/medusa/redis"
 	"github.com/imlargo/medusa/storage"
 	"github.com/imlargo/medusa/tracing"
 
 	"github.com/imlargo/medusa/app/internal/account"
 	"github.com/imlargo/medusa/app/internal/config"
-	"github.com/imlargo/medusa/app/internal/database"
 	"github.com/imlargo/medusa/app/internal/events"
 	"github.com/imlargo/medusa/app/internal/session"
 	"github.com/imlargo/medusa/app/internal/store"
@@ -38,6 +43,15 @@ const (
 	// healthCheckTimeout bounds how long the readiness endpoint waits for all
 	// dependency checks combined before reporting the app as unhealthy.
 	healthCheckTimeout = 5 * time.Second
+
+	// redisKeyPrefix starts every key the app writes to Redis, so two
+	// applications on one server never share rate limits or events.
+	redisKeyPrefix = "medusa"
+
+	// rateLimitKeyPrefix and eventLogKey are what the rate limiter and the
+	// event log write under.
+	rateLimitKeyPrefix = redisKeyPrefix + ":ratelimit"
+	eventLogKey        = redisKeyPrefix + ":events"
 
 	// eventRetention is how long a published event stays replayable, which is
 	// the window a reconnecting client can resume from without losing events.
@@ -65,13 +79,13 @@ type Container struct {
 	Mail mail.Sender
 
 	// Infrastructure, optional.
-	RedisClient *redis.Client       // nil unless Redis is configured
+	RedisClient *goredis.Client     // nil unless Redis is configured
 	Storage     storage.FileStorage // nil unless object storage is configured
 	Metrics     *metrics.HTTP       // nil unless metrics are enabled
 	RateLimiter *ratelimit.Limiter  // nil unless rate limiting is enabled
 
-	// Events publishes server-sent events. Always present: it is in-memory and
-	// costs nothing until something subscribes.
+	// Events publishes server-sent events. Always present: its log is in
+	// Redis when Redis is configured and in memory otherwise.
 	Events *sse.Broker
 
 	// EventsLifecycle tracks open SSE sessions so they can be drained together
@@ -214,11 +228,10 @@ func (c *Container) initInfrastructure(ctx context.Context, opts Options) error 
 	}
 	c.JWT = jwtAuth
 
-	c.Events = sse.NewBroker("events", sse.NewMemoryLog(sse.Retention{For: eventRetention}))
-	c.EventsLifecycle = sse.NewLifecycle()
-
+	// Redis first: with it, the event log and the rate limiter below are
+	// shared by every replica.
 	if opts.WithRedis && cfg.Redis.Enabled() {
-		redisClient, err := database.NewRedisClient(ctx, cfg.Redis.URL)
+		redisClient, err := redis.Open(ctx, cfg.Redis.URL)
 		if err != nil {
 			return fmt.Errorf("connect to redis: %w", err)
 		}
@@ -226,6 +239,14 @@ func (c *Container) initInfrastructure(ctx context.Context, opts Options) error 
 		c.onClose(redisClient.Close)
 		c.Logger.Info("redis initialized")
 	}
+
+	eventLog, err := newEventLog(ctx, c.RedisClient, eventLogKey, c.Logger)
+	if err != nil {
+		return fmt.Errorf("initialize the event log: %w", err)
+	}
+	c.onClose(eventLog.Close)
+	c.Events = sse.NewBroker("events", eventLog)
+	c.EventsLifecycle = sse.NewLifecycle()
 
 	if opts.WithStorage && cfg.Storage.Enabled() {
 		fileStorage, err := storage.NewFileStorage(ctx, cfg.Storage.Provider, cfg.Storage.Config)
@@ -253,7 +274,7 @@ func (c *Container) initInfrastructure(ctx context.Context, opts Options) error 
 	}
 
 	if cfg.RateLimiter.Enabled {
-		rateLimiter, err := buildRateLimiter(cfg.RateLimiter, c.MetricsRegistry)
+		rateLimiter, err := buildRateLimiter(cfg.RateLimiter, c.MetricsRegistry, c.RedisClient, cfg.Auth.JwtSecret)
 		if err != nil {
 			return fmt.Errorf("initialize rate limiter: %w", err)
 		}
@@ -264,6 +285,7 @@ func (c *Container) initInfrastructure(ctx context.Context, opts Options) error 
 			slog.Duration("per", cfg.RateLimiter.TimeFrame),
 			slog.Int("auth_requests_per_minute", cfg.RateLimiter.AuthRequestsPerMinute),
 			slog.String("keyed_by", rateLimiterKeyDescription(cfg.RateLimiter)),
+			slog.Bool("shared_across_replicas", c.RedisClient != nil),
 			slog.Any("rules", rateLimiter.Rules()),
 		)
 	}
@@ -282,7 +304,12 @@ func (c *Container) initInfrastructure(ctx context.Context, opts Options) error 
 // Everything the limiter needs to reject a request is decided here, at startup:
 // a bad selector, an incoherent quota or a malformed proxy range fails now,
 // with an error naming the problem, rather than on the first request.
-func buildRateLimiter(cfg config.RateLimiterConfig, registry *prometheus.Registry) (*ratelimit.Limiter, error) {
+//
+// With Redis the replicas share each quota: every one reports what it is
+// asked for and hands out its share, so the total stays at the configured
+// rate however many replicas there are. Redis is never asked on a request;
+// when it stops answering, each replica limits on its own and says so.
+func buildRateLimiter(cfg config.RateLimiterConfig, registry *prometheus.Registry, redisClient *goredis.Client, secret string) (*ratelimit.Limiter, error) {
 	key := ratelimit.ByPeer()
 	if len(cfg.TrustedProxies) > 0 {
 		key = ratelimit.ByIP(cfg.TrustedProxies...)
@@ -321,7 +348,45 @@ func buildRateLimiter(cfg config.RateLimiterConfig, registry *prometheus.Registr
 		rlCfg.Metrics = exporter.Metrics()
 	}
 
+	if redisClient != nil {
+		backend, err := ratelimitredis.New(redisClient, ratelimitredis.Options{Prefix: rateLimitKeyPrefix})
+		if err != nil {
+			return nil, fmt.Errorf("rate limiter backend: %w", err)
+		}
+		rlCfg.Backend = backend
+		rlCfg.ClusterKey = rateLimiterClusterKey(secret)
+	}
+
 	return ratelimit.NewWith(rlCfg)
+}
+
+// rateLimiterClusterKey is the secret every replica names a counter with in
+// Redis. It has to be the same on all of them and unknown outside, which is
+// what the JWT secret already is: this derives a key of its own from it, so
+// the limiter needs no variable and never holds the signing secret.
+func rateLimiterClusterKey(secret string) string {
+	mac := hmac.New(sha256.New, []byte(secret))
+	mac.Write([]byte("medusa rate limiter cluster key"))
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+// eventLog is where published events are kept for the streams to read.
+type eventLog interface {
+	sse.Log
+	Close() error
+}
+
+// newEventLog keeps events in the Redis stream at key when Redis is configured, so an
+// event published on one replica reaches the clients connected to every
+// other, and a client that reconnects to another replica resumes from its
+// cursor. Without Redis the log is in memory and the events stay in the
+// process that published them.
+func newEventLog(ctx context.Context, redisClient *goredis.Client, key string, logger *slog.Logger) (eventLog, error) {
+	retention := sse.Retention{For: eventRetention}
+	if redisClient == nil {
+		return sse.NewMemoryLog(retention), nil
+	}
+	return redislog.New(ctx, redisClient, key, retention, redislog.WithLogger(logger))
 }
 
 // rateLimiterKeyDescription is for the startup log. Which address a limiter
@@ -344,9 +409,7 @@ func (c *Container) buildHealthService() *health.Service {
 	svc.Register("database", c.DB.Ping)
 
 	if c.RedisClient != nil {
-		svc.Register("redis", func(ctx context.Context) error {
-			return c.RedisClient.Ping(ctx).Err()
-		})
+		svc.Register("redis", redis.Check(c.RedisClient))
 	}
 
 	return svc

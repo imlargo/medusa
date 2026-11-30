@@ -25,7 +25,7 @@ func rateLimiterConfig() config.RateLimiterConfig {
 // auth rule is much tighter, and the general rule still applies to everything
 // else. Both cover a request that matches both, and the tighter one governs.
 func TestRateLimiterRuleTable(t *testing.T) {
-	lim, err := buildRateLimiter(rateLimiterConfig(), nil)
+	lim, err := buildRateLimiter(rateLimiterConfig(), nil, nil, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -69,7 +69,7 @@ func TestRateLimiterRuleTable(t *testing.T) {
 // TestRateLimiterAuthDenialNamesTheAuthRule, so an operator reading a metric or
 // a log can tell brute force apart from a caller merely being busy.
 func TestRateLimiterAuthDenialNamesTheAuthRule(t *testing.T) {
-	lim, err := buildRateLimiter(rateLimiterConfig(), nil)
+	lim, err := buildRateLimiter(rateLimiterConfig(), nil, nil, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -95,7 +95,7 @@ func TestRateLimiterAuthDenialNamesTheAuthRule(t *testing.T) {
 // TestRateLimiterKeysByConnectionWithoutTrustedProxies. With no proxies
 // declared, a forwarding header must change nothing.
 func TestRateLimiterKeysByConnectionWithoutTrustedProxies(t *testing.T) {
-	lim, err := buildRateLimiter(rateLimiterConfig(), nil)
+	lim, err := buildRateLimiter(rateLimiterConfig(), nil, nil, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -120,7 +120,7 @@ func TestRateLimiterKeysByConnectionWithoutTrustedProxies(t *testing.T) {
 func TestRateLimiterRejectsProxiesItCannotParse(t *testing.T) {
 	cfg := rateLimiterConfig()
 	cfg.TrustedProxies = []string{"not-a-cidr"}
-	if _, err := buildRateLimiter(cfg, nil); err == nil {
+	if _, err := buildRateLimiter(cfg, nil, nil, ""); err == nil {
 		t.Error("a malformed trusted proxy range was accepted")
 	}
 }
@@ -130,7 +130,7 @@ func TestRateLimiterRejectsProxiesItCannotParse(t *testing.T) {
 // answerable.
 func TestRateLimiterMetricsAreRegistered(t *testing.T) {
 	registry := prometheus.NewRegistry()
-	lim, err := buildRateLimiter(rateLimiterConfig(), registry)
+	lim, err := buildRateLimiter(rateLimiterConfig(), registry, nil, "")
 	if err != nil {
 		t.Fatal(err)
 	}

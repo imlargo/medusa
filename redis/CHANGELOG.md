@@ -1,0 +1,15 @@
+# Changelog
+
+All notable changes to `github.com/imlargo/medusa/redis`. The format follows [Keep a Changelog](https://keepachangelog.com), and versions follow [SemVer](https://semver.org): while it is `v0`, a minor version may break the API.
+
+## [Unreleased]
+
+### Added
+
+- `Open` returns a go-redis client for a `redis://` or `rediss://` URL after checking that the server answers. `WithDB`, `WithPoolSize` and `WithTimeouts` tune it. No error quotes the URL.
+- `Check` is a health check that pings the server.
+- `Cache[T]`: values of one type stored as JSON under a prefix, each for the same time. `Get`, `Set`, `Delete`, and `Remember`, which loads a missing value once for the concurrent callers of a process and still answers when Redis is down.
+- `Publish` and `Subscribe`: messages to every replica subscribed at that moment. A `Subscriber` starts and stops with the application's lifecycle.
+- `redistest`: a client for tests on `TEST_REDIS_URL`, and a prefix per test.
+
+[Unreleased]: https://github.com/imlargo/medusa/commits/main/redis

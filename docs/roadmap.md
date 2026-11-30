@@ -49,7 +49,8 @@ Butter's backend is being designed on Medusa as three deployables: `api` (HTTP, 
 | b | Inbound webhooks verified and stored before processing (done) | 2.9 | #27 |
 | b | Observability beyond HTTP (done) | 3.3, 3.5 | #28 |
 | c | Events through a transactional outbox (done) | 2.13 | #29 |
-| c | More than one replica: `redis`, rate limits, SSE, websockets | 2.5, 4.2, 4.3, 4.5 | #30 |
+| c | More than one replica: `redis`, rate limits, SSE (done) | 2.5, 4.2, 4.3 | #30 |
+| c | Websockets reachable from any replica | 4.5 | #77 |
 | c | Module boundaries at scale (done) | 2.14 | #31 |
 | c | The API contract: typed input, cursors, docs, stored idempotency results (done) | 2.1, 5.1, 5.2, 5.3 | #32 |
 | c | Feature flags and mail (done) | 2.15, 2.10 | #33 |
@@ -94,7 +95,7 @@ Each one is an opt-in module (ADR 0002), built with the app as its first consume
 | 2.2 | **`env`** (named so it does not clash with the app's `config`): env loading with a `.env` fallback, typed getters, one error listing every problem. Extracted from `app/internal/config`. `cmd/migrate` stops needing `JWT_SECRET`. Done. | M | |
 | 2.3 | **Auth battery v1**, split so heavy dependencies stay opt-in. Needs D1, D2, D6. `auth/oidc` is its own module. **Never built:** an authorization server or OIDC provider, SAML, SCIM, our own crypto, or a user admin UI. Apps that need SSO or share one login across apps use an IdP (Zitadel, Ory, Keycloak) and only the verifier. | L | 1.5 |
 | 2.4 | **`queue` battery**: Postgres jobs enqueued in the same transaction as the write that causes them, with leases, retries with backoff, a visible failed state, concurrency per queue, and metrics for depth, age and wait. The app template gains `cmd/worker`. Written here on `SKIP LOCKED` with lease tokens (D7, ADR 0004), not on River. Done as `postgres/queue` with cron schedules, `Failed`/`Retry` and Prometheus metrics (`postgres/v0.2.0`; `metrics.NewJobs` is in the core, unreleased). | L | |
-| 2.5 | **`redis` battery**: client from a URL with a health check, cache helpers (`Get`/`Set`/`Delete`, `Remember` with single flight) and pub/sub. The app's `database/redis.go` moves here. It is what 4.2, 4.3 and 4.5 build on. | M | |
+| 2.5 | **`redis` battery**: client from a URL with a health check, cache helpers (`Get`/`Set`/`Delete`, `Remember` with single flight) and pub/sub. The app's `database/redis.go` moves here. It is what 4.2, 4.3 and 4.5 build on. Done as the `redis` battery. | M | |
 | 2.6 | **`httpclient`** (core, standard library only): outbound client with a timeout and `ctx` always, capped bodies, status errors as `apperr`, retries only for idempotent requests, and the request ID sent on every call. Done (core `v0.2.0`). | M | |
 | 2.7 | **`storage` out of the core** into its own battery, so an API without object storage stops downloading the AWS SDK. Breaking for the core. Done. | S | |
 | 2.8 | **Test kit**: `pgtest` starts a Postgres container (testcontainers-go) when `TEST_DATABASE_URL` is empty, and clones a migrated template database instead of migrating per test. Migrations take goose's session lock. Done but the container, which adds a dependency. | M | |
@@ -136,8 +137,8 @@ From "a set of packages" to "an app in 30 lines of `main`".
 | ID | Item | Size | Depends on |
 |---|---|---|---|
 | 4.1 | **Jobs that run once per cluster**: periodic jobs scheduled through the queue (2.4), so one replica claims each run. Done (`Worker.Schedule` for cron expressions, `Worker.Periodic` for intervals). | M | 2.4 |
-| 4.2 | **Shared rate limits**: the limiter's counters in Redis | M | 2.5 |
-| 4.3 | **SSE across replicas**: events published on one replica reach clients on every other, through Redis or Postgres `LISTEN/NOTIFY` | L | 2.5 |
+| 4.2 | **Shared rate limits**: the limiter's counters in Redis. Done in the example app with the Redis backend of `imlargo/ratelimit`: replicas share demand, not a counter read on every request. | M | 2.5 |
+| 4.3 | **SSE across replicas**: events published on one replica reach clients on every other, through Redis or Postgres `LISTEN/NOTIFY`. Done in the example app with the Redis Streams log of `imlargo/sse`. | L | 2.5 |
 | 4.4 | **Readiness that does not take every replica out at once** on a database blip | S | |
 | 4.5 | **Websockets reachable from any replica**: a connection registry in Redis, commands published to the replica that holds the socket, replies routed back, and a close with a reconnect hint on shutdown. The same routing serves SSE (4.3). | L | 2.5 |
 

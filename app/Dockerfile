@@ -26,6 +26,7 @@ COPY auth/go.mod auth/go.sum ./auth/
 COPY env/go.mod env/go.sum ./env/
 COPY mail/go.mod mail/go.sum ./mail/
 COPY postgres/go.mod postgres/go.sum ./postgres/
+COPY redis/go.mod redis/go.sum ./redis/
 COPY storage/go.mod storage/go.sum ./storage/
 COPY tracing/go.mod tracing/go.sum ./tracing/
 COPY app/go.mod app/go.sum ./app/
