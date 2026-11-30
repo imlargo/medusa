@@ -24,7 +24,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        module: [., api, auth, env, mail, postgres, storage, tracing, app]
+        module: [., api, auth, env, mail, postgres, redis, storage, tracing, app]
     services:
       postgres:
         image: postgres:17-alpine
@@ -36,10 +36,20 @@ jobs:
           --health-interval 2s
           --health-timeout 5s
           --health-retries 20
+      redis:
+        image: redis:8-alpine
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 20
     env:
       TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres?sslmode=disable
-      # A missing database fails the run instead of skipping the tests.
+      TEST_REDIS_URL: redis://localhost:6379
+      # A missing database or Redis fails the run instead of skipping the tests.
       REQUIRE_DB_TESTS: "1"
+      REQUIRE_REDIS_TESTS: "1"
     defaults:
       run:
         working-directory: ${{ matrix.module }}
@@ -68,7 +78,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        module: [., api, auth, env, mail, postgres, storage, tracing, app]
+        module: [., api, auth, env, mail, postgres, redis, storage, tracing, app]
     steps:
       - uses: actions/checkout@v7
 
@@ -88,7 +98,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        module: [., api, auth, env, mail, postgres, storage, tracing, app]
+        module: [., api, auth, env, mail, postgres, redis, storage, tracing, app]
     defaults:
       run:
         working-directory: ${{ matrix.module }}

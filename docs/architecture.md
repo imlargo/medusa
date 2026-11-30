@@ -67,8 +67,8 @@ flowchart TD
    - the Postgres pool (pinged)
    - the store
    - the JWT signer
-   - the SSE broker
    - Redis (optional, pinged)
+   - the SSE broker, on a Redis stream when Redis is configured
    - object storage (optional, bucket checked)
    - Prometheus metrics
    - the rate limiter
@@ -199,7 +199,8 @@ Every log line written with a traced context carries `trace_id` and `span_id`, n
 - **Authentication.** The stream authenticates itself from the bearer token (header, or `access_token` query for browsers).
 - **Scope.** Each user is confined to their own `user.<id>.>` topics.
 - **Expiry.** The stream ends when the token expires; the client reconnects and resumes from its cursor.
-- **Retention.** Events are kept in memory for 5 minutes. This state is per process (see Scaling).
+- **Retention.** Events are kept for 5 minutes.
+- **Replicas.** With `REDIS_URL` the events are a Redis stream: one published on a replica reaches the clients of every other, and a client that reconnects to another replica resumes from its cursor. Each replica reads the stream on one connection, whatever the number of clients. Without Redis the events stay in the memory of the process that published them (see Scaling).
 
 ## Background jobs
 
@@ -244,7 +245,7 @@ Then, within `SHUTDOWN_TIMEOUT` (10 s by default):
 
 1. **Drain SSE streams.** One third of the budget. Without this step, the HTTP server would wait on streams that never finish.
 2. **Stop the servers.** The HTTP server gets the remaining two thirds: in-flight requests finish and new ones are refused. Jobs registered with `lifecycle` are canceled and waited for at the same step.
-3. **Close the container in reverse order:** rate limiter, then Redis, then the Postgres pool.
+3. **Close the container in reverse order:** rate limiter, then the event log, then Redis, then the Postgres pool.
 
 `run` returns every error from these steps joined together, and the process exits non-zero if any occurred.
 
@@ -279,7 +280,7 @@ flowchart LR
 
 A few pieces of state live inside each process. They are fine for one replica and need attention before running several:
 
-- **Rate limiter counters** are per replica, unless the limiter is moved to a shared store.
+- **Rate limiter counters** are per replica without `REDIS_URL`: N replicas allow N times the configured rate. With it, the replicas report their demand to Redis every second and each hands out its share, so the total holds. Redis is not asked on a request, and when it stops answering each replica limits on its own again.
 - **`job.Every` jobs** run on every replica. Queue jobs do not: they are claimed by one worker.
-- **SSE events and sessions** are in memory: an event published on one replica does not reach a client connected to another.
+- **SSE events** are in memory without `REDIS_URL`: an event published on one replica does not reach a client connected to another. With it they are shared (see Real-time events).
 - **Readiness** checks the database. A database blip therefore takes every replica out of rotation at once.

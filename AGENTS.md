@@ -9,9 +9,9 @@ There are two things in this repo, Medusa and an app built on it, and the whole 
 | | Medusa core | Medusa batteries | The app |
 |---|---|---|---|
 | What | A toolkit for HTTP APIs on Gin | Ready-made pieces most APIs need, opt-in | One concrete API built on Medusa |
-| Where | Repository root (`/`) | `api/`, `auth/`, `env/`, `mail/`, `postgres/`, `storage/`, `tracing/` | `app/` |
+| Where | Repository root (`/`) | `api/`, `auth/`, `env/`, `mail/`, `postgres/`, `redis/`, `storage/`, `tracing/` | `app/` |
 | Module | `github.com/imlargo/medusa` | `github.com/imlargo/medusa/<battery>`, one each | `github.com/imlargo/medusa/app` |
-| Knows about | HTTP, errors, lifecycle, health, metrics | One integration each (Huma, golang-jwt, godotenv, go-mail, pgx + goose, the AWS SDK, OpenTelemetry) | Users, its schema, Redis, config, routes |
+| Knows about | HTTP, errors, lifecycle, health, metrics | One integration each (Huma, golang-jwt, godotenv, go-mail, pgx + goose, go-redis, the AWS SDK, OpenTelemetry) | Users, its schema, Redis, config, routes |
 | Imports | Never a battery or the app | The core at most, never the app | Medusa, through its public packages only |
 
 The direction is one way: **app -> batteries -> core**. If a change to Medusa needs an app type, the change belongs in the app.
@@ -69,6 +69,8 @@ Batteries:
 | `storage` | S3/R2 object storage: `NewFileStorage`, upload (sized, stream, presigned PUT), download, `Head`, `Copy`, `List`, bulk delete, key validation |
 | `api` | The API contract on Huma: `New`, `Group` (`Secured`, `Tags`), `Get`/`Post`/`Put`/`Patch`/`Delete` for `func(ctx, *In) (*Resource, error)`, `Errors`, `Status`, `Scopes`, `Empty`, `Optional[T]`, `Page`/`List[T]`/`NewList`, `Document`, `Request` |
 | `tracing` | OpenTelemetry: `Setup`, `Middleware` (requests), `Transport` (outbound calls), `QueryObserver` (statements), `Inject`/`StartJob`/`EndJob` (jobs), `LogHandler` (`trace_id` on log lines) |
+| `redis` | `Open(ctx, url)` (a go-redis client), `Check` (health), `NewCache[T]` (`Get`, `Set`, `Delete`, `Remember`), `Publish`/`Subscribe` between replicas |
+| `redis/redistest` | `New(t)`, `Prefix(t)`: a client and a key prefix per test on `TEST_REDIS_URL` |
 | `mail` | `Message`, `Sender`, `NewSMTP(url)` (`smtp://`, `smtps://`), `NewLog(logger)` for development, `IsPermanent(err)` |
 | `env` | `LoadDotEnv()`, `New()`: typed getters (`Required`, `Int`, `Duration`, `List`...) that collect every problem into `Err()` |
 
@@ -255,6 +257,13 @@ The route is public and outside `auth.Middleware`: the signature is the credenti
 
 To send one: `signer.NewRequest(ctx, url, id, body)` and an `httpclient.Client`, from a job, with the same `id` on every retry.
 
+### Cache a value, or tell every replica something
+
+Both need Redis (`c.RedisClient`, nil when `REDIS_URL` is empty), so the feature works without it: the cache is skipped and the message has no other replica to reach.
+
+- **Cache:** one `redis.NewCache[T](client, logger, "<feature>.<what>", ttl)` per kind of value, built in `container.go`. Read with `cache.Remember(ctx, key, load)` in the service, and `cache.Delete(ctx, key)` where the source changes, after its transaction commits. Nothing lives only in a cache.
+- **Tell every replica:** `redis.Publish(ctx, client, channel, message)`, and a `redis.Subscribe(client, logger, channel, handle)` given to `lifecycle.WithServer` in `app.go`. A replica that is not connected at that moment never gets the message: use it for what can be lost, such as dropping an entry of a cache the process holds. A fact that must not be lost is an event (`tx.Publish`).
+
 ### Send an email
 
 Mail is sent from a job or a subscriber, never from a request: an SMTP server takes seconds to answer, and a failed send is retried by the queue.
@@ -302,9 +311,10 @@ Every module (the core and each battery) is versioned and released on its own, w
 
 | Where | Command | Does |
 |---|---|---|
-| root | `go test ./... ./api/... ./auth/... ./env/... ./mail/... ./postgres/... ./storage/... ./tracing/... ./app/...` | Tests every module (`./...` alone is only the core) |
-| root | `go vet ./... ./api/... ./auth/... ./env/... ./mail/... ./postgres/... ./storage/... ./tracing/... ./app/...` | Vets every module |
+| root | `go test ./... ./api/... ./auth/... ./env/... ./mail/... ./postgres/... ./redis/... ./storage/... ./tracing/... ./app/...` | Tests every module (`./...` alone is only the core) |
+| root | `go vet ./... ./api/... ./auth/... ./env/... ./mail/... ./postgres/... ./redis/... ./storage/... ./tracing/... ./app/...` | Vets every module |
 | `app/` | `TEST_DATABASE_URL=postgres://... go test ./...` | Also runs the database tests (skipped without the URL) |
+| `app/` | `TEST_REDIS_URL=redis://... go test ./...` | Also runs the tests that need Redis (skipped without the URL) |
 | `app/` | `make run` / `make dev` | Runs the API / with hot reload |
 | `app/` | `make worker` | Runs the worker that executes queued jobs |
 | `app/` | `make migrate` | Applies pending migrations and installs the tables of the job queue and the idempotency store |
