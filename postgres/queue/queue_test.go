@@ -1293,6 +1293,10 @@ func TestACanceledJobIsNeverHandedBack(t *testing.T) {
 
 	t.Run("it finishes first", func(t *testing.T) {
 		job, id := claimOne("cancel:late")
+		// The run still has its lease, and may not write its result.
+		if held, err := c.HoldsLease(ctx, job); err != nil || held {
+			t.Errorf("HoldsLease() of a canceled run = %v, %v, want false", held, err)
+		}
 		if owned, err := c.succeed(ctx, job); err != nil || !owned {
 			t.Fatalf("succeed() = %v, %v, want true", owned, err)
 		}

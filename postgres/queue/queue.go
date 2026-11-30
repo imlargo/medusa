@@ -292,8 +292,10 @@ func (c *Client) Cancel(ctx context.Context, key string) (bool, error) {
 	return true, nil
 }
 
-// HoldsLease reports whether job's run still holds its lease: no other
-// worker has taken the job over. Call it inside postgres.Transact, with that
+// HoldsLease reports whether job's run may still write its result: no other
+// worker has taken the job over, and nobody canceled it. A run that was
+// canceled keeps its lease until its handler returns, so this is what stops
+// one that finishes after the cancel from publishing what it made. Call it inside postgres.Transact, with that
 // transaction's context, before a write that only the current run may make:
 // the job's row stays locked until the transaction ends, so the job cannot
 // change hands in between. Outside a transaction the answer may be stale by
@@ -305,7 +307,7 @@ func (c *Client) HoldsLease(ctx context.Context, job *Job) (bool, error) {
 	var held bool
 	err := postgres.ConnFrom(ctx, c.conn).QueryRow(ctx, `
 		SELECT true FROM medusa_jobs
-		WHERE id = $1 AND lease_token = $2::uuid AND status = 'running'
+		WHERE id = $1 AND lease_token = $2::uuid AND status = 'running' AND cancel_requested_at IS NULL
 		FOR SHARE`, job.ID, job.LeaseToken).Scan(&held)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
