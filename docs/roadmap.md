@@ -83,7 +83,7 @@ Each item has an ID for its issue, a size (S: under a day, M: days, L: a week or
 | 1.5 | **The caller in `context.Context`**: `auth` puts a `Principal` (subject, tenant or workspace, scopes, method) in the request context, so services and jobs see who acts, and `auth.Require(scopes...)` guards routes. A job carries the principal that enqueued it. Casbin, OpenFGA or Cerbos stay recipes, not batteries. | M | | Done (ADR 0005), unreleased |
 | 1.6 | **Shutdown that drains**: on SIGTERM `/ready` answers 503 and the server waits a configurable delay before closing the listener, so the load balancer stops sending first. | S | | Done (`SHUTDOWN_DRAIN_DELAY`) |
 | 1.7 | **Request deadline** middleware: every request's context gets a deadline, and an expired one is `server.timeout` (503). | S | | Done (`REQUEST_TIMEOUT`) |
-| 1.8 | **Headers**: CORS allows `X-Request-ID` and `X-API-Key` and exposes `X-Request-ID`, `Retry-After` and the rate-limit headers; `X-Content-Type-Options: nosniff` on every response; `http.CrossOriginProtection` when auth uses cookies. | S | | Done but `CrossOriginProtection`, which waits for cookie sessions (2.3) |
+| 1.8 | **Headers**: CORS allows `X-Request-ID` and `X-API-Key` and exposes `X-Request-ID`, `Retry-After` and the rate-limit headers; `X-Content-Type-Options: nosniff` on every response; `http.CrossOriginProtection` when auth uses cookies. | S | | Done. `CrossOriginProtection` is not needed: browsers send bearer tokens, not cookies (D10) |
 
 ### Phase 2: Batteries
 
@@ -186,7 +186,7 @@ Small items that unblock the rest or close a risk in the code today.
 
 ### Phase 8: Auth v1
 
-The auth flow a SaaS needs before real users, and the rest of 2.3. Needs D10, D11 and D16.
+The auth flow a SaaS needs before real users, and the rest of 2.3. Needs D11 and D16.
 
 | ID | Item | Size | Priority | Depends on | Issue |
 |---|---|---|---|---|---|
@@ -197,9 +197,9 @@ The auth flow a SaaS needs before real users, and the rest of 2.3. Needs D10, D1
 | 8.5 | **Change password or email** with re-authentication (ASVS 7.5.1) | S | P1 | 8.4 | #101 |
 | 8.6 | **Sessions**: list them, sign out one, sign out all others | S | P1 | | #102 |
 | 8.7 | **Login limited per account**, not only per IP | S | P1 | | #103 |
-| 8.8 | **OIDC login** (`auth/oidc` of 2.3): PKCE, state and nonce; links only verified emails | L | P0 | D10 | #104 |
+| 8.8 | **OIDC login** (`auth/oidc` of 2.3): PKCE, state and nonce; links only verified emails; the callback hands the frontend a single-use code it exchanges for tokens | L | P0 | | #104 |
 | 8.9 | **`medusa gen auth`**: the auth tables, queries and stores written into the app | M | P1 | 8.3-8.8 | #105 |
-| 8.10 | **Cookie sessions and CSRF** with `http.CrossOriginProtection`, only if D10 chooses cookies or a BFF. Closes 1.8 | M | P1 | D10 | #106 |
+| 8.10 | ~~Cookie sessions and CSRF~~. Not built: D10 chose bearer tokens | | | D10 | #106 (closed) |
 
 ### Phase 9: Tenancy and data security
 
@@ -243,7 +243,7 @@ Can run alongside phases 8 to 10.
 | 11.4 | **Filters and sort** with an allow list in `api` | M | P2 | | #125 |
 | 11.5 | **A typed TypeScript client** from the document | S | P1 | 7.6 | #126 |
 | 11.6 | **Retire `medusa.Handle`** and its envelope | M | P2 | | #127 |
-| 11.7 | **Outbound webhooks as a product**: endpoints per customer, catalog, delivery log, replay. P1 if Butter sends webhooks to its customers | L | P2 | | #128 |
+| 11.7 | **Outbound webhooks as a product**, as SaaS developer platforms offer them: endpoints per customer, event catalog, delivery log, retries over days, auto-disable, replay. Butter needs it (2026-12-01) | L | P1 | 7.5, 9.1 | #128 |
 
 ### Phase 12: Adoption
 
@@ -317,7 +317,7 @@ These are imlargo's to make. Each blocks the item next to it, and nothing else.
 | D2 | Password policy | Decided (2026-11-28): argon2id, at least 12 characters, at most 128, no composition rules; a breached-password list is a hook the application can connect | 1.2, 2.3 |
 | D3 | OpenAPI: Huma, oapi-codegen or swag v2 | Decided (2026-11-27): Huma through `humagin`, behind the `api` battery | 2.1, 5.3 |
 | D4 | Where the kit lives: the core module, or its own module (#80) | Its own module (`kit`), so the core stays a library | 3.1, 12.1 |
-| D10 | How the web frontend authenticates: bearer tokens, cookies or a BFF (#81) | `HttpOnly` cookies with `CrossOriginProtection` for the browser; bearer for mobile and services | 8.8, 8.10 |
+| D10 | How the web frontend authenticates: bearer tokens, cookies or a BFF (#81) | Decided (2026-12-01): JWT bearer tokens for every client, browser included. No cookie sessions, so no CSRF layer (8.10 and the cookie part of 1.8 are dropped) | 8.8, 8.10 |
 | D11 | Access token signing: EdDSA or ES256 (#82) | EdDSA; ES256 if an outside verifier lacks it | 8.2 |
 | D12 | Tenant isolation: in the app only, or also Row Level Security (#83) | The app always, plus RLS on tables with customer data | 9.1, 9.5 |
 | D13 | A hash chain on the audit log (#84) | An insert-only table now; the chain when a customer or SOC 2 asks | 9.6 |
