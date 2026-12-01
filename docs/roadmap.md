@@ -158,6 +158,136 @@ From "a set of packages" to "an app in 30 lines of `main`".
 | 6.2 | **Docs site** for the core and the batteries, with the error catalog and a getting-started guide on the kit | M | 3.1 |
 | 6.3 | **`v1.0.0`** of the core: the exported API frozen under semver | S | phases 0-3 used by a second app |
 
+3.1, 3.4, 4.4, 4.5 and phase 6 are scheduled again in phases 10 and 12, with issues.
+
+## Phases 7 to 13: gaps against the ecosystem
+
+A second analysis (2026-12-01) compared Medusa with Go frameworks (go-zero, Kratos, GoFr, Goravel, Encore, River), frameworks in other languages (FastAPI, Django 6, Laravel 13, Rails 8.1, NestJS 12), specialist tools (Better Auth, Svix, Temporal, DBOS, Hatchet) and standards (OWASP ASVS 5.0, the OWASP API Top 10 2023, RFC 9700, RFC 8725). What Medusa already does at their level stays as it is: errors and RFC 9457, the transactional queue with leases, the outbox, stored idempotency, Standard Webhooks, feature ownership of tables, tracing, drained shutdown, `pgtest`, rotating refresh tokens and argon2id.
+
+What it lacks falls in three groups: the full auth flow (reset, verification, OIDC, key rotation), multi-tenancy with real isolation, and data security (audit log, field encryption, erasure). Three risks are in the code today: the SSE stream takes the access token in the URL (7.4), access tokens are HS256 with no `kid` (8.2), and `httpclient` has no SSRF guard (7.5).
+
+Priority uses the scale of the issues: P0 blocks production or is cheap and worth a lot, P1 is needed before real customers, P2 when the product grows, P3 when there is room. The order: phase 7 first; phases 8 and 10 after it; 9 after 8; 11 alongside 8 to 10; 12 last; 13 after 9.
+
+### Phase 7: Cheap foundations
+
+Small items that unblock the rest or close a risk in the code today.
+
+| ID | Item | Size | Priority | Issue |
+|---|---|---|---|---|
+| 7.1 | **`postgres.AfterCommit`**: work that runs only after the outermost transaction commits, such as clearing a cache | S | P0 | #88 |
+| 7.2 | **Test fakes**: `mailtest`, `queuetest` (`Enqueued`, `RunNext`) and a fake transport for `httpclient` | M | P0 | #89 |
+| 7.3 | **Defaults per job kind**: attempts and timeout declared once, used by every enqueue | S | P0 | #90 |
+| 7.4 | **Stream tickets**: a single-use ticket for SSE and websockets instead of `access_token` in the URL | S | P0 | #91 |
+| 7.5 | **SSRF guard** in `httpclient`, checked in the dialer after DNS resolution | S | P1 | #92 |
+| 7.6 | **OpenAPI diff in CI**: a breaking change to the contract fails the PR unless it is accepted | S | P0 | #93 |
+| 7.7 | **Migration lint** (squawk) and an expand and contract recipe | S | P1 | #94 |
+| 7.8 | **Compose for development**: Postgres, Redis, Mailpit and Jaeger with `make up` | S | P0 | #95 |
+| 7.9 | **Circuit breaker** in `httpclient` | S | P1 | #96 |
+
+### Phase 8: Auth v1
+
+The auth flow a SaaS needs before real users, and the rest of 2.3. Needs D10, D11 and D16.
+
+| ID | Item | Size | Priority | Depends on | Issue |
+|---|---|---|---|---|---|
+| 8.1 | **Mail templates**: HTML and text with a layout, checked at load, previewed in development | M | P1 | D16 | #97 |
+| 8.2 | **Asymmetric keys, `kid` and JWKS** (`auth/token` of 2.3); HS256 stays an option | M | P1 | D11 | #98 |
+| 8.3 | **Password reset**: hashed single-use token, every session revoked on use, the same answer whether the email exists or not | M | P0 | 8.1 | #99 |
+| 8.4 | **Email verification**, and routes that can require it | M | P0 | 8.1 | #100 |
+| 8.5 | **Change password or email** with re-authentication (ASVS 7.5.1) | S | P1 | 8.4 | #101 |
+| 8.6 | **Sessions**: list them, sign out one, sign out all others | S | P1 | | #102 |
+| 8.7 | **Login limited per account**, not only per IP | S | P1 | | #103 |
+| 8.8 | **OIDC login** (`auth/oidc` of 2.3): PKCE, state and nonce; links only verified emails | L | P0 | D10 | #104 |
+| 8.9 | **`medusa gen auth`**: the auth tables, queries and stores written into the app | M | P1 | 8.3-8.8 | #105 |
+| 8.10 | **Cookie sessions and CSRF** with `http.CrossOriginProtection`, only if D10 chooses cookies or a BFF. Closes 1.8 | M | P1 | D10 | #106 |
+
+### Phase 9: Tenancy and data security
+
+Needs D12 and D13.
+
+| ID | Item | Size | Priority | Depends on | Issue |
+|---|---|---|---|---|---|
+| 9.1 | **Organizations, memberships and roles**; the tenant in `Principal` comes from the active membership | L | P0 | D12 | #107 |
+| 9.2 | **Invitations** | M | P1 | 9.1 | #108 |
+| 9.3 | **BOLA check**: a CI check that fails on a query on tenant data that does not filter by tenant | M | P0 | 9.1 | #109 |
+| 9.4 | **Permissions**: `auth.Can` over a role-to-permissions map the app defines | M | P1 | 9.1 | #110 |
+| 9.5 | **Row Level Security** as a second line: `postgres.WithTenant` and a policy recipe | M | P2 | D12, 9.3 | #111 |
+| 9.6 | **Audit log**: `postgres/audit`, written in the change's transaction, insert only | M | P1 | D13 | #112 |
+| 9.7 | **Field encryption**: AES-GCM with versioned keys for third-party tokens and personal data | M | P1 | | #113 |
+| 9.8 | **Export and erasure** of a user's data through an event each feature handles | M | P2 | | #114 |
+
+### Phase 10: Operations and realtime
+
+Needs D14 and D15.
+
+| ID | Item | Size | Priority | Depends on | Issue |
+|---|---|---|---|---|---|
+| 10.1 | **Websockets across replicas** (4.5) | L | P0 | D15, 7.4 | #77 |
+| 10.2 | **Queue admin** on `WORKER_PORT`: failed jobs, depth, retry, cancel | M | P1 | | #115 |
+| 10.3 | **Job steps**: a retried job skips the steps it already finished | M | P1 | D14 | #116 |
+| 10.4 | **Concurrency per key**, for providers with quotas | M | P2 | | #117 |
+| 10.5 | **`LISTEN/NOTIFY`** to wake workers, polling as fallback | M | P2 | | #118 |
+| 10.6 | **Dashboards and alerts** for HTTP and jobs | S | P1 | | #119 |
+| 10.7 | **Readiness that tolerates a blip** (4.4) and an **admin listener** (3.4) | M | P2 | | #120 |
+| 10.8 | **Cron names and time zones** | S | P2 | | #121 |
+
+### Phase 11: A mature API contract
+
+Can run alongside phases 8 to 10.
+
+| ID | Item | Size | Priority | Depends on | Issue |
+|---|---|---|---|---|---|
+| 11.1 | **Long-running operations**: 202 with `Location` and a status resource | M | P1 | | #122 |
+| 11.2 | **`ETag` and `If-Match`** against lost updates | M | P2 | | #123 |
+| 11.3 | **Deprecation**: `api.Deprecated(sunset)` with the `Deprecation` and `Sunset` headers | S | P2 | | #124 |
+| 11.4 | **Filters and sort** with an allow list in `api` | M | P2 | | #125 |
+| 11.5 | **A typed TypeScript client** from the document | S | P1 | 7.6 | #126 |
+| 11.6 | **Retire `medusa.Handle`** and its envelope | M | P2 | | #127 |
+| 11.7 | **Outbound webhooks as a product**: endpoints per customer, catalog, delivery log, replay. P1 if Butter sends webhooks to its customers | L | P2 | | #128 |
+
+### Phase 12: Adoption
+
+Item 3.1 and phase 6, now with issues.
+
+| ID | Item | Size | Priority | Depends on | Issue |
+|---|---|---|---|---|---|
+| 12.1 | **Kit** `medusa.New(...)` (3.1) | L | P1 | D4 | #129 |
+| 12.2 | **CLI**: `medusa new` and `medusa gen feature` (6.1) | L | P1 | 8.9 | #130 |
+| 12.3 | **Docs site** (6.2) | M | P2 | 12.1 | #131 |
+| 12.4 | **A second app, then `v1.0.0`** (6.3) | S | P1 | | #132 |
+
+### Phase 13: Auth v2
+
+After phase 9.
+
+| ID | Item | Size | Priority | Issue |
+|---|---|---|---|---|
+| 13.1 | **TOTP and recovery codes** | M | P1 | #133 |
+| 13.2 | **Passkeys** on go-webauthn | M | P2 | #134 |
+| 13.3 | **Magic links and email codes** | M | P2 | #135 |
+| 13.4 | **Security notices** by mail | S | P2 | #136 |
+| 13.5 | **API keys managed by the app's users** | M | P2 | #137 |
+
+### Not scheduled
+
+Gaps from the same analysis with no phase yet. They get an issue when a consumer needs them.
+
+| Gap | Priority |
+|---|---|
+| Upload validation by real type, size and dimensions; a presign, confirm and validate flow | P2 |
+| Field-level authorization: what each role sees of a resource (API3) | P2 |
+| Event payload versioning | P2 |
+| `pgtest` starting its own Postgres (the rest of 2.8) | P2 |
+| Mail over HTTP APIs (SES, Resend, Postmark); a retry budget in `httpclient` | P2 |
+| A deploy guide: Kubernetes or Kamal, migrations as a job | P2 |
+| HSTS in `SecureHeaders`; signed images and an SBOM | P3 |
+| The IETF `RateLimit` headers; expand and field selection | P3 |
+| A HIBP adapter for `password.WithBreachCheck`; audited impersonation | P3 |
+| Job priority; batches and chains of jobs | P3 |
+| Presence on websockets; multichannel notifications | P3 |
+| Seeds and demo data; read replicas; audit columns | P3 |
+| Storage on GCS or Azure; secrets read from `_FILE` paths; exemplars and OTel profiles | P3 |
+
 ### What Medusa does not copy
 
 | From | What | Why not |
@@ -171,6 +301,11 @@ From "a set of packages" to "an app in 30 lines of `main`".
 | Wire, fx | Dependency injection | Wire is archived; fx hides the wiring. `container.go` stays explicit |
 | FastAPI | In-process background tasks | Work is lost on a crash; use `queue` or `job` |
 | | i18n, admin panels, multi-tenancy as batteries | Error codes already work as translation keys; the rest are recipes until two apps need the same code |
+| | An OAuth2 or OIDC server | A large surface (RFC 9700, ASVS V10); SSO and shared logins use an IdP (2.3) |
+| Temporal, DBOS | A workflow engine with DAGs written here | Adopt one if flows with branches appear (D14) |
+| Stripe | Date-based API versioning | Pays off only with thousands of outside integrators |
+| Laravel 13 | An AI SDK | Belongs in the app |
+| Cashier | Billing or search as batteries | Product code; recipes at most |
 
 ## Decisions needed
 
@@ -181,7 +316,14 @@ These are imlargo's to make. Each blocks the item next to it, and nothing else.
 | D1 | Refresh tokens: format, rotation, revocation, lifetime | Decided (2026-11-27): opaque, stored hashed, rotated on every use, the whole family revoked when an old one comes back | 1.1, 2.3 |
 | D2 | Password policy | Decided (2026-11-28): argon2id, at least 12 characters, at most 128, no composition rules; a breached-password list is a hook the application can connect | 1.2, 2.3 |
 | D3 | OpenAPI: Huma, oapi-codegen or swag v2 | Decided (2026-11-27): Huma through `humagin`, behind the `api` battery | 2.1, 5.3 |
-| D4 | Where the kit lives: the core module, or its own module | | 3.1 |
+| D4 | Where the kit lives: the core module, or its own module (#80) | Its own module (`kit`), so the core stays a library | 3.1, 12.1 |
+| D10 | How the web frontend authenticates: bearer tokens, cookies or a BFF (#81) | `HttpOnly` cookies with `CrossOriginProtection` for the browser; bearer for mobile and services | 8.8, 8.10 |
+| D11 | Access token signing: EdDSA or ES256 (#82) | EdDSA; ES256 if an outside verifier lacks it | 8.2 |
+| D12 | Tenant isolation: in the app only, or also Row Level Security (#83) | The app always, plus RLS on tables with customer data | 9.1, 9.5 |
+| D13 | A hash chain on the audit log (#84) | An insert-only table now; the chain when a customer or SOC 2 asks | 9.6 |
+| D14 | Job steps written here, or DBOS or Hatchet (#85) | `queue.Step`; look at DBOS when a flow needs branches | 10.3 |
+| D15 | The websocket backplane: Redis or Postgres (#86) | Redis; `LISTEN/NOTIFY` as the mode without Redis | 10.1 |
+| D16 | The mail template engine (#87) | `html/template` with a layout, no JavaScript toolchain | 8.1 |
 | D5 | Is the app deployed with real clients? | Decided: no. The app is the example built on Medusa, never deployed | 0.5 |
 | D6 | Auth scope: which logins Medusa ships (password, OIDC providers, passkeys) and when an app must use an external IdP instead | Decided (2026-11-27): password and OIDC in v1, passkeys next; IdP for SSO and shared logins | 2.3 |
 | D8 | Do routes on the `api` battery keep the `{success, message, data}` envelope? | Decided (2026-11-28): no. A route answers with the resource; the status code says how it went; a list answers `{items, next_cursor}` | 2.1 |
@@ -200,4 +342,4 @@ These are imlargo's to make. Each blocks the item next to it, and nothing else.
 - **Batteries are built against a consumer**: each lands together with the app using it. No exported API without a caller.
 - **Versioning**: semver per module. While a module is `v0`, a breaking change bumps its minor version and the changelog says how to migrate.
 - **Local checks stay light** on this machine: `go vet` and `go test` on the touched package, one at a time. The full matrix runs in CI.
-- **Order**: the table under "First consumer" decides what comes next. Within it, phases still hold: 3 needs 2.2, and 6 comes last.
+- **Order**: the table under "First consumer" decides what comes next. Within it, phases still hold: 3 needs 2.2, and 6 comes last. After it, phases 7 to 13 in the order their section gives, one milestone each.
