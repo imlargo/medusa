@@ -351,7 +351,7 @@ Mail is sent from a job or a subscriber, never from a request: an SMTP server ta
 4. Return the error of the send, wrapped with `queue.Permanent` when `mail.IsPermanent(err)` says no retry can help (see `account.Welcome`).
 5. Test the handler with a `mailtest.Sender`: assert on `outbox.Sent().To(address).Subject(subject)`, and use `outbox.FailWith(err)` for a server that is down (see `account/jobs_test.go`).
 
-`mails.Load` parses every template and renders each with its sample, when the app starts and in `mails_test.go`. So a template that does not parse, reads a field its data does not have, or has no declaration fails the test, not the first message. `make run` serves every message with its sample at `/dev/mail`, in development only.
+`mails.Load` parses every template and renders each with its sample, when the app starts and in `mails_test.go`. So a template that does not parse, has no declaration, or reads a field its data does not have in a branch the sample reaches fails the test, not the first message. A link in an `.html` template is http, https or mailto: any other scheme is refused when the template is rendered. `make run` serves every message with its sample at `/dev/mail`, in development only.
 
 In an `.html` template data is escaped for where it lands. The subject and the text are plain text and are not escaped. `layout.html` and `layout.txt` wrap every message, and a file that starts with `_` is a piece any template can use (`_button.html` is `{{template "button" .}}`). Styles go inline: mail clients drop `<style>` and scripts.
 

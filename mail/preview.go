@@ -71,7 +71,7 @@ func (t *Templates) Preview() http.Handler {
 			Name    string
 			Message Message
 			Error   string
-		}{Param: previewParam, Names: t.Names(), Name: r.URL.Query().Get(previewParam)}
+		}{Param: previewParam, Names: t.names(), Name: r.URL.Query().Get(previewParam)}
 
 		status := http.StatusOK
 		if page.Name != "" {

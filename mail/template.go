@@ -33,7 +33,20 @@ const (
 
 	textExt = ".txt"
 	htmlExt = ".html"
+
+	// unsafeValue is what html/template writes in place of a value it
+	// refuses, such as a javascript: link.
+	unsafeValue = "ZgotmplZ"
 )
+
+// reservedPartials are the partials that would take the place of what the
+// templates define themselves, or that have no name at all.
+var reservedPartials = []string{
+	partialPrefix,
+	partialPrefix + layoutName,
+	partialPrefix + contentName,
+	partialPrefix + subjectName,
+}
 
 // Template declares one kind of message: the name of its files, the type of
 // the data it is written for, and a sample of that data.
@@ -103,9 +116,16 @@ type TemplateOption func(*templateConfig)
 //	mail.WithFuncs(template.FuncMap{"appURL": func(path string) string { return base + path }})
 //
 // A function returns text. In an HTML template its result is escaped like
-// any other value.
+// any other value. Given twice, the functions of both are available. A
+// value that is not a function the template packages accept makes
+// LoadTemplates panic, as it makes their Funcs.
 func WithFuncs(funcs texttemplate.FuncMap) TemplateOption {
-	return func(c *templateConfig) { c.funcs = funcs }
+	return func(c *templateConfig) {
+		if c.funcs == nil {
+			c.funcs = texttemplate.FuncMap{}
+		}
+		maps.Copy(c.funcs, funcs)
+	}
 }
 
 // LoadTemplates reads the templates declared from the top directory of
@@ -130,11 +150,22 @@ func WithFuncs(funcs texttemplate.FuncMap) TemplateOption {
 // {{template "content" .}} and is given the same data. The white space a
 // text body starts and ends with in its file is not part of it.
 //
-// Everything that can be wrong with a template is an error here, so that
-// one test that loads them finds it: a file that does not parse, a message
-// with no .txt file or no subject, a template that reads a field or a key
-// its sample does not have, a subject that is empty or longer than a line,
-// and a file that no declaration names.
+// Embed the directory with patterns that name the files, since a directory
+// embedded by its name alone leaves out the files that start with "_":
+//
+//	//go:embed templates/*.txt templates/*.html
+//	var files embed.FS
+//
+// What can be wrong with a template is an error here, so that one test
+// that loads them finds it: a file that does not parse, a message with no
+// .txt file, no subject or an empty body, a field or a key its sample does
+// not have, a subject that is empty or longer than a line, a link that
+// html/template refuses, and a file that no declaration names. The sample
+// only checks what it reaches: a field read inside an {{if}} the sample
+// makes false is not checked.
+//
+// Files are parsed in the order of their names, and a name defined twice
+// ({{define}} in two files) keeps the last definition.
 func LoadTemplates(fsys fs.FS, declared []Declaration, opts ...TemplateOption) (*Templates, error) {
 	var cfg templateConfig
 	for _, opt := range opts {
@@ -144,6 +175,12 @@ func LoadTemplates(fsys fs.FS, declared []Declaration, opts ...TemplateOption) (
 	files, err := readTemplateFiles(fsys)
 	if err != nil {
 		return nil, err
+	}
+
+	for _, file := range slices.Sorted(maps.Keys(files)) {
+		if slices.Contains(reservedPartials, strings.TrimSuffix(file, path.Ext(file))) {
+			return nil, fmt.Errorf("mail: %s takes a name the templates use themselves: rename the file", file)
+		}
 	}
 
 	set := &Templates{messages: make(map[string]*messageTemplate, len(declared))}
@@ -177,12 +214,15 @@ func LoadTemplates(fsys fs.FS, declared []Declaration, opts ...TemplateOption) (
 	return set, nil
 }
 
-// Names returns the names of the templates, sorted.
-func (t *Templates) Names() []string {
+// names returns the names of the templates, sorted.
+func (t *Templates) names() []string {
 	return slices.Sorted(maps.Keys(t.messages))
 }
 
 func (t *Templates) render(name string, data any) (Message, error) {
+	if t == nil {
+		return Message{}, fmt.Errorf("mail: the template %q is rendered with no templates loaded", name)
+	}
 	message, ok := t.messages[name]
 	if !ok {
 		return Message{}, fmt.Errorf("mail: the template %q was not given to LoadTemplates", name)
@@ -223,9 +263,10 @@ func parseMessage(name string, files map[string]string, funcs texttemplate.FuncM
 	// "missingkey=error": a key a map does not have is an error, not the
 	// text "<no value>" in a message somebody receives.
 	text := texttemplate.New(contentName).Option("missingkey=error").Funcs(funcs)
-	for file, source := range shared(files, name, textExt) {
+	for _, file := range shared(files, name, textExt) {
 		// The message is the root template; the layout and the partials
 		// are templates of their own next to it.
+		source := files[file]
 		target := text
 		if as := templateName(file, name); as != contentName {
 			target = text.New(as)
@@ -235,6 +276,11 @@ func parseMessage(name string, files map[string]string, funcs texttemplate.FuncM
 		}
 	}
 	trimEnds(text.Tree)
+	// Checked here and not on what is rendered: inside a layout an empty
+	// message still renders the layout.
+	if text.Tree == nil || parse.IsEmptyTree(text.Tree.Root) {
+		return nil, fmt.Errorf("mail: the text of %q is empty", name)
+	}
 	if text.Lookup(subjectName) == nil {
 		return nil, fmt.Errorf(`mail: %s defines no subject: add {{define "subject"}}...{{end}}`, name+textExt)
 	}
@@ -243,8 +289,9 @@ func parseMessage(name string, files map[string]string, funcs texttemplate.FuncM
 	if _, ok := files[name+htmlExt]; !ok {
 		return message, nil
 	}
-	html := htmltemplate.New(contentName).Option("missingkey=error").Funcs(htmltemplate.FuncMap(funcs))
-	for file, source := range shared(files, name, htmlExt) {
+	html := htmltemplate.New(contentName).Option("missingkey=error").Funcs(funcs)
+	for _, file := range shared(files, name, htmlExt) {
+		source := files[file]
 		target := html
 		if as := templateName(file, name); as != contentName {
 			target = html.New(as)
@@ -252,6 +299,9 @@ func parseMessage(name string, files map[string]string, funcs texttemplate.FuncM
 		if _, err := target.Parse(source); err != nil {
 			return nil, fmt.Errorf("mail: parse %s: %w", file, err)
 		}
+	}
+	if html.Tree == nil || parse.IsEmptyTree(html.Tree.Root) {
+		return nil, fmt.Errorf("mail: the HTML of %q is empty", name)
 	}
 	message.html = html
 	return message, nil
@@ -273,19 +323,21 @@ func trimEnds(tree *parse.Tree) {
 	}
 }
 
-// shared returns the files one form of the message name is parsed from: its
-// own, the layout and the partials with the extension ext.
-func shared(files map[string]string, name, ext string) map[string]string {
-	out := map[string]string{}
-	for file, source := range files {
+// shared returns the names of the files one form of the message name is
+// parsed from: its own, the layout and the partials with the extension ext.
+// They are sorted, so what is parsed last does not change between runs.
+func shared(files map[string]string, name, ext string) []string {
+	var out []string
+	for file := range files {
 		base := strings.TrimSuffix(file, ext)
 		if base == file {
 			continue
 		}
 		if base == name || base == layoutName || strings.HasPrefix(base, partialPrefix) {
-			out[file] = source
+			out = append(out, file)
 		}
 	}
+	slices.Sort(out)
 	return out
 }
 
@@ -333,6 +385,11 @@ func (m *messageTemplate) render(name string, data any) (Message, error) {
 	}
 	if msg.HTML = strings.TrimSpace(body.String()); msg.HTML == "" {
 		return Message{}, fmt.Errorf("mail: the HTML of %q is empty", name)
+	}
+	if strings.Contains(msg.HTML, unsafeValue) {
+		// html/template writes this in place of a value it will not put
+		// where the template puts it, and reports nothing.
+		return Message{}, fmt.Errorf("mail: the HTML of %q holds a value html/template refused, such as a link that is not http, https or mailto", name)
 	}
 	msg.HTML += "\n"
 	return msg, nil

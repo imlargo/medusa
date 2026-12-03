@@ -183,6 +183,33 @@ func TestLoadTemplatesRefusesWhatWouldFailWhenAMessageIsSent(t *testing.T) {
 			files: map[string]string{"welcome.txt": subject},
 			want:  "text of \"welcome\" is empty",
 		},
+		"an empty body inside a layout": {
+			files: map[string]string{"welcome.txt": subject, "layout.txt": "{{template \"content\" .}}\n-- \nThe team"},
+			want:  "text of \"welcome\" is empty",
+		},
+		"an empty HTML body inside a layout": {
+			files: map[string]string{"welcome.txt": subject + "Hello", "welcome.html": " \n", "layout.html": "<body>{{template \"content\" .}}</body>"},
+			want:  "HTML of \"welcome\" is empty",
+		},
+		"a link html/template refuses": {
+			files: map[string]string{"welcome.txt": subject + "Hello", "welcome.html": "<a href=\"{{.LoginURL}}\">Sign in</a>"},
+			declared: []mail.Declaration{mail.Template[welcomeData]{
+				Name: "welcome", Sample: welcomeData{Name: "Ada", LoginURL: "myapp://login"},
+			}},
+			want: "html/template refused",
+		},
+		"a partial named like the layout": {
+			files: map[string]string{"welcome.txt": subject + "Hello", "_layout.txt": "x"},
+			want:  "_layout.txt takes a name the templates use themselves",
+		},
+		"a partial named like the message": {
+			files: map[string]string{"welcome.txt": subject + "Hello", "_content.html": "x"},
+			want:  "_content.html takes a name",
+		},
+		"a partial named like the subject": {
+			files: map[string]string{"welcome.txt": subject + "Hello", "_subject.txt": "x"},
+			want:  "_subject.txt takes a name",
+		},
 		"a file no declaration names": {
 			files: map[string]string{"welcome.txt": subject + "Hello", "welcom.html": "<p>Hello</p>"},
 			want:  "welcom.html belongs to no declared template",
@@ -224,6 +251,35 @@ func TestRenderRefusesASubjectThatDataMadeTwoLines(t *testing.T) {
 	_, err := welcome.Render(templates, welcomeData{Name: "Ada\r\nBcc: eve@example.test"})
 	if err == nil || !strings.Contains(err.Error(), "more than one line") {
 		t.Errorf("Render() = %v, want the subject refused", err)
+	}
+}
+
+func TestFunctionsGivenTwiceAreAllAvailable(t *testing.T) {
+	t.Parallel()
+	templates, err := mail.LoadTemplates(files(map[string]string{
+		"welcome.txt": "{{define \"subject\"}}{{product}}{{end}}\n{{greeting}}, {{.Name}}.",
+	}), []mail.Declaration{welcome},
+		mail.WithFuncs(template.FuncMap{"product": func() string { return "Example" }}),
+		mail.WithFuncs(template.FuncMap{"greeting": func() string { return "Hello" }}),
+	)
+	if err != nil {
+		t.Fatalf("LoadTemplates() = %v", err)
+	}
+	msg, err := welcome.Render(templates, welcome.Sample)
+	if err != nil {
+		t.Fatalf("Render() = %v", err)
+	}
+	if msg.Subject != "Example" || msg.Text != "Hello, Ada.\n" {
+		t.Errorf("Render() = %+v, want the functions of both options", msg)
+	}
+}
+
+// A handler built before the templates were loaded returns an error, and
+// the job that called it fails instead of taking the worker down.
+func TestRenderWithNoTemplatesIsAnError(t *testing.T) {
+	t.Parallel()
+	if _, err := welcome.Render(nil, welcome.Sample); err == nil {
+		t.Error("Render(nil, ...) = nil error, want one")
 	}
 }
 
