@@ -72,6 +72,9 @@ func newRouterAndContract(c *Container) (*gin.Engine, *api.API) {
 	return router, registerRoutes(router, c)
 }
 
+// jwksPath is where the public keys of the access tokens are served.
+const jwksPath = "/.well-known/jwks.json"
+
 // mailPreviewPath is where the mail templates are previewed in development.
 const mailPreviewPath = "/dev/mail"
 
@@ -128,6 +131,11 @@ func registerRoutes(router *gin.Engine, c *Container) *api.API {
 	// orchestrators keep getting an answer even while the app sheds load.
 	router.GET("/health", c.Handlers.Health.Live)
 	router.GET("/ready", c.Handlers.Health.Ready)
+
+	// The public keys of the access tokens, for a service that verifies
+	// them without holding a key that signs (auth.NewVerifier). Empty while
+	// the tokens are signed with JWT_SECRET.
+	router.GET(jwksPath, gin.WrapH(c.JWT.JWKS()))
 
 	// Every mail the app sends, rendered with its sample. It shows no data
 	// of anyone, and is still for whoever writes the templates: development

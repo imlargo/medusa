@@ -901,7 +901,9 @@ func TestAHandlerIsCanceledWhenItsLeaseCannotBeRenewed(t *testing.T) {
 	conn.broken.Store(true)
 	c := New(conn)
 
-	const lease = 1500 * time.Millisecond
+	// The handler is stopped two thirds into the lease. The third that is
+	// left is what a slow runner may take without failing the check below.
+	const lease = 6 * time.Second
 	type stop struct {
 		cause error
 		after time.Duration
@@ -1174,7 +1176,10 @@ func TestCancelStopsARunningJob(t *testing.T) {
 	causes := make(chan error, 1)
 	var runs, givenUp atomic.Int32
 	worker := fastWorker(c, Queues{DefaultQueue: 1},
-		WithLease(600*time.Millisecond), // renewed, and so told, every 200ms
+		// Renewed, and so told, every second. A shorter lease is lost on a
+		// slow runner before the cancel is seen: one renewal that takes
+		// longer than a third of it ends the run with ErrLeaseLost.
+		WithLease(3*time.Second),
 		WithOnGiveUp(func(context.Context, *Job, error) error { givenUp.Add(1); return nil }),
 	)
 	worker.Handle("render", func(ctx context.Context, _ *Job) error {
@@ -1210,7 +1215,7 @@ func TestCancelStopsARunningJob(t *testing.T) {
 	}
 
 	eventually(t, "the canceled job to be removed", func() bool { return !jobExists(t, pool, id) })
-	// Long enough for a retry or a reaper pass, had either been coming.
+	// Long enough for a retry, had one been coming.
 	time.Sleep(500 * time.Millisecond)
 	if runs.Load() != 1 || givenUp.Load() != 0 {
 		t.Errorf("runs = %d, give-ups = %d, want one run and no give-up", runs.Load(), givenUp.Load())

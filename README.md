@@ -44,7 +44,7 @@ Each is its own module, with its own dependencies and versions. Choosing one is 
 | `postgres/flagstore` | Feature flags in a table, changed without a deploy | (same module) |
 | `postgres/idempotency` | Stored answers for requests sent with an `Idempotency-Key` | (same module) |
 | `postgres/queue` | A job queue: enqueued in the caller's transaction, claimed with leases, retried, periodic jobs once per cluster | (same module) |
-| `auth` | The caller as a `Principal` in the context: bearer tokens (`JWT[S]`) and API keys per client tried in order, scopes with `Require`, the tenant per request with `Enrich` | golang-jwt v5 |
+| `auth` | The caller as a `Principal` in the context: bearer tokens (`JWT[S]`, signed with a secret or with Ed25519 key pairs that rotate and are published as a JWKS), tokens of another issuer (`Verifier[S]`) and API keys per client tried in order, scopes with `Require`, the tenant per request with `Enrich` | golang-jwt v5 |
 | `api` | The API contract, FastAPI style: one typed input per route drives binding, validation, OpenAPI 3.1 and the documented errors; resources answered without an envelope | Huma v2 |
 | `storage` | S3-compatible object storage (Cloudflare R2): uploads (sized, streamed, presigned), downloads, head, copy, list, bulk delete, key validation | AWS SDK v2 |
 | `tracing` | OpenTelemetry traces across requests, statements, jobs and outbound calls, exported over OTLP | OpenTelemetry |

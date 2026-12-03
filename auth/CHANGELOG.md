@@ -6,8 +6,30 @@ All notable changes to `github.com/imlargo/medusa/auth`. The format follows [Kee
 
 ### Added
 
+- Key pairs. `NewJWTWithKeys[S](keys, opts...)` returns a `JWT` that holds several `SigningKey` values: the first signs and every one verifies. `Ed25519Key(private)` is a key pair: its tokens are EdDSA and carry the key's ID in `kid`, the RFC 7638 thumbprint of the public key (`SigningKey.ID()`). `ParseKeys(pem)` reads Ed25519 private keys from PKCS #8 PEM blocks, in order (`openssl genpkey -algorithm ed25519`). To rotate, one deploy per step: add the new key last, move it first, remove the old one after its last token expired.
+- `JWT.JWKS()`: an `http.Handler` that serves the public keys as a JSON Web Key Set, for `/.well-known/jwks.json`, cacheable for five minutes. A secret is never in it.
+- `Verifier[S]`, from `NewVerifier[S](jwksURL, issuer, opts...)`: validates the tokens someone else signs (another service, an identity provider) with the keys they publish, and is an `Authenticator`. `Parse(ctx, token)` requires the issuer, an expiry, a `kid` of the set and an allowed `Algorithm`: `EdDSA` by default, `ES256` and `RS256` (2048 bits or more) with `WithAlgorithms`. `WithAudience` requires the `aud` claim, and `WithClockSkew` replaces the 30 seconds (`DefaultClockSkew`) the two clocks may differ by.
+- The verifier's key set is fetched at the first token, kept for `DefaultKeySetTTL` (`WithKeySetTTL`), and fetched again for a `kid` it does not have at most once per `DefaultKeySetRefetchInterval` (`WithKeySetRefetchInterval`). A fetch that fails or returns no key leaves the keys held in use. `WithKeySetClient` takes any `HTTPClient`, such as the core's `*httpclient.Client`. Until a first key set is held, tokens fail with `ErrKeySetUnavailable` (503 `auth.key_set_unavailable`), and not with `ErrInvalidToken`, which tells a client to sign in again.
+- `ForAudience(audiences...)`: a `SignOption` that names who a token is for, which a `Verifier` built with `WithAudience` requires.
+- `SecretKey(secret)`: the shared secret of `NewJWT` as a `SigningKey`, for the move below.
 - `OneTimeTokens`: the tokens that travel in a link mailed to someone, such as a password reset, the verification of an address or an invitation. `NewOneTimeTokens(store, purpose, ttl)`, `Issue(ctx, subject)` returns the token to mail, and `Redeem(ctx, token)` returns the subject it was issued to, once. A token is random (130 bits) and stored by a hash that includes its purpose, so a token of one purpose does nothing for another. A subject has one token per purpose: issuing a new one voids the one before. A token that is unknown, expired, used or replaced is `ErrInvalidOneTimeToken` (400 `auth.invalid_one_time_token`).
 - `OneTimeTokenStore`, the two methods an application implements on its own database (`Replace`, `Take`), so that issuing and redeeming join the transaction of the writes around them. `Take` answers `ErrOneTimeTokenNotFound` for a hash it does not hold.
+
+### Changed
+
+- `NewJWT(secret)` is now `NewJWTWithKeys` with one `SecretKey`. Its tokens are the same HS256 tokens, with no `kid`, and it accepts the same ones.
+
+### Moving from a secret to key pairs
+
+Nothing has to change: `NewJWT` stays. To stop sharing a secret with the services that verify tokens, and to be able to rotate:
+
+1. Generate a key (`openssl genpkey -algorithm ed25519`) and deploy `NewJWTWithKeys[S]([]auth.SigningKey{auth.SecretKey(secret), key})`. Tokens are still HS256; every replica now also accepts the key's.
+2. Deploy with the key first: `{key, auth.SecretKey(secret)}`. Tokens are EdDSA, and the HS256 ones still in use are accepted.
+3. Once the last HS256 token has expired, deploy `{key}` and delete the secret.
+
+A service that only verifies, with `NewJWT(secret)`, has to accept both kinds of token while the issuer moves. Before step 2, deploy it with an authenticator that tries a `Verifier` on the issuer's `JWKS()` URL and falls back to the secret, as the documentation of `Verifier` shows; after step 3, leave the `Verifier` alone and delete the secret there too. The issuer needs `WithIssuer` for this: a `Verifier` refuses tokens with no issuer.
+
+Steps 1 and 2 can be one deploy when clients can take a 401 and refresh: during it, a replica still on the old version refuses the tokens the new ones sign.
 
 ## [0.5.0] - 2026-12-03
 

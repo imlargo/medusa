@@ -12,8 +12,11 @@
 //	userID, ok := auth.SubjectFrom[int64](ctx)
 //	caller, ok := auth.PrincipalFrom(ctx)
 //
-// A request authenticates with an [Authenticator]: a [JWT] for bearer tokens,
-// [APIKeys] for one key per client, or one of the application's own.
+// A request authenticates with an [Authenticator]: a [JWT] for bearer tokens
+// this service signs, with a secret ([NewJWT]) or with key pairs that rotate
+// ([NewJWTWithKeys]); a [Verifier] for tokens another service or an identity
+// provider signs; [APIKeys] for one key per client; or one of the
+// application's own.
 // [Middleware] tries several in order, so users and services can call the
 // same routes. [Enrich] adds what only the application knows, such as the
 // tenant the request acts in, and [Require] guards a route by scope.
@@ -23,15 +26,23 @@
 package auth
 
 import (
+	"crypto/ed25519"
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
 )
+
+// headerKeyID is the header that names the key a token was signed with.
+const headerKeyID = "kid"
+
+// errUnknownKey: the token names a key that is not one of the verifier's.
+var errUnknownKey = errors.New("token is signed with a key that is not known")
 
 // Subject is what a token identifies: an int64 or a string ID.
 type Subject interface {
@@ -65,15 +76,32 @@ func WithScopes(scopes ...string) SignOption {
 	return func(c *tokenClaims) { c.Scope = strings.Join(scopes, " ") }
 }
 
+// ForAudience names who the token is for, in its "aud" claim: the services
+// that accept it. A [Verifier] built with [WithAudience] refuses a token
+// that does not name it, so a token signed for one service cannot be
+// replayed to another.
+func ForAudience(audiences ...string) SignOption {
+	return func(c *tokenClaims) { c.Audience = audiences }
+}
+
 // WithTenant binds the token to one tenant.
 func WithTenant(tenant string) SignOption {
 	return func(c *tokenClaims) { c.Tenant = tenant }
 }
 
-// JWT signs and parses HS256 tokens with a shared secret.
+// JWT signs and parses tokens: HS256 with a shared secret ([NewJWT]), or
+// EdDSA with key pairs that rotate ([NewJWTWithKeys]).
 type JWT[S Subject] struct {
+	// signer is the key new tokens are signed with.
+	signer SigningKey
+	// secret verifies HS256 tokens. Nil when no key is a secret.
 	secret []byte
-	issuer string
+	// public verifies EdDSA tokens, by key ID.
+	public map[string]ed25519.PublicKey
+	// methods are the algorithms a token may name: those of the keys.
+	methods []string
+	jwks    []byte
+	issuer  string
 }
 
 // Option configures a JWT.
@@ -90,10 +118,37 @@ func WithIssuer(issuer string) Option {
 	return func(o *options) { o.issuer = issuer }
 }
 
-// NewJWT returns a signer for secret, or an error when the secret is empty.
+// NewJWT returns a signer of HS256 tokens for secret, or an error when the
+// secret is empty. Whoever verifies the tokens holds the secret that signs
+// them, and it cannot change without refusing every token signed so far:
+// [NewJWTWithKeys] has neither limit.
 func NewJWT[S Subject](secret string, opts ...Option) (*JWT[S], error) {
-	if secret == "" {
-		return nil, errors.New("jwt: secret can't be empty")
+	return NewJWTWithKeys[S]([]SigningKey{SecretKey(secret)}, opts...)
+}
+
+// NewJWTWithKeys returns a signer that holds several keys. The first one
+// signs; every one verifies. That is what lets a key change while tokens of
+// the previous one are still in use:
+//
+//	keys, err := auth.ParseKeys(cfg.PrivateKeys) // PEM blocks, the signing key first
+//	tokens, err := auth.NewJWTWithKeys[int64](keys, auth.WithIssuer("my-api"))
+//
+// Tokens of an [Ed25519Key] are EdDSA and carry the key's ID, and
+// [JWT.JWKS] publishes the public keys for whoever verifies them elsewhere
+// ([NewVerifier]). To rotate, in three deploys: add the new key last, so
+// every replica accepts it before any signs with it; move it first; remove
+// the old one once its last token has expired.
+//
+// One [SecretKey] may be among them, for the move from [NewJWT]:
+// {SecretKey, key} keeps signing HS256 and accepts both, {key, SecretKey}
+// signs EdDSA and still accepts HS256, and {key} ends it.
+//
+// A token is verified only with the key its header names, by an algorithm
+// one of the keys uses: "none", an algorithm of no key and an unknown key
+// ID are refused.
+func NewJWTWithKeys[S Subject](keys []SigningKey, opts ...Option) (*JWT[S], error) {
+	if len(keys) == 0 {
+		return nil, errors.New("jwt: at least one key is needed")
 	}
 
 	var o options
@@ -101,7 +156,45 @@ func NewJWT[S Subject](secret string, opts ...Option) (*JWT[S], error) {
 		opt(&o)
 	}
 
-	return &JWT[S]{secret: []byte(secret), issuer: o.issuer}, nil
+	j := &JWT[S]{signer: keys[0], public: make(map[string]ed25519.PublicKey, len(keys)), issuer: o.issuer}
+	for _, key := range keys {
+		if err := key.validate(); err != nil {
+			return nil, err
+		}
+		switch key.alg {
+		case algHS256:
+			if j.secret != nil {
+				return nil, errors.New("jwt: only one of the keys can be a secret")
+			}
+			j.secret = key.secret
+		default:
+			if _, ok := j.public[key.id]; ok {
+				return nil, fmt.Errorf("jwt: the key %s is given twice", key.id)
+			}
+			j.public[key.id] = key.public()
+		}
+		if !slices.Contains(j.methods, key.alg) {
+			j.methods = append(j.methods, key.alg)
+		}
+	}
+
+	jwks, err := encodeJWKS(keys)
+	if err != nil {
+		return nil, fmt.Errorf("jwt: encode the key set: %w", err)
+	}
+	j.jwks = jwks
+	return j, nil
+}
+
+// JWKS serves the public keys as a JSON Web Key Set (RFC 7517), for the
+// services that verify this one's tokens. Mount it where they look:
+//
+//	router.GET("/.well-known/jwks.json", gin.WrapH(tokens.JWKS()))
+//
+// Clients may cache the answer for five minutes. A secret is never in it:
+// with [NewJWT] the set is empty.
+func (j *JWT[S]) JWKS() http.Handler {
+	return jwksHandler(j.jwks)
 }
 
 // MustNewJWT is NewJWT for tests and fixed configurations. It panics on an
@@ -129,17 +222,28 @@ func (j *JWT[S]) Sign(subject S, expiresAt time.Time, opts ...SignOption) (strin
 		opt(&claims)
 	}
 
-	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
+	var (
+		token *jwt.Token
+		key   any
+	)
+	switch j.signer.alg {
+	case algHS256:
+		token, key = jwt.NewWithClaims(jwt.SigningMethodHS256, claims), j.signer.secret
+	default:
+		token, key = jwt.NewWithClaims(jwt.SigningMethodEdDSA, claims), j.signer.private
+		token.Header[headerKeyID] = j.signer.id
+	}
 
-	signed, err := token.SignedString(j.secret)
+	signed, err := token.SignedString(key)
 	if err != nil {
 		return "", fmt.Errorf("sign token: %w", err)
 	}
 	return signed, nil
 }
 
-// Parse validates token (without the "Bearer " prefix): its HS256 signature,
-// its expiry, its issuer when WithIssuer is set, and that its subject is an S.
+// Parse validates token (without the "Bearer " prefix): its signature, by
+// the key and the algorithm its header names, its expiry, its issuer when
+// WithIssuer is set, and that its subject is an S.
 func (j *JWT[S]) Parse(token string) (*Claims[S], error) {
 	if token == "" {
 		return nil, errors.New("token is empty")
@@ -148,19 +252,43 @@ func (j *JWT[S]) Parse(token string) (*Claims[S], error) {
 	parserOpts := []jwt.ParserOption{
 		jwt.WithExpirationRequired(),
 		jwt.WithIssuedAt(),
-		jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Name}),
+		jwt.WithValidMethods(j.methods),
 	}
 	if j.issuer != "" {
 		parserOpts = append(parserOpts, jwt.WithIssuer(j.issuer))
 	}
 
 	var registered tokenClaims
-	if _, err := jwt.ParseWithClaims(token, &registered, func(*jwt.Token) (any, error) {
-		return j.secret, nil
-	}, parserOpts...); err != nil {
+	if _, err := jwt.ParseWithClaims(token, &registered, j.verificationKey, parserOpts...); err != nil {
 		return nil, err
 	}
+	return claimsOf[S](registered)
+}
 
+// verificationKey returns the key a token says it was signed with. The
+// algorithm decides the kind of key and the key ID which one, so a token
+// cannot have one key checked as if it were of another kind.
+func (j *JWT[S]) verificationKey(token *jwt.Token) (any, error) {
+	id, _ := token.Header[headerKeyID].(string)
+
+	if token.Method.Alg() == algHS256 {
+		// There is one secret at most, so a key ID has nothing to choose:
+		// the signature decides.
+		if j.secret == nil {
+			return nil, errUnknownKey
+		}
+		return j.secret, nil
+	}
+
+	public, ok := j.public[id]
+	if !ok {
+		return nil, errUnknownKey
+	}
+	return public, nil
+}
+
+// claimsOf turns a validated payload into Claims.
+func claimsOf[S Subject](registered tokenClaims) (*Claims[S], error) {
 	subject, err := parseSubject[S](registered.Subject)
 	if err != nil {
 		return nil, err
@@ -184,29 +312,43 @@ func (j *JWT[S]) Parse(token string) (*Claims[S], error) {
 // token that does not validate is [ErrInvalidToken], with the reason as its
 // cause.
 func (j *JWT[S]) Authenticate(r *http.Request) (Principal, error) {
+	token, ok := bearerToken(r)
+	if !ok {
+		return Principal{}, ErrNoCredentials
+	}
+
+	claims, err := j.Parse(token)
+	if err != nil {
+		return Principal{}, ErrInvalidToken.WithCause(err)
+	}
+	return claims.principal(), nil
+}
+
+// bearerToken returns the token of an "Authorization: Bearer <token>"
+// header, and false when the request has none.
+func bearerToken(r *http.Request) (string, bool) {
 	header := r.Header.Get("Authorization")
 	if header == "" {
-		return Principal{}, ErrNoCredentials
+		return "", false
 	}
 
 	scheme, token, found := strings.Cut(header, " ")
 	if !found || !strings.EqualFold(scheme, "bearer") {
 		// Another scheme (Basic, a custom one) is another authenticator's.
-		return Principal{}, ErrNoCredentials
+		return "", false
 	}
+	return strings.TrimSpace(token), true
+}
 
-	claims, err := j.Parse(strings.TrimSpace(token))
-	if err != nil {
-		return Principal{}, ErrInvalidToken.WithCause(err)
-	}
-
+// principal is the caller a token's claims describe.
+func (c *Claims[S]) principal() Principal {
 	return Principal{
 		Kind:    KindUser,
-		Subject: formatSubject(claims.Subject),
-		Tenant:  claims.Tenant,
-		Scopes:  claims.Scopes,
+		Subject: formatSubject(c.Subject),
+		Tenant:  c.Tenant,
+		Scopes:  c.Scopes,
 		Method:  MethodJWT,
-	}, nil
+	}
 }
 
 func formatSubject[S Subject](subject S) string {

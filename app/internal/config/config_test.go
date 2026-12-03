@@ -157,6 +157,11 @@ func TestLoadErrors(t *testing.T) {
 			wantErr: envJWTSecret + ": must be at least",
 		},
 		{
+			name:    "nothing to sign the access tokens with",
+			env:     map[string]string{envJWTSecret: ""},
+			wantErr: envJWTPrivateKeys + " or " + envJWTSecret + ": one of them is required",
+		},
+		{
 			name:    "production without a mail server",
 			env:     map[string]string{envAppEnv: "production", envMailURL: ""},
 			wantErr: envMailURL + ": required in production",
@@ -500,5 +505,21 @@ func TestLoadDatabaseNeedsOnlyTheDatabaseURL(t *testing.T) {
 	t.Setenv(envDatabaseURL, "")
 	if _, err := LoadDatabase(); err == nil {
 		t.Error("LoadDatabase() = nil, want an error without DATABASE_URL")
+	}
+}
+
+// Private keys are enough to sign: the secret is only needed without them.
+// A PEM written on one line, with \n for its line breaks, is read as written.
+func TestPrivateKeysReplaceTheSecret(t *testing.T) {
+	validEnv(t)
+	t.Setenv(envJWTSecret, "")
+	t.Setenv(envJWTPrivateKeys, `-----BEGIN PRIVATE KEY-----\nMC4CAQAwBQYDK2VwBCIEIA==\n-----END PRIVATE KEY-----`)
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load() = %v, want nil error with private keys and no secret", err)
+	}
+	if want := "-----BEGIN PRIVATE KEY-----\nMC4CAQAwBQYDK2VwBCIEIA==\n-----END PRIVATE KEY-----"; cfg.Auth.JwtPrivateKeys != want {
+		t.Errorf("JwtPrivateKeys = %q, want %q", cfg.Auth.JwtPrivateKeys, want)
 	}
 }
