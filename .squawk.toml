@@ -1,0 +1,6 @@
+# squawk lints the migrations a pull request adds (the `migration lint` job).
+pg_version = "17.0"
+
+# goose runs each migration in a transaction, unless the file says
+# `-- +goose NO TRANSACTION`.
+assume_in_transaction = true
