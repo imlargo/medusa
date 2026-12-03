@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -185,5 +187,127 @@ func TestGraceDoesNotDelayADrain(t *testing.T) {
 	}
 	if report := svc.Check(t.Context()); report.Status != StatusUnhealthy || !report.Draining {
 		t.Errorf("report = %+v, want unhealthy and draining", report)
+	}
+}
+
+// The grace is for what worked before. An instance that starts with a
+// dependency it cannot reach is unready from the first probe, so a rollout
+// does not count it in.
+func TestACheckThatNeverPassedHasNoGrace(t *testing.T) {
+	svc := New(time.Second, WithGrace(time.Hour))
+	svc.Register("database", func(context.Context) error { return errors.New("no such host") })
+
+	for range 2 {
+		if report := svc.Check(t.Context()); report.Status != StatusUnhealthy || report.Checks[0].Status != StatusUnhealthy {
+			t.Fatalf("report = %+v, want unhealthy: the check never passed", report)
+		}
+	}
+}
+
+// A check that hangs is a failure like any other: degraded within the
+// grace, unhealthy after it.
+func TestGraceCoversACheckThatTimesOut(t *testing.T) {
+	now := time.Date(2026, 12, 3, 10, 0, 0, 0, time.UTC)
+	hang := false
+
+	svc := New(20*time.Millisecond, WithGrace(15*time.Second))
+	svc.now = func() time.Time { return now }
+	svc.Register("database", func(ctx context.Context) error {
+		if !hang {
+			return nil
+		}
+		<-ctx.Done()
+		return ctx.Err()
+	})
+
+	svc.Check(t.Context())
+	hang = true
+	if report := svc.Check(t.Context()); report.Status != StatusHealthy || report.Checks[0].Status != StatusDegraded {
+		t.Errorf("report = %+v, want healthy with the check degraded", report)
+	}
+	now = now.Add(15 * time.Second)
+	if report := svc.Check(t.Context()); report.Status != StatusUnhealthy {
+		t.Errorf("report = %+v, want unhealthy after the grace", report)
+	}
+}
+
+// A prober that hung up cancels every check. That is not a failure of the
+// dependency: it starts no clock.
+func TestAProbeThatWasCanceledStartsNoClock(t *testing.T) {
+	now := time.Date(2026, 12, 3, 10, 0, 0, 0, time.UTC)
+	var database error
+
+	svc := New(time.Second, WithGrace(15*time.Second))
+	svc.now = func() time.Time { return now }
+	svc.Register("database", func(ctx context.Context) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		return database
+	})
+	svc.Check(t.Context())
+
+	gone, cancel := context.WithCancel(t.Context())
+	cancel()
+	svc.Check(gone)
+
+	// Had the canceled probe started the clock, this failure would be
+	// twenty seconds old and past its grace.
+	now = now.Add(20 * time.Second)
+	database = errors.New("connection refused")
+	if report := svc.Check(t.Context()); report.Status != StatusHealthy || report.Checks[0].Status != StatusDegraded {
+		t.Errorf("report = %+v, want the grace to start at the first real failure", report)
+	}
+}
+
+// Probes come from several places at once: the load balancer, the
+// orchestrator, the admin listener.
+func TestGraceUnderConcurrentProbes(t *testing.T) {
+	var failing atomic.Bool
+	svc := New(time.Second, WithGrace(time.Hour))
+	svc.Register("database", func(context.Context) error {
+		if failing.Load() {
+			return errors.New("connection refused")
+		}
+		return nil
+	})
+	svc.Check(t.Context())
+	failing.Store(true)
+
+	var wg sync.WaitGroup
+	for range 16 {
+		wg.Go(func() {
+			for range 20 {
+				if report := svc.Check(t.Context()); report.Status != StatusHealthy || report.Checks[0].Status != StatusDegraded {
+					t.Errorf("report = %+v, want healthy with the check degraded", report)
+					return
+				}
+			}
+		})
+	}
+	wg.Wait()
+}
+
+// The Gin handler answers 200 for a degraded check, with the status in the
+// body and nothing that tells the prober to back off.
+func TestReadyStaysOKWhileACheckIsDegraded(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	var database error
+	svc := New(time.Second, WithGrace(time.Hour))
+	svc.Register("database", func(context.Context) error { return database })
+	svc.Check(t.Context())
+	database = errors.New("dial tcp db.internal:5432: refused")
+
+	router := gin.New()
+	router.GET("/ready", NewHandler(svc).Ready)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/ready", nil))
+
+	if rec.Code != http.StatusOK || rec.Header().Get("Retry-After") != "" {
+		t.Fatalf("GET /ready = %d, Retry-After %q, want 200 and none", rec.Code, rec.Header().Get("Retry-After"))
+	}
+	if !strings.Contains(rec.Body.String(), `"status":"degraded"`) || strings.Contains(rec.Body.String(), "db.internal") {
+		t.Errorf("body = %s, want the check degraded and its error kept out", rec.Body)
 	}
 }

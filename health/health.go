@@ -67,6 +67,8 @@ type Service struct {
 	// failingSince is when each check that is failing was first seen to,
 	// by its index. A check that passes is not in it.
 	failingSince map[int]time.Time
+	// passed holds the checks that have passed at least once.
+	passed map[int]bool
 }
 
 // Option configures a Service.
@@ -86,8 +88,22 @@ type Option func(*Service)
 // Choose d to cover a few probe periods, and less than how long requests
 // may fail before the instance is better out: 15 seconds with a probe
 // every 5 is a start. The grace is counted between probes, so it means
-// little when probes are further apart than d. It does not delay [Drain]:
-// an instance that is shutting down is unready at once.
+// little when probes are further apart than d.
+//
+// What it does not do:
+//   - It gives nothing to a check that has never passed: an instance that
+//     starts with a dependency it cannot reach is unready from its first
+//     probe, so a rollout does not count it in.
+//   - It does not delay [Drain]: an instance that is shutting down is
+//     unready at once.
+//   - It comes on top of the prober's own threshold. A load balancer that
+//     waits for three failed probes five seconds apart keeps the instance
+//     for those fifteen seconds after the grace: one of the two is enough.
+//   - It covers a check that fails. One that hangs makes the probe take the
+//     timeout of [New], and a prober with a shorter one counts that as a
+//     failure whatever the report would have said.
+//   - It is not a filter for a dependency that flaps: each success starts
+//     over, so a check that passes one probe in three is never unready.
 func WithGrace(d time.Duration) Option {
 	return func(s *Service) { s.grace = d }
 }
@@ -98,7 +114,7 @@ func New(timeout time.Duration, opts ...Option) *Service {
 	if timeout == 0 {
 		timeout = DefaultTimeout
 	}
-	s := &Service{timeout: timeout, now: time.Now, failingSince: make(map[int]time.Time)}
+	s := &Service{timeout: timeout, now: time.Now, failingSince: make(map[int]time.Time), passed: make(map[int]bool)}
 	for _, opt := range opts {
 		opt(s)
 	}
@@ -170,7 +186,11 @@ func (s *Service) Check(ctx context.Context) Report {
 	}
 	wg.Wait()
 
-	s.forgive(results)
+	// A prober that hung up fails every check with its own cancellation:
+	// that says nothing about the dependencies, and starts no clock.
+	if ctx.Err() == nil {
+		s.forgive(results)
+	}
 
 	status := StatusHealthy
 	for _, result := range results {
@@ -195,6 +215,7 @@ func (s *Service) forgive(results []Result) {
 	defer s.mu.Unlock()
 	for i := range results {
 		if results[i].Status == StatusHealthy {
+			s.passed[i] = true
 			delete(s.failingSince, i)
 			continue
 		}
@@ -203,7 +224,9 @@ func (s *Service) forgive(results []Result) {
 			since = now
 			s.failingSince[i] = since
 		}
-		if now.Sub(since) < s.grace {
+		// Only what worked before is given time: a check that never passed
+		// is a broken setup, not a blip.
+		if s.passed[i] && now.Sub(since) < s.grace {
 			results[i].Status = StatusDegraded
 		}
 	}

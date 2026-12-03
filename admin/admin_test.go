@@ -69,6 +69,10 @@ func TestReadyReportsTheChecksAndLogsWhyOneFailed(t *testing.T) {
 	if !strings.Contains(logs.String(), "10.0.0.7") || !strings.Contains(logs.String(), "check=database") {
 		t.Errorf("the cause is not in the log: %s", logs)
 	}
+	get(t, mux, "/ready")
+	if n := strings.Count(logs.String(), "health check failed"); n != 1 {
+		t.Errorf("two probes of one failure logged %d lines, want one", n)
+	}
 
 	// Draining: unready on purpose, with no check run.
 	database = nil
@@ -84,6 +88,37 @@ func TestReadyReportsTheChecksAndLogsWhyOneFailed(t *testing.T) {
 	}
 }
 
+// A check that worked and fails within its grace leaves the instance ready.
+// Each change is logged once, however often the prober asks.
+func TestReadyLogsAChangeOnceAndStaysReadyWhileDegraded(t *testing.T) {
+	t.Parallel()
+	var database error
+	checks := health.New(time.Second, health.WithGrace(time.Hour))
+	checks.Register("database", func(context.Context) error { return database })
+
+	logs := &bytes.Buffer{}
+	mux := admin.New(slog.New(slog.NewTextHandler(logs, nil)), admin.WithHealth(checks))
+	get(t, mux, "/ready")
+
+	database = errors.New("connection reset")
+	for range 3 {
+		got := get(t, mux, "/ready")
+		if got.Code != http.StatusOK || got.Header().Get("Retry-After") != "" || !strings.Contains(got.Body.String(), `"status":"degraded"`) {
+			t.Fatalf("GET /ready within the grace = %d %s, want 200 with the check degraded", got.Code, got.Body)
+		}
+	}
+	if n := strings.Count(logs.String(), "health check failed"); n != 1 || !strings.Contains(logs.String(), "status=degraded") {
+		t.Errorf("three probes of one failure logged %d lines, want one with status=degraded: %s", n, logs)
+	}
+
+	database = nil
+	get(t, mux, "/ready")
+	get(t, mux, "/ready")
+	if n := strings.Count(logs.String(), "health check recovered"); n != 1 {
+		t.Errorf("the recovery was logged %d times, want once: %s", n, logs)
+	}
+}
+
 func TestMetricsAndPprofAreServedWhenAskedFor(t *testing.T) {
 	t.Parallel()
 	metrics := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "requests_total 1\n") })
@@ -92,19 +127,59 @@ func TestMetricsAndPprofAreServedWhenAskedFor(t *testing.T) {
 	if got := get(t, mux, "/metrics"); got.Code != http.StatusOK || got.Body.String() != "requests_total 1\n" {
 		t.Errorf("GET /metrics = %d %q, want the handler's answer", got.Code, got.Body)
 	}
-	if got := get(t, mux, "/debug/pprof/"); got.Code != http.StatusOK || !strings.Contains(got.Body.String(), "goroutine") {
-		t.Errorf("GET /debug/pprof/ = %d, want the index of profiles", got.Code)
+	if got := get(t, mux, "/debug/pprof/"); got.Code != http.StatusOK || !strings.Contains(got.Body.String(), "goroutine\t") || !strings.Contains(got.Body.String(), "heap\t") {
+		t.Errorf("GET /debug/pprof/ = %d %q, want the list of profiles", got.Code, got.Body)
 	}
 	if got := get(t, mux, "/debug/pprof/goroutine?debug=1"); got.Code != http.StatusOK || !strings.Contains(got.Body.String(), "goroutine profile") {
-		t.Errorf("GET /debug/pprof/goroutine = %d, want the profile", got.Code)
+		t.Errorf("GET /debug/pprof/goroutine?debug=1 = %d, want the profile as text", got.Code)
 	}
-	if got := get(t, mux, "/debug/pprof/cmdline"); got.Code != http.StatusOK {
-		t.Errorf("GET /debug/pprof/cmdline = %d, want 200", got.Code)
+	if got := get(t, mux, "/debug/pprof/heap"); got.Code != http.StatusOK || got.Body.Len() == 0 || got.Header().Get("Content-Type") != "application/octet-stream" {
+		t.Errorf("GET /debug/pprof/heap = %d, %d bytes, want the profile go tool pprof reads", got.Code, got.Body.Len())
+	}
+	if got := get(t, mux, "/debug/pprof/nothing"); got.Code != http.StatusNotFound {
+		t.Errorf("GET /debug/pprof/nothing = %d, want 404", got.Code)
+	}
+	for _, path := range []string{"/debug/pprof/profile?seconds=0", "/debug/pprof/profile?seconds=301", "/debug/pprof/trace?seconds=soon"} {
+		if got := get(t, mux, path); got.Code != http.StatusBadRequest {
+			t.Errorf("GET %s = %d, want 400", path, got.Code)
+		}
 	}
 
 	// The mux is the caller's to add to.
 	mux.HandleFunc("GET /queue/", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
 	if got := get(t, mux, "/queue/"); got.Code != http.StatusNoContent {
 		t.Errorf("GET /queue/ = %d, want the route added to the mux", got.Code)
+	}
+}
+
+// A CPU profile and a trace run for the seconds asked for, and end early
+// when the client goes away.
+func TestACPUProfileAndATraceRunForTheTimeAskedFor(t *testing.T) {
+	mux := admin.New(slog.New(slog.DiscardHandler), admin.WithPprof())
+
+	for _, path := range []string{"/debug/pprof/profile?seconds=1", "/debug/pprof/trace?seconds=1"} {
+		start := time.Now()
+		got := get(t, mux, path)
+		if got.Code != http.StatusOK || got.Body.Len() == 0 || time.Since(start) < time.Second {
+			t.Errorf("GET %s = %d, %d bytes after %s, want a profile of one second", path, got.Code, got.Body.Len(), time.Since(start))
+		}
+	}
+
+	gone, cancel := context.WithCancel(t.Context())
+	cancel()
+	start := time.Now()
+	recorder := httptest.NewRecorder()
+	mux.ServeHTTP(recorder, httptest.NewRequestWithContext(gone, http.MethodGet, "/debug/pprof/profile?seconds=300", nil))
+	if took := time.Since(start); took > 10*time.Second {
+		t.Errorf("a profile whose client went away ran for %s", took)
+	}
+}
+
+// Linking this package must not put a profiler on the mux a program gets
+// when it serves with a nil handler.
+func TestTheDefaultMuxHasNoProfiler(t *testing.T) {
+	admin.New(slog.New(slog.DiscardHandler), admin.WithPprof())
+	if got := get(t, http.DefaultServeMux, "/debug/pprof/"); got.Code != http.StatusNotFound {
+		t.Errorf("GET /debug/pprof/ on http.DefaultServeMux = %d, want 404", got.Code)
 	}
 }

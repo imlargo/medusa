@@ -100,6 +100,7 @@ func NewWorker(ctx context.Context, name string) (*App, error) {
 	listener := httpserver.New(workerAdmin(registry, jobs, container.Logger, cfg.Server.QueueAdminToken), container.Logger,
 		httpserver.WithHost(cfg.Server.Host),
 		httpserver.WithPort(cfg.Server.WorkerPort),
+		httpserver.WithShutdownTimeout(adminShutdownTimeout),
 	)
 
 	return &App{

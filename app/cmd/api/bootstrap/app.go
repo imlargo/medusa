@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 
@@ -81,6 +82,9 @@ func NewWithOptions(ctx context.Context, name string, opts Options) (*App, error
 			container.Logger,
 			httpserver.WithHost(cfg.Server.Host),
 			httpserver.WithPort(cfg.Server.AdminPort),
+			// Nothing it serves is worth holding a shutdown for: a
+			// profile that is running is cut.
+			httpserver.WithShutdownTimeout(adminShutdownTimeout),
 		))
 	}
 
@@ -99,6 +103,10 @@ func NewWithOptions(ctx context.Context, name string, opts Options) (*App, error
 		Container: container,
 	}, nil
 }
+
+// adminShutdownTimeout is how long an admin listener, of the API or of the
+// worker, waits for its requests when the process stops.
+const adminShutdownTimeout = time.Second
 
 // newAdmin is what the API serves on ADMIN_PORT, apart from its clients:
 // the probes, the metrics when they are on, and the profiler. The probes

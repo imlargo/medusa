@@ -660,16 +660,16 @@ func TestTheAdminPortAndTheReadinessGrace(t *testing.T) {
 		t.Errorf("admin port %d, grace %s, want 9090 and none", cfg.Server.AdminPort, cfg.Runtime.ReadinessGrace)
 	}
 
-	for _, tt := range []struct{ name, port, admin, grace string }{
-		{"the API's own port", "8000", "8000", "15s"},
-		{"a port out of range", "8000", "70000", "15s"},
-		{"a negative grace", "8000", "9090", "-1s"},
+	for _, tt := range []struct{ name, port, admin, grace, wantErr string }{
+		{"the API's own port", "8000", "8000", "15s", envAdminPort + ": 8000 is the port of the API"},
+		{"a port out of range", "8000", "70000", "15s", envAdminPort + ": 70000 is out of the valid port range"},
+		{"a negative grace", "8000", "9090", "-1s", envReadinessGrace + ": must not be negative"},
 	} {
 		t.Setenv(envPort, tt.port)
 		t.Setenv(envAdminPort, tt.admin)
 		t.Setenv(envReadinessGrace, tt.grace)
-		if _, err := Load(); err == nil {
-			t.Errorf("Load() with %s = nil, want an error", tt.name)
+		if _, err := Load(); err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+			t.Errorf("Load() with %s = %v, want an error with %q", tt.name, err, tt.wantErr)
 		}
 	}
 }

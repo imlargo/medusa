@@ -36,7 +36,7 @@ make worker             # in another terminal: runs the queued jobs
 
 `make down` stops them and keeps the database's data; `docker compose down --volumes` deletes it. To run against your own servers instead, change their URLs in `.env`, and remove `MAIL_WITHOUT_TLS` with any `MAIL_URL` that is not Mailpit: it sends mail in the clear. An empty `REDIS_URL`, `MAIL_URL` or `OTEL_EXPORTER_OTLP_ENDPOINT` turns that part off.
 
-The API listens on `http://localhost:8000`. `/health` and `/ready` are the probes, `/metrics` is the Prometheus endpoint, and the routes live under `/v1`. `cmd/api/bootstrap/routes.go` lists all of them.
+The API listens on `http://localhost:8000`. `/health` and `/ready` are the probes, `/metrics` is the Prometheus endpoint (with `ADMIN_PORT` set it moves to that port, next to the probes and the profiler under `/debug/pprof/`), and the routes live under `/v1`. `cmd/api/bootstrap/routes.go` lists all of them.
 
 Every variable is documented in `.env.example`. The config is validated once at startup, and every problem is reported together.
 

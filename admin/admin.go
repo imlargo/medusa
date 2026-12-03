@@ -13,26 +13,33 @@
 //
 // On the public listener these routes tell anyone the routes of the API and
 // their latencies, and let anyone start a CPU profile. On their own port
-// they are also still served when the public listener is saturated, which
-// is when they are needed.
+// they also skip what the public one puts in front of a request: the rate
+// limit, the timeout, the access log.
 //
 // New returns the mux, so a process adds what else belongs there: a worker
-// mounts its queue admin on it.
+// mounts its queue admin on it. Registering one of the patterns below again
+// panics, as any pattern registered twice on a mux does.
 //
-//	GET /health          200 while the process runs
-//	GET /ready           200, or 503 when a check has failed or the process drains (WithHealth)
-//	GET /metrics         (WithMetrics)
-//	GET /debug/pprof/    the profiler of net/http/pprof (WithPprof)
+//	GET /health                 200 while the process runs
+//	GET /ready                  200, or 503 when a check has failed or the process drains (WithHealth)
+//	GET /metrics                (WithMetrics)
+//	GET /debug/pprof/           the list of profiles (WithPprof)
+//	GET /debug/pprof/{name}     heap, goroutine, allocs, block, mutex, threadcreate; ?debug=1 for text
+//	GET /debug/pprof/profile    a CPU profile, for ?seconds=30
+//	GET /debug/pprof/trace      an execution trace, for ?seconds=30
 //
-// Nothing here asks for a credential: the port is the boundary.
+// The profiles are what "go tool pprof http://host:port/debug/pprof/heap"
+// reads. Nothing here asks for a credential: the port is the boundary, so
+// the listener binds an address the public network does not reach, and its
+// port is not published.
 package admin
 
 import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
-	"net/http/pprof" //nolint:gosec // G108: served on the mux of a private listener, only with WithPprof
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/imlargo/medusa/health"
@@ -62,15 +69,24 @@ func WithMetrics(handler http.Handler) Option {
 	return func(c *config) { c.metrics = handler }
 }
 
-// WithPprof serves the profiler under /debug/pprof/. A profile holds the
-// process's memory and costs CPU while it is taken: this is the reason the
-// listener is private.
+// WithPprof serves the profiler under /debug/pprof/. A profile shows the
+// functions of the program, their stacks and how much each allocates, and
+// taking one costs CPU for as long as it runs: this is the reason the
+// listener is private. A CPU profile or a trace runs for the seconds the
+// request asks for, at most five minutes, whatever the write timeout of the
+// server; one of each at a time. Build the listener with a short shutdown
+// timeout (httpserver.WithShutdownTimeout): nothing it serves is worth
+// holding a shutdown for.
+//
+// It does not import net/http/pprof, which would put the profiler on
+// http.DefaultServeMux for the whole program.
 func WithPprof() Option {
 	return func(c *config) { c.pprof = true }
 }
 
-// New returns a mux with GET /health and whatever opts add. Failed checks
-// are logged through logger.
+// New returns a mux with GET /health and whatever opts add. A check that
+// starts failing, gets worse or recovers is logged through logger, once per
+// change and not at every probe.
 func New(logger *slog.Logger, opts ...Option) *http.ServeMux {
 	var cfg config
 	for _, opt := range opts {
@@ -88,25 +104,40 @@ func New(logger *slog.Logger, opts ...Option) *http.ServeMux {
 		mux.Handle("GET /metrics", cfg.metrics)
 	}
 	if cfg.pprof {
-		// Index serves the named profiles (heap, goroutine, ...) too.
-		mux.HandleFunc("/debug/pprof/", pprof.Index)
-		mux.HandleFunc("/debug/pprof/cmdline", pprof.Cmdline)
-		mux.HandleFunc("/debug/pprof/profile", pprof.Profile)
-		mux.HandleFunc("/debug/pprof/symbol", pprof.Symbol)
-		mux.HandleFunc("/debug/pprof/trace", pprof.Trace)
+		registerPprof(mux)
 	}
 	return mux
 }
 
 func ready(service *health.Service, logger *slog.Logger) http.Handler {
+	// The status each check had at the probe before. An outage is probed
+	// every few seconds by every prober: it is logged when it starts, when
+	// it outlasts the grace and when it ends.
+	var (
+		mu   sync.Mutex
+		last = make(map[string]string)
+	)
+
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		report := service.Check(r.Context())
+
+		mu.Lock()
 		for _, result := range report.Checks {
-			if result.Err != nil {
+			before, seen := last[result.Name]
+			if !seen {
+				before = health.StatusHealthy
+			}
+			last[result.Name] = result.Status
+			switch {
+			case result.Status == before:
+			case result.Status == health.StatusHealthy:
+				logger.InfoContext(r.Context(), "health check recovered", slog.String("check", result.Name))
+			default:
 				logger.WarnContext(r.Context(), "health check failed",
 					slog.String("check", result.Name), slog.String("status", result.Status), slog.Any("error", result.Err))
 			}
 		}
+		mu.Unlock()
 
 		if report.Status == health.StatusUnhealthy {
 			w.Header().Set("Retry-After", strconv.Itoa(int(retryAfter.Seconds())))
