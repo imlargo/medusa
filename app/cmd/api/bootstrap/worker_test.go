@@ -306,7 +306,7 @@ func TestANewAccountVerifiesItsAddressByMail(t *testing.T) {
 
 // A change of address through the worker's real wiring: the link goes to
 // the new address, the notice to the old one, and a change of password is
-// told to the address the account has by then.
+// told to the address the account has when it changes.
 func TestAccountChangesAreMailed(t *testing.T) {
 	t.Parallel()
 	pool := pgtest.New(t, migrations.FS)

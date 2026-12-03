@@ -46,6 +46,12 @@ const EventPasswordChanged = "account.password_changed"
 type PasswordChanged struct {
 	UserID int64 `json:"user_id"`
 
+	// Email is the address the account had when the password changed,
+	// where the notice goes: not the one it has when the notice is sent,
+	// which whoever changed the password may have changed too. Empty in
+	// events published before it was added.
+	Email string `json:"email,omitempty"`
+
 	// SignedIn is true when the password was changed from a session of the
 	// account, which stays signed in, and false for a reset, which signs
 	// every session out.
@@ -69,8 +75,10 @@ const EventEmailChanged = "account.email_changed"
 // EmailChanged is the data of an EventEmailChanged event.
 type EmailChanged struct {
 	UserID int64 `json:"user_id"`
-	// OldEmail is the address the account had until now.
+	// OldEmail is the address the account had until now, and NewEmail the
+	// one it got.
 	OldEmail string `json:"old_email"`
+	NewEmail string `json:"new_email,omitempty"`
 }
 
 // SubscriberEmailNotice is the name of the subscriber that tells the old
@@ -190,19 +198,25 @@ func sendEmailVerification(ctx context.Context, service *Service, sender mail.Se
 }
 
 // PasswordNotice reacts to a changed password with a mail to the owner of
-// the account, who may not be the one who changed it.
+// the account, who may not be the one who changed it. It goes to the
+// address the account had at that moment.
 func PasswordNotice(users *user.Repository, sender mail.Sender, templates *mail.Templates) func(ctx context.Context, event events.Event[PasswordChanged]) error {
 	return func(ctx context.Context, event events.Event[PasswordChanged]) error {
-		account, err := users.Get(ctx, event.Data.UserID)
-		if errors.Is(err, user.ErrNotFound) {
-			return nil
-		}
-		if err != nil {
-			return err
+		address := event.Data.Email
+		if address == "" {
+			// An event from before it carried the address.
+			account, err := users.Get(ctx, event.Data.UserID)
+			if errors.Is(err, user.ErrNotFound) {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			address = account.Email
 		}
 
-		msg, err := mails.PasswordChanged.Render(templates, mails.PasswordChangedData{Email: account.Email, SignedIn: event.Data.SignedIn})
-		return send(ctx, sender, account.Email, msg, err)
+		msg, err := mails.PasswordChanged.Render(templates, mails.PasswordChangedData{Email: address, SignedIn: event.Data.SignedIn})
+		return send(ctx, sender, address, msg, err)
 	}
 }
 
@@ -232,18 +246,24 @@ func SendEmailChange(service *Service, sender mail.Sender, templates *mail.Templ
 }
 
 // EmailNotice reacts to a changed address with a mail to the old one,
-// whose reader may not be the one who changed it.
+// whose reader may not be the one who changed it. It says what the event
+// says, whatever the account is by the time it is sent.
 func EmailNotice(users *user.Repository, sender mail.Sender, templates *mail.Templates) func(ctx context.Context, event events.Event[EmailChanged]) error {
 	return func(ctx context.Context, event events.Event[EmailChanged]) error {
-		account, err := users.Get(ctx, event.Data.UserID)
-		if errors.Is(err, user.ErrNotFound) {
-			return nil
-		}
-		if err != nil {
-			return err
+		changedTo := event.Data.NewEmail
+		if changedTo == "" {
+			// An event from before it carried the new address.
+			account, err := users.Get(ctx, event.Data.UserID)
+			if errors.Is(err, user.ErrNotFound) {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			changedTo = account.Email
 		}
 
-		msg, err := mails.EmailChanged.Render(templates, mails.EmailChangedData{OldEmail: event.Data.OldEmail, NewEmail: account.Email})
+		msg, err := mails.EmailChanged.Render(templates, mails.EmailChangedData{OldEmail: event.Data.OldEmail, NewEmail: changedTo})
 		return send(ctx, sender, event.Data.OldEmail, msg, err)
 	}
 }

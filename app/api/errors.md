@@ -5,7 +5,9 @@ Every error the API answers with, as the `code` of its RFC 9457 problem. Generat
 | Code | Status | Kind | Message |
 |---|---|---|---|
 | `account.current_session_unknown` | 422 | failed_precondition | refresh the access token and try again |
+| `account.email_change_too_soon` | 429 | resource_exhausted | a change of address was asked for a moment ago: wait a few minutes before asking again |
 | `account.email_not_verified` | 403 | permission_denied | verify your email address to do this |
+| `account.idempotency_key_with_password` | 400 | invalid | a request that carries a password cannot be sent with an Idempotency-Key |
 | `account.invalid_credentials` | 401 | unauthenticated | invalid email or password |
 | `account.password_hash_failed` | 500 | internal | could not process the password |
 | `account.token_issue_failed` | 500 | internal | could not issue the session tokens |

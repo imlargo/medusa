@@ -31,6 +31,17 @@ var (
 	// and a 401 would tell its client that the session ended.
 	ErrWrongPassword = apperr.Invalid("account.wrong_password", "the current password is wrong")
 
+	// ErrEmailChangeTooSoon: the account asked to change its address a
+	// moment ago. Each request mails an address the account does not have
+	// yet, so they are spaced.
+	ErrEmailChangeTooSoon = apperr.ResourceExhausted("account.email_change_too_soon", "a change of address was asked for a moment ago: wait a few minutes before asking again")
+
+	// ErrIdempotencyKeyWithPassword: a request whose body carries a
+	// password was sent with an Idempotency-Key. Such a request is never
+	// kept to be answered again: what is kept is found by a hash of the
+	// body, and a fast hash of a password is not stored.
+	ErrIdempotencyKeyWithPassword = apperr.Invalid("account.idempotency_key_with_password", "a request that carries a password cannot be sent with an Idempotency-Key")
+
 	// ErrEmailNotVerified: the route is for accounts whose owner proved the
 	// address is theirs. The client offers to send the verification again.
 	ErrEmailNotVerified = apperr.PermissionDenied("account.email_not_verified", "verify your email address to do this")

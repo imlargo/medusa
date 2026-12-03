@@ -134,14 +134,18 @@ func (t *OneTimeTokens) Issue(ctx context.Context, subject string) (string, erro
 	return token, nil
 }
 
-// Revoke voids the token the subject holds for this purpose, if it holds
-// one. It is for when what a link would allow stops being true before the
-// link is used: the address it was mailed to is no longer the account's.
+// Void makes the token the subject holds for this purpose stop working,
+// without giving out another. It is for when what a link would allow stops
+// being true before the link is used: the address it was mailed to is no
+// longer the account's.
+//
+// It writes even when the subject holds no token: the store keeps one
+// token per purpose and subject, and Void stores one that nobody is given
+// in that place, which expires like any other. So the subject has to exist
+// for a store that checks it, and a token issued after Void works.
 //
 // Inside a transaction of the application it is undone with it, like Issue.
-func (t *OneTimeTokens) Revoke(ctx context.Context, subject string) error {
-	// The store keeps one token per purpose and subject: one that nobody
-	// is given takes the place of the one in use, and expires like any.
+func (t *OneTimeTokens) Void(ctx context.Context, subject string) error {
 	_, err := t.Issue(ctx, subject)
 	return err
 }
