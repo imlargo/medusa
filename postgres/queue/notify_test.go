@@ -3,6 +3,7 @@ package queue
 import (
 	"context"
 	"log/slog"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -199,5 +200,17 @@ func TestAWorkerListensOnTheConnectionItIsGiven(t *testing.T) {
 	eventually(t, "the job to run without a poll", func() bool { return ran.Load() == 1 })
 	if dialed.Load() != 1 {
 		t.Errorf("the worker dialed %d times, want once", dialed.Load())
+	}
+}
+
+// The name of a queue is what the workers are told, and a notification has
+// a size.
+func TestAQueueWithANameTooLongForANotificationIsRefused(t *testing.T) {
+	t.Parallel()
+	c, _ := newClient(t)
+
+	name := strings.Repeat("q", postgres.MaxNotifyPayload+1)
+	if _, enqueued, err := c.Enqueue(t.Context(), "report", struct{}{}, In(name)); err == nil || enqueued {
+		t.Errorf("Enqueue() to a queue of %d bytes = %t, %v, want an error", len(name), enqueued, err)
 	}
 }

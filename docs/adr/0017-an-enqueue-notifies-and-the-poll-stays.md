@@ -14,7 +14,7 @@ Postgres has `LISTEN/NOTIFY`: a session that listens on a channel is told of eac
 
 ## Decision
 
-- **The `postgres` battery has a `Listener`.** One connection of its own, opened with the pool's configuration and outside the pool, a handler per channel, and a reconnect with backoff. `OnListening` runs each time it listens again, so its owner looks at what it missed. `postgres.Notify(ctx, conn, channel, payload)` sends, and in a transaction it sends at the commit. The websocket backplane on Postgres (#164) is its second user.
+- **The `postgres` battery has a `Listener`.** One connection of its own, opened with the pool's configuration and outside the pool, a handler per channel, and a reconnect with backoff. The function given to `WithOnListening` runs each time it listens again, so its owner looks at what it missed. `postgres.Notify(ctx, conn, channel, payload)` sends, and in a transaction it sends at the commit. The websocket backplane on Postgres (#164) is its second user.
 - **An enqueue notifies in the statement that adds the job,** on the channel `medusa_jobs`, with the queue as the payload. It is the same transaction: a job that rolls back is not announced, and one that commits is announced then. Postgres delivers the identical notifications of one transaction once, so a thousand jobs enqueued to one queue in one transaction are one notification.
 - **Only a job that is due is announced.** One enqueued with `After` or `At`, a retry, a job handed back, a failed job an operator puts back with `Retry`: the poll finds them, when their time comes or at its next turn. A notification for them would wake every worker for nothing.
 - **A worker wakes the loop of the queue it heard of,** through the channel a freed concurrency place already uses (ADR 0016). Every worker that serves the queue wakes, and one claims the job: a claim that finds nothing is one indexed query.
@@ -34,5 +34,5 @@ Postgres has `LISTEN/NOTIFY`: a session that listens on a channel is told of eac
 - A job enqueued for now starts within milliseconds on an idle worker, without a change in any caller.
 - Each worker holds one connection more than its pool. Count it against `max_connections`.
 - A transaction that enqueues a job for now commits under the notification lock, one at a time on the whole server: the rate of such transactions is bounded by how long a commit takes, hundreds a second on a disk that takes milliseconds and fewer with a synchronous replica. A service near that rate takes `WithoutNotify`.
-- A long transaction on a session that listens holds back the cleanup of the notification queue (8 GB by default) for the whole database. The listener's session runs no transaction.
+- A long transaction on a session that listens holds back the cleanup of the notification queue (8 GB by default) for the whole server. The listener's session runs no transaction.
 - A worker of a version before this one ignores the notifications and polls. A rolling deploy needs no order.
