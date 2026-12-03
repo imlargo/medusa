@@ -224,7 +224,7 @@ func (h *ProviderHandler) land(c *gin.Context, provider, code string, err error)
 }
 
 func (h *ProviderHandler) setCookie(c *gin.Context, value string, maxAge int) {
-	http.SetCookie(c.Writer, &http.Cookie{
+	http.SetCookie(c.Writer, &http.Cookie{ //nolint:gosec // G124: Secure is off only where the API itself is served over http, on a developer's machine
 		Name:     signInCookie,
 		Value:    value,
 		Path:     providersPath,
