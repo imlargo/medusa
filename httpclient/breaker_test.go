@@ -256,6 +256,20 @@ func TestABreakerOpensOnAServiceThatDoesNotAnswerInTime(t *testing.T) {
 	}
 }
 
+// impatient is a caller that gives up once its request is on its way.
+type impatient struct {
+	service http.RoundTripper
+	giveUp  atomic.Pointer[context.CancelFunc]
+}
+
+func (i *impatient) RoundTrip(req *http.Request) (*http.Response, error) {
+	if cancel := i.giveUp.Swap(nil); cancel != nil {
+		(*cancel)()
+		return nil, req.Context().Err()
+	}
+	return i.service.RoundTrip(req)
+}
+
 // A probe whose caller gave up says nothing about the service: the next
 // call is the probe.
 func TestABreakerProbesAgainAfterAProbeItsCallerCanceled(t *testing.T) {
@@ -265,20 +279,63 @@ func TestABreakerProbesAgainAfterAProbeItsCallerCanceled(t *testing.T) {
 		httpclienttest.Response{Status: http.StatusServiceUnavailable},
 		httpclienttest.Response{Status: http.StatusOK},
 	)
-	client := billing(service, httpclient.Breaker{Failures: 1, Cooldown: 20 * time.Millisecond})
+	caller := &impatient{service: service}
+	client := httpclient.New(
+		httpclient.WithBaseURL("https://api.billing.test"),
+		httpclient.WithTransport(caller),
+		httpclient.WithRetries(0),
+		httpclient.WithBreaker(httpclient.Breaker{Failures: 1, Cooldown: 20 * time.Millisecond}),
+	)
 
 	_ = get(t.Context(), client)
 	time.Sleep(60 * time.Millisecond)
 
-	canceled, cancel := context.WithCancel(t.Context())
-	cancel()
-	if err := get(canceled, client); !errors.Is(err, context.Canceled) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	caller.giveUp.Store(&cancel)
+	if err := get(ctx, client); !errors.Is(err, context.Canceled) {
 		t.Fatalf("the canceled probe = %v, want context.Canceled", err)
 	}
 	for call := 1; call <= 2; call++ {
 		if err := get(t.Context(), client); err != nil {
 			t.Fatalf("call %d after the canceled probe = %v, want the service's answer", call, err)
 		}
+	}
+}
+
+// A handler that spent its whole deadline before calling has not asked the
+// service anything.
+func TestACallThatWasAlreadyOverDoesNotCountAgainstTheService(t *testing.T) {
+	t.Parallel()
+	service := httpclienttest.New(t)
+	service.Respond("POST /v1/invoices", httpclienttest.Response{Status: http.StatusOK})
+	client := billing(service, httpclient.Breaker{Failures: 1, Cooldown: time.Hour})
+
+	late, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
+	defer cancel()
+	for range 3 {
+		body := &closeRecorder{Reader: strings.NewReader(`{"amount":100}`)}
+		req, err := http.NewRequestWithContext(late, http.MethodPost, "/v1/invoices", body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := client.Do(req)
+		if err == nil {
+			_ = resp.Body.Close()
+		}
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("a call past its deadline = %v, want context.DeadlineExceeded", err)
+		}
+		if !body.closed.Load() {
+			t.Error("the body of a call that was never sent was left open")
+		}
+	}
+	if sent := len(service.Requests()); sent != 0 {
+		t.Errorf("the service received %d requests, want none", sent)
+	}
+
+	if err := client.JSON(t.Context(), http.MethodPost, "/v1/invoices", nil, nil); err != nil {
+		t.Errorf("a call after those = %v, want the breaker still closed", err)
 	}
 }
 

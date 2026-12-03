@@ -31,7 +31,9 @@ const (
 	BreakerOpen
 
 	// BreakerHalfOpen lets one call through, the probe, and fails the
-	// others until the probe has an answer.
+	// others until the probe has an answer. A probe that has none after
+	// the client's timeout and a Cooldown is given up, and the next call
+	// is the probe.
 	BreakerHalfOpen
 )
 
@@ -88,9 +90,11 @@ type Breaker struct {
 //
 // A 2xx, and an answer outside [WithRetryOn] (a 404, a 422, a 501), show
 // that the service is answering and count as a success. The rest count as
-// neither, and leave the breaker as it was: a call its caller canceled, a
-// 429 (the service is asking for fewer calls, and is not down), a redirect
-// the client did not follow, and an address the SSRF guard refused.
+// neither, and leave the breaker as it was: a call its caller canceled or
+// whose deadline had passed before it was sent, a 429 (the service is asking
+// for fewer calls, and is not down), a redirect refused with an error
+// ([WithCheckRedirect], or too many of them), and an address the SSRF guard
+// refused.
 //
 // The answer is judged by its status line. A service that sends a 200 and
 // then stalls the body does not open the breaker.
@@ -117,7 +121,7 @@ func WithBreaker(cfg Breaker) Option {
 	if cfg.Cooldown == 0 {
 		cfg.Cooldown = DefaultBreakerCooldown
 	}
-	return func(c *Client) { c.breaker = &breaker{cfg: cfg, now: time.Now} }
+	return func(c *Client) { c.breaker = &breaker{cfg: cfg, now: time.Now, probeTTL: cfg.Cooldown} }
 }
 
 // outcome is how a request ended, as the breaker sees it.
@@ -157,6 +161,13 @@ type breaker struct {
 	probing    bool
 	probeAt    time.Time
 
+	// probeTTL is how long a probe is waited for: the client's timeout,
+	// which is how long its answer can take, and a cooldown more. Any less
+	// and a service that answers slowly while it recovers would have each
+	// probe given up before it answered, and the breaker would never
+	// close.
+	probeTTL time.Duration
+
 	// hookMu orders the calls to OnStateChange. It is taken while mu is
 	// still held and released after the call, so two changes reach the
 	// hook in the order they happened.
@@ -185,13 +196,13 @@ func (b *breaker) allowLocked() (permit, bool) {
 		b.setState(BreakerHalfOpen)
 		return b.probe(), true
 	case BreakerHalfOpen:
-		if b.probing && b.now().Sub(b.probeAt) < b.cfg.Cooldown {
+		if b.probing && b.now().Sub(b.probeAt) < b.probeTTL {
 			return permit{}, false
 		}
-		// The last probe ended without an answer about the service, or has
-		// been out for a whole cooldown: a request with no timeout that
-		// hangs must not keep the breaker half-open forever. Its answer,
-		// if it ever comes, is no longer this state's.
+		// The last probe ended without an answer about the service, or is
+		// lost: a request with no timeout that hangs must not keep the
+		// breaker half-open forever. Its answer, if it ever comes, is no
+		// longer this state's.
 		b.generation++
 		return b.probe(), true
 	}

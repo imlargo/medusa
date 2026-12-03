@@ -25,6 +25,8 @@ func newTestBreaker(failures int, cooldown time.Duration) (*breaker, *clock, *[]
 			OnStateChange: func(from, to BreakerState) { changes = append(changes, change{from, to}) },
 		},
 		now: at.now,
+		// As on a client whose timeout is 30 seconds.
+		probeTTL: cooldown + 30*time.Second,
 	}
 	return b, at, &changes
 }
@@ -205,8 +207,9 @@ func TestBreakerStateNames(t *testing.T) {
 	}
 }
 
-// A probe sent with no timeout to a service that hangs never comes back.
-// After a whole cooldown the breaker stops waiting for it.
+// A probe that never comes back is waited for as long as its answer can
+// take, the client's timeout, and a cooldown more. Then the breaker stops
+// waiting for it.
 func TestBreakerStopsWaitingForAProbeThatNeverComesBack(t *testing.T) {
 	t.Parallel()
 	b, at, _ := newTestBreaker(1, time.Minute)
@@ -217,15 +220,15 @@ func TestBreakerStopsWaitingForAProbeThatNeverComesBack(t *testing.T) {
 	if !allowed {
 		t.Fatal("the breaker refused the probe after its cooldown")
 	}
-	at.advance(59 * time.Second)
+	at.advance(89 * time.Second)
 	if _, allowed := b.allow(); allowed {
-		t.Fatal("the breaker sent a second probe before the first had a cooldown to answer")
+		t.Fatal("the breaker sent a second probe while the first could still answer")
 	}
 
 	at.advance(time.Second)
 	second, allowed := b.allow()
 	if !allowed {
-		t.Fatal("the breaker is still waiting for a probe that has been out for a whole cooldown")
+		t.Fatal("the breaker is still waiting for a probe that is lost")
 	}
 	// The lost probe's answer, when it comes, is not the second one's.
 	b.done(lost, outcomeSuccess)
@@ -234,6 +237,29 @@ func TestBreakerStopsWaitingForAProbeThatNeverComesBack(t *testing.T) {
 	}
 	if open := b.done(second, outcomeFailure); !open {
 		t.Error("done() = closed after the probe failed, want open")
+	}
+}
+
+// A service that is coming back can answer slower than the cooldown. Its
+// probe must still be the one that closes the breaker, or every probe would
+// be given up before it answered.
+func TestBreakerWaitsForAProbeSlowerThanTheCooldown(t *testing.T) {
+	t.Parallel()
+	b, at, _ := newTestBreaker(1, 5*time.Second)
+	send(b, outcomeFailure)
+	at.advance(5 * time.Second)
+
+	probe, allowed := b.allow()
+	if !allowed {
+		t.Fatal("the breaker refused the probe after its cooldown")
+	}
+	at.advance(8 * time.Second)
+	if _, allowed := b.allow(); allowed {
+		t.Fatal("the breaker gave up a probe that can still answer")
+	}
+	b.done(probe, outcomeSuccess)
+	if !send(b, outcomeSuccess) {
+		t.Error("the breaker stayed open after its slow probe succeeded")
 	}
 }
 
@@ -250,7 +276,8 @@ func TestBreakerTellsTheHookEachChangeInOrder(t *testing.T) {
 			// Appending needs no lock of its own: the calls are serial.
 			OnStateChange: func(from, to BreakerState) { changes = append(changes, change{from, to}) },
 		},
-		now: time.Now,
+		now:      time.Now,
+		probeTTL: time.Microsecond,
 	}
 
 	var wg sync.WaitGroup

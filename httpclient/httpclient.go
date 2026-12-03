@@ -203,6 +203,10 @@ func New(opts ...Option) *Client {
 		}
 		c.http.Transport = c.guarded
 	}
+	if c.breaker != nil {
+		// Here and not in WithBreaker: WithTimeout may come after it.
+		c.breaker.probeTTL = c.breaker.cfg.Cooldown + c.http.Timeout
+	}
 	return c
 }
 
@@ -285,6 +289,15 @@ func WithTransport(rt http.RoundTripper) Option {
 func (c *Client) Do(req *http.Request) (*http.Response, error) {
 	ctx := req.Context()
 	c.prepare(req)
+
+	if err := ctx.Err(); err != nil {
+		// Over before it was sent: nothing to ask the breaker, and nothing
+		// the other service did. Whoever takes a request closes its body.
+		if req.Body != nil {
+			_ = req.Body.Close()
+		}
+		return nil, fmt.Errorf("%s %s: %w", req.Method, safeURL(req.URL), err)
+	}
 
 	// lastErr is what the previous attempt failed with.
 	var lastErr error
