@@ -5,10 +5,11 @@
 // A request acts in the organization its path names, and only once the
 // caller's membership is read: Handler.Enter puts the organization in the
 // caller's auth.Principal as its tenant, and what the role allows as its
-// scopes.
+// permissions.
 package org
 
 import (
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -31,23 +32,27 @@ const (
 	RoleMember Role = "member"
 )
 
-// What a role allows on the organization itself, as scopes of the caller's
-// principal for the request.
+// What a role allows on the organization itself, as permissions of the
+// caller's principal for the request.
 const (
-	// ScopeWrite: change the organization.
-	ScopeWrite = "organizations:write"
+	// PermissionWrite: change the organization.
+	PermissionWrite = "organizations:write"
 
-	// ScopeDelete: delete the organization.
-	ScopeDelete = "organizations:delete"
+	// PermissionDelete: delete the organization.
+	PermissionDelete = "organizations:delete"
 
-	// ScopeWriteMembers: change the role of a member, or remove one.
-	ScopeWriteMembers = "members:write"
+	// PermissionWriteMembers: invite, change the role of a member, or
+	// remove one.
+	PermissionWriteMembers = "members:write"
 )
 
-// roleScopes are the scopes only a role gives. A caller has them in an
-// organization because of what they are in it, never because a token says
-// so.
-var roleScopes = []string{ScopeWrite, ScopeDelete, ScopeWriteMembers}
+// permissions is what each role may do. A feature with data of an
+// organization adds its own permissions to the roles that have them.
+var permissions = map[Role][]string{
+	RoleOwner:  {PermissionWrite, PermissionWriteMembers, PermissionDelete},
+	RoleAdmin:  {PermissionWrite, PermissionWriteMembers},
+	RoleMember: {},
+}
 
 // rank orders the roles: a higher one may do what a lower one may. Zero is
 // not a role.
@@ -68,15 +73,10 @@ func (r Role) Valid() bool {
 	return r.rank() > 0
 }
 
-// Scopes are the scopes a member with the role has in its organization.
-func (r Role) Scopes() []string {
-	switch r {
-	case RoleOwner:
-		return []string{ScopeWrite, ScopeWriteMembers, ScopeDelete}
-	case RoleAdmin:
-		return []string{ScopeWrite, ScopeWriteMembers}
-	}
-	return nil
+// Permissions are what a member with the role may do in its organization.
+// Something that is not a role may do nothing.
+func (r Role) Permissions() []string {
+	return slices.Clone(permissions[r])
 }
 
 // mayChange reports whether a member with the role may turn a member who is

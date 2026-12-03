@@ -98,9 +98,9 @@ func TestInvitationRoutes(t *testing.T) {
 
 	// Inviting is for those who manage members.
 	status, body := send(http.MethodPost, invitations, `{"email":"grace@example.com","role":"member"}`, bob)
-	refused("invite as a member", status, body, http.StatusForbidden, auth.ErrInsufficientScope.Code())
+	refused("invite as a member", status, body, http.StatusForbidden, auth.ErrPermissionDenied.Code())
 	status, body = send(http.MethodGet, invitations, "", bob)
-	refused("list the invitations as a member", status, body, http.StatusForbidden, auth.ErrInsufficientScope.Code())
+	refused("list the invitations as a member", status, body, http.StatusForbidden, auth.ErrPermissionDenied.Code())
 	status, body = send(http.MethodPost, invitations, `{"email":"not an address","role":"member"}`, ada)
 	refused("invite something that is not an address", status, body, http.StatusBadRequest, medusa.ErrValidation.Code())
 	status, body = send(http.MethodPost, invitations, `{"email":"bob@example.com","role":"admin"}`, ada)

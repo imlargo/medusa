@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -425,6 +426,43 @@ func TestSecurityIsDeclaredOnceAndEnforced(t *testing.T) {
 	security := docs.OpenAPI().Paths["/v1/orders"].Post.Security
 	if len(security) != 1 || len(security[0][api.BearerAuth]) != 1 || security[0][api.BearerAuth][0] != "orders:write" {
 		t.Errorf("documented security = %v, want bearerAuth with orders:write", security)
+	}
+}
+
+// A permission is checked by the guard the route is given, and the document
+// says which the route asks for.
+func TestARouteRequiresWhatARoleAllows(t *testing.T) {
+	requirePermission := func(permissions ...string) gin.HandlerFunc {
+		return func(c *gin.Context) {
+			for _, permission := range permissions {
+				if !slices.Contains(c.Request.Header.Values("X-Permission"), permission) {
+					c.AbortWithStatus(http.StatusForbidden)
+					return
+				}
+			}
+			c.Next()
+		}
+	}
+
+	engine, docs, v1 := newAPI(t)
+	api.Post(v1, "/orders", func(context.Context, *createOrderInput) (*order, error) { return &order{}, nil },
+		api.Permissions(requirePermission, "orders:write"))
+	api.Get(v1, "/orders/{id}", func(context.Context, *getOrderInput) (*order, error) { return &order{}, nil })
+
+	const body = `{"item":"lamp","quantity":1}`
+	if rec, _ := do(t, engine, http.MethodPost, "/v1/orders", body, "X-Permission", "orders:read"); rec.Code != http.StatusForbidden {
+		t.Errorf("without the permission = %d, want 403", rec.Code)
+	}
+	if rec, _ := do(t, engine, http.MethodPost, "/v1/orders", body, "X-Permission", "orders:write"); rec.Code != http.StatusOK {
+		t.Errorf("with the permission = %d, want 200", rec.Code)
+	}
+
+	listed, _ := docs.OpenAPI().Paths["/v1/orders"].Post.Extensions["x-permissions"].([]string)
+	if !slices.Equal(listed, []string{"orders:write"}) {
+		t.Errorf("x-permissions of the route = %v, want orders:write", listed)
+	}
+	if extensions := docs.OpenAPI().Paths["/v1/orders/{id}"].Get.Extensions; len(extensions) != 0 {
+		t.Errorf("extensions of a route that asks for none = %v, want none", extensions)
 	}
 }
 

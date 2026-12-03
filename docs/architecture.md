@@ -252,8 +252,8 @@ A request acts in the organization its path names. The routes under `/v1/organiz
 
 1. `Enter` reads the caller's membership in that organization, one row by primary key, on every request.
 2. Without one it answers 404 `org.not_found`, the same as for an organization that does not exist.
-3. With one, the principal carries the organization as its `Tenant` and the scopes of the role: `organizations:write` and `members:write` from admin up, `organizations:delete` for an owner. A scope of these that the token carried is dropped first.
-4. The route's `api.Scopes(auth.Require, ...)` refuses a role without the scope with 403 `auth.insufficient_scope`, and the handler reads the organization with `org.Entered`, which returns what `Enter` checked, not from its input.
+3. With one, the principal carries the organization as its `Tenant` and the permissions of the role (ADR 0022): `organizations:write` and `members:write` from admin up, `organizations:delete` for an owner. The scopes of the credential are not touched: they say what the token or the key was issued for, and a route may ask for both.
+4. The route's `api.Permissions(auth.RequirePermission, ...)` refuses a role without the permission with 403 `auth.permission_denied`, and the handler reads the organization with `org.Entered`, which returns what `Enter` checked, not from its input.
 
 Nothing on the server remembers which organization a user is "in". A client lists the caller's organizations with `GET /v1/organizations` and switches by calling the routes of another. The role is not in the access token either, so a change of role or a removal holds at the next request.
 

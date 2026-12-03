@@ -40,9 +40,21 @@ type Principal struct {
 	// otherwise.
 	Tenant string
 
-	// Scopes are what the principal may do, as the application names it
-	// ("orders:read"). Checked by [Require] and [Principal.Has].
+	// Scopes are what the credential may do, as the application names it
+	// ("orders:read"): a token or an API key issued for less than its
+	// owner may do says so here. Checked by [Require] and [Principal.Has].
 	Scopes []string
+
+	// Permissions are what the principal may do in Tenant because of what
+	// it is there: the permissions of a member's role. The credential does
+	// not carry them. The application fills them per request with
+	// [Enrich], from the role it reads then, so a role that changed holds
+	// at the next request. Checked by [RequirePermission] and [Can].
+	//
+	// Scopes and permissions answer two questions, and a request needs a
+	// yes to both: an API key limited to "orders:read" does not delete an
+	// organization because its owner is one of the organization's owners.
+	Permissions []string
 
 	// Session is the session the request belongs to, when its token names
 	// one in the "sid" claim: [WithSession] for a token signed here, the
@@ -122,9 +134,9 @@ const (
 
 // Metadata returns who the principal is as plain strings, to store with work
 // that runs later: a job carries it, and its handler runs as the same
-// subject and tenant. Scopes are left out on purpose. They say what a
-// request was allowed to do when it was made; work that runs later decides
-// again with the facts of that moment.
+// subject and tenant. Scopes and permissions are left out on purpose. They
+// say what a request was allowed to do when it was made; work that runs
+// later decides again with the facts of that moment.
 func (p Principal) Metadata() map[string]string {
 	meta := map[string]string{metaKind: string(p.Kind), metaSubject: p.Subject}
 	if p.Tenant != "" {

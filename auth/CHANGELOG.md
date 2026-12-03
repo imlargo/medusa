@@ -4,6 +4,10 @@ All notable changes to `github.com/imlargo/medusa/auth`. The format follows [Kee
 
 ## [Unreleased]
 
+### Added
+
+- Permissions, for what a member's role allows in a tenant. `Principal.Permissions` is filled per request by the application's `Enrich`, from the role it reads then. `RequirePermission(permissions...)` guards a route and answers 403 `auth.permission_denied`; `Can(ctx, permission)` and `Principal.Can` ask inside a handler or a service. Scopes stay what the credential may do: a route can ask for both, and an API key limited to a scope gains nothing from its owner's role. `Principal.Metadata` leaves permissions out, as it does scopes.
+
 ## [0.6.0] - 2026-12-03
 
 ### Added

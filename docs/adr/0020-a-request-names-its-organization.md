@@ -1,6 +1,6 @@
 # 0020: A request names its organization
 
-Date: 2026-12-03. Status: accepted. Builds on [0005](0005-the-caller-as-a-principal-in-the-context.md) and [0007](0007-each-feature-owns-its-tables.md).
+Date: 2026-12-03. Status: accepted. Builds on [0005](0005-the-caller-as-a-principal-in-the-context.md) and [0007](0007-each-feature-owns-its-tables.md). What a role allows became permissions, apart from the scopes of the credential, in [0022](0022-what-a-role-allows-is-a-permission.md).
 
 ## Context
 

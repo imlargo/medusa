@@ -3,7 +3,6 @@ package org
 import (
 	"context"
 	"errors"
-	"slices"
 	"strconv"
 
 	"github.com/imlargo/medusa"
@@ -27,7 +26,7 @@ func NewHandler(service *Service) *Handler {
 
 // Enter lets the caller into the organization the path names, for
 // auth.Enrich: the principal leaves with that organization as its tenant
-// and with the scopes of the caller's role in it. It reads the membership
+// and with the permissions of the caller's role in it. It reads the membership
 // on every request, so a member who was removed is out at the next one.
 // Anyone who is not a member gets ErrNotFound, whether the organization
 // exists or not.
@@ -51,11 +50,10 @@ func (h *Handler) Enter(c *medusa.Context, p auth.Principal) (auth.Principal, er
 	// a token or from a job, with no membership behind it.
 	c.Request = c.Request.WithContext(context.WithValue(c.Ctx(), enteredKey{}, entry{organization: id, user: userID}))
 
+	// What the role allows, and nothing a credential said: the scopes of
+	// the token stay what they were.
 	p.Tenant = strconv.FormatInt(id, 10)
-	// What a role allows comes from the membership alone: a token that
-	// carries one of these scopes would have it in every organization.
-	scopes := slices.DeleteFunc(slices.Clone(p.Scopes), func(scope string) bool { return slices.Contains(roleScopes, scope) })
-	p.Scopes = append(scopes, role.Scopes()...)
+	p.Permissions = role.Permissions()
 	return p, nil
 }
 

@@ -18,14 +18,14 @@ func TestARoleAllowsWhatTheOnesBelowItAllow(t *testing.T) {
 		role org.Role
 		want []string
 	}{
-		{org.RoleOwner, []string{org.ScopeWrite, org.ScopeWriteMembers, org.ScopeDelete}},
-		{org.RoleAdmin, []string{org.ScopeWrite, org.ScopeWriteMembers}},
+		{org.RoleOwner, []string{org.PermissionWrite, org.PermissionWriteMembers, org.PermissionDelete}},
+		{org.RoleAdmin, []string{org.PermissionWrite, org.PermissionWriteMembers}},
 		{org.RoleMember, nil},
 		{org.Role("guest"), nil},
 	}
 	for _, tt := range tests {
-		if got := tt.role.Scopes(); !slices.Equal(got, tt.want) {
-			t.Errorf("%q.Scopes() = %v, want %v", tt.role, got, tt.want)
+		if got := tt.role.Permissions(); !slices.Equal(got, tt.want) {
+			t.Errorf("%q.Permissions() = %v, want %v", tt.role, got, tt.want)
 		}
 	}
 
