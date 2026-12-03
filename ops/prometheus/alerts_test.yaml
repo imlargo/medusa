@@ -1,0 +1,202 @@
+# Tests of alerts.yaml, run by CI with: promtool test rules alerts_test.yaml
+rule_files:
+  - alerts.yaml
+
+evaluation_interval: 1m
+
+tests:
+  # One request in ten fails for long enough: the error rate pages.
+  - interval: 1m
+    input_series:
+      - series: 'http_requests_total{method="GET", path="/v1/things", status="200"}'
+        values: '0+540x30'
+      - series: 'http_requests_total{method="GET", path="/v1/things", status="500"}'
+        values: '0+60x30'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: MedusaHTTPErrorRateHigh
+        exp_alerts:
+          - exp_labels:
+              severity: page
+            exp_annotations:
+              summary: "10% of requests fail with a 5xx"
+              description: "The API has answered more than 5% of its requests with a server error for 5 minutes. The panel 'Server errors by route' of the HTTP dashboard says which routes."
+
+  # A quiet API where every request fails, one a minute, pages nobody: it
+  # is under the floor of traffic. Nor do failing probes, however many.
+  - interval: 1m
+    input_series:
+      - series: 'http_requests_total{method="GET", path="/v1/things", status="500"}'
+        values: '0+1x30'
+      - series: 'http_requests_total{method="GET", path="/ready", status="503"}'
+        values: '0+60x30'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: MedusaHTTPErrorRateHigh
+        exp_alerts: []
+
+  # Probes that succeed do not hide real requests that fail.
+  - interval: 1m
+    input_series:
+      - series: 'http_requests_total{method="GET", path="/v1/things", status="500"}'
+        values: '0+30x30'
+      - series: 'http_requests_total{method="GET", path="/health", status="200"}'
+        values: '0+6000x30'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: MedusaHTTPErrorRateHigh
+        exp_alerts:
+          - exp_labels:
+              severity: page
+            exp_annotations:
+              summary: "100% of requests fail with a 5xx"
+              description: "The API has answered more than 5% of its requests with a server error for 5 minutes. The panel 'Server errors by route' of the HTTP dashboard says which routes."
+
+  # One route answers in over a second, another fast: the slow one is named.
+  - interval: 1m
+    input_series:
+      - series: 'http_request_duration_seconds_bucket{method="GET", path="/v1/slow", status="200", le="1"}'
+        values: '0x30'
+      - series: 'http_request_duration_seconds_bucket{method="GET", path="/v1/slow", status="200", le="2.5"}'
+        values: '0+60x30'
+      - series: 'http_request_duration_seconds_bucket{method="GET", path="/v1/slow", status="200", le="+Inf"}'
+        values: '0+60x30'
+      - series: 'http_request_duration_seconds_count{method="GET", path="/v1/slow", status="200"}'
+        values: '0+60x30'
+      - series: 'http_request_duration_seconds_bucket{method="GET", path="/v1/fast", status="200", le="1"}'
+        values: '0+60x30'
+      - series: 'http_request_duration_seconds_bucket{method="GET", path="/v1/fast", status="200", le="2.5"}'
+        values: '0+60x30'
+      - series: 'http_request_duration_seconds_bucket{method="GET", path="/v1/fast", status="200", le="+Inf"}'
+        values: '0+60x30'
+      - series: 'http_request_duration_seconds_count{method="GET", path="/v1/fast", status="200"}'
+        values: '0+60x30'
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: MedusaHTTPLatencyHigh
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+              method: GET
+              path: /v1/slow
+            exp_annotations:
+              summary: "GET /v1/slow has a p95 of 2.425s"
+              description: "The 95th percentile of this route has been over 1 second for 10 minutes."
+
+  # No worker answers its scrape: that is said, since the queue's own
+  # alerts have nothing to read. One that answers ends it.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="worker", instance="worker-1"}'
+        values: '0x20 1x20'
+      - series: 'up{job="api", instance="api-1"}'
+        values: '1x40'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: MedusaWorkerDown
+        exp_alerts:
+          - exp_labels:
+              severity: page
+            exp_annotations:
+              summary: "No worker is up"
+              description: "No target of the scrape job 'worker' has answered for 5 minutes. Jobs are not running, and the queue's metrics are not reported."
+      - eval_time: 30m
+        alertname: MedusaWorkerDown
+        exp_alerts: []
+
+  # A queue whose oldest job keeps waiting pages; one that drains does not.
+  - interval: 1m
+    input_series:
+      - series: 'jobs_oldest_ready_seconds{queue="default", instance="worker-1"}'
+        values: '0+60x30'
+      - series: 'jobs_oldest_ready_seconds{queue="mail", instance="worker-1"}'
+        values: '0 400 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: MedusaQueueAgeHigh
+        exp_alerts:
+          - exp_labels:
+              severity: page
+              queue: default
+            exp_annotations:
+              summary: "The oldest ready job of queue default has waited 15m 0s"
+              description: "Jobs of this queue are due and no worker takes them in time. Check that its workers are running, then the panel 'p95 run time by kind' of the jobs dashboard for a kind that got slow."
+
+  # A job given up raises the alert, which ends by itself while the job
+  # stays failed. Two workers report the same count: it is not doubled.
+  - interval: 1m
+    input_series:
+      - series: 'jobs_failed{queue="default", instance="worker-1"}'
+        values: '0x10 2x40'
+      - series: 'jobs_failed{queue="default", instance="worker-2"}'
+        values: '0x10 2x40'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: MedusaJobsGivenUp
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: MedusaJobsGivenUp
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+              queue: default
+            exp_annotations:
+              summary: "Jobs given up in queue default: 2 more than 15 minutes ago"
+              description: "Jobs ran out of attempts in the last 15 minutes. The queue admin lists them with their errors and retries them."
+      - eval_time: 40m
+        alertname: MedusaJobsGivenUp
+        exp_alerts: []
+
+  # A queue that appears with a failed job already in it alerts too.
+  - interval: 1m
+    input_series:
+      - series: 'jobs_failed{queue="render"}'
+        values: '_x10 1x20'
+    alert_rule_test:
+      - eval_time: 14m
+        alertname: MedusaJobsGivenUp
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+              queue: render
+            exp_annotations:
+              summary: "Jobs given up in queue render: 1 more than 15 minutes ago"
+              description: "Jobs ran out of attempts in the last 15 minutes. The queue admin lists them with their errors and retries them."
+
+  # Failed jobs that have been waiting for someone do not alert again when
+  # scrapes are missed for a few minutes, as in a deploy of the worker.
+  - interval: 1m
+    input_series:
+      - series: 'jobs_failed{queue="default"}'
+        values: '3x20 _x7 3x30'
+    alert_rule_test:
+      - eval_time: 32m
+        alertname: MedusaJobsGivenUp
+        exp_alerts: []
+      - eval_time: 42m
+        alertname: MedusaJobsGivenUp
+        exp_alerts: []
+      - eval_time: 44m
+        alertname: MedusaJobsGivenUp
+        exp_alerts: []
+
+  # Half the runs of one kind fail: that kind is named, the other is not.
+  - interval: 1m
+    input_series:
+      - series: 'jobs_runs_total{queue="default", kind="report.export", outcome="failed"}'
+        values: '0+1x60'
+      - series: 'jobs_runs_total{queue="default", kind="report.export", outcome="succeeded"}'
+        values: '0+1x60'
+      - series: 'jobs_runs_total{queue="default", kind="mail.send", outcome="succeeded"}'
+        values: '0+5x60'
+    alert_rule_test:
+      - eval_time: 45m
+        alertname: MedusaJobRunsFailing
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+              queue: default
+              kind: report.export
+            exp_annotations:
+              summary: "50% of the runs of report.export fail"
+              description: "More than 20% of the runs of this kind have returned an error for 15 minutes. They are being retried; the worker's log has the errors."
