@@ -4,6 +4,8 @@ All notable changes to the Medusa core (`github.com/imlargo/medusa`). Each batte
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-03
+
 ### Added
 
 - `health.WithGrace(d)`, an option of `health.New`: a check that starts failing is reported as `degraded` and the instance stays ready until it has failed at every probe for `d`; the first probe at which it passes makes it healthy again. A check that has never passed gets no grace, and a probe its caller canceled starts none. Without it one failed ping of a shared database takes every replica out of the load balancer at once. `health.StatusDegraded` is the new status of a check in the `/ready` body; the status of the report is still `healthy` or `unhealthy`. `health.New` takes options after its timeout: a call with the timeout alone is unchanged.
@@ -116,7 +118,8 @@ The first release of Medusa as a toolkit. `v0.0.1` was an application template; 
 - `job`: periodic background work owned by `lifecycle`.
 - `metrics`: Prometheus HTTP metrics on an injected registry.
 
-[Unreleased]: https://github.com/imlargo/medusa/compare/v0.8.1...HEAD
+[Unreleased]: https://github.com/imlargo/medusa/compare/v0.9.0...HEAD
+[0.9.0]: https://github.com/imlargo/medusa/releases/tag/v0.9.0
 [0.8.1]: https://github.com/imlargo/medusa/releases/tag/v0.8.1
 [0.8.0]: https://github.com/imlargo/medusa/releases/tag/v0.8.0
 [0.7.0]: https://github.com/imlargo/medusa/releases/tag/v0.7.0

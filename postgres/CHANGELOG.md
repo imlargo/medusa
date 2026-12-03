@@ -7,7 +7,12 @@ All notable changes to `github.com/imlargo/medusa/postgres`. The format follows 
 ### Added
 
 - `postgres/backplane`: the `ws.Backplane` of a deployment with several replicas and no Redis. `backplane.Install(ctx, conn)` creates its two tables, in the migration step; `backplane.New(pool, logger, name)` goes to `ws.WithBackplane`. Who holds each socket is a row with an expiry, and a message to a replica is a notification, of any size: one too long for a notification waits in a table. Each hub holds one connection beside the pool, to listen; `backplane.WithConnect(connect)` opens it another way, for a pool behind PgBouncer in transaction mode, where a replica would hear nothing. It costs the database a write per open socket at each renewal of its claim, and a notifying commit per message between replicas: for hundreds of sockets and tens of messages a second. A renewal is bounded to ten seconds and the first subscription to thirty. Where there is a Redis, `redis.Backplane` is the one to use.
-- `postgres.NewListener(pool, logger, opts...)` and `postgres.Notify(ctx, conn, channel, payload)`: `LISTEN/NOTIFY` for what can be lost. The listener holds one connection outside the pool, calls the handler of each channel (`Handle`), reconnects with backoff, and calls `WithOnListening`'s function each time it listens again. It is a `lifecycle.Server`. `Notify` in a transaction sends at the commit.
+
+## [0.9.0] - 2026-12-03
+
+### Added
+
+- `postgres.NewListener(pool, logger, opts...)` and `postgres.Notify(ctx, conn, channel, payload)`: `LISTEN/NOTIFY` for what can be lost. The listener holds one connection outside the pool, calls the handler of each channel (`Handle`), reconnects with backoff, and calls `WithOnListening`'s function each time it listens again. It is a `lifecycle.Server`. `Notify` in a transaction sends at the commit. `WithListenerConnect(connect)` opens that connection another way, for a pool behind PgBouncer in transaction mode. `Notify` refuses a payload over `MaxNotifyPayload` (7999 bytes) and a channel name over 63.
 - `queue.TimeZone(loc)`, an option of `Worker.Schedule` and `Kind.Schedule`: the cron expression is read on the clocks of `loc` and not in UTC, so "0 9 * * *" stays nine in the morning there through daylight saving. When the clocks change, a schedule that names its hours runs once for what it names: the times the clocks skip run together, once, at the first minute after the gap, and a time they repeat runs the first time. A schedule that names no hour (`*/15 * * * *`) is read on the clock as it is. A nil `loc` is UTC, and `Periodic` panics on the option.
 - Cron expressions take `@hourly`, `@daily` (`@midnight`), `@weekly`, `@monthly` and `@yearly` (`@annually`), and a month or a day of the week by the first three letters of its English name, in any case: `0 9 * * mon-fri`, `0 0 1 jan,jul *`. A range of days can end on Sunday: `sat-sun`. All were refused before.
 - `queue/queueadmin`: an `http.Handler` to look at the queue and act on it without a SQL session, for the port the worker serves its metrics on. `New(jobs, logger, token, opts...)` serves `GET /queues` (ready, scheduled, running and failed jobs per queue and per kind, and the age of the oldest ready job), `GET /failed` and `GET /jobs` (failed jobs with their error, and jobs that wait or run; filtered by `queue` and `kind`, and `/jobs` by `state`; paged with `limit`, 50 by default and 500 at most, and `before`), `POST /jobs/{id}/retry` and `POST /jobs/{id}/cancel`, and a page at `/` that calls them. An error is `{"code", "error"}` with the codes `unauthorized`, `invalid_request`, `not_found` and `internal`. Every route but the page needs `Authorization: Bearer <token>`; the page is static, holds no data and keeps the token for the tab. `New` panics on a token shorter than `MinTokenLength` (32 bytes), or with a space or a line break around it. A retry and a cancel are logged. `WithoutPayloads()` leaves the payloads out, for queues that carry personal data; the error of a job is always listed as its handler returned it.
@@ -20,6 +25,7 @@ All notable changes to `github.com/imlargo/medusa/postgres`. The format follows 
 
 ### Changed
 
+- Run `queue.Install` (as `migrate` does) before deploying any process on this version, the ones that only enqueue included: it adds the columns `steps`, `concurrency_key`, `concurrency_limit` and `admitted`, which every enqueue and claim now names.
 - A worker hears of a job as it is enqueued and starts it without waiting for its poll. Nothing changes in callers, and two things change in a deployment. Each worker holds one connection of its own beside the pool, to listen: count it against `max_connections`. And an enqueue of a job that is due sends a `NOTIFY` in its transaction, whose commit takes a lock of the whole server until it is on disk: transactions that enqueue commit one at a time, at a rate bounded by how long a commit takes. The poll still runs, and finds retries, delayed jobs and what a worker missed while disconnected. Through PgBouncer in transaction mode a worker cannot listen: give it `queue.WithNotifyConnect(connect)` with a direct connection, or build the client with `queue.WithoutNotify()`, which turns both sides off and leaves the queue as it was. The name of a queue is at most 7999 bytes.
 
 ### Fixed
@@ -112,7 +118,8 @@ All notable changes to `github.com/imlargo/medusa/postgres`. The format follows 
 - `Conn`, `IsNoRows`, `IsUniqueViolation`.
 - `pgtest.New`: a fresh database per test, cloned from a template migrated once.
 
-[Unreleased]: https://github.com/imlargo/medusa/compare/postgres/v0.8.0...HEAD
+[Unreleased]: https://github.com/imlargo/medusa/compare/postgres/v0.9.0...HEAD
+[0.9.0]: https://github.com/imlargo/medusa/releases/tag/postgres/v0.9.0
 [0.8.0]: https://github.com/imlargo/medusa/releases/tag/postgres/v0.8.0
 [0.7.0]: https://github.com/imlargo/medusa/releases/tag/postgres/v0.7.0
 [0.6.0]: https://github.com/imlargo/medusa/releases/tag/postgres/v0.6.0
