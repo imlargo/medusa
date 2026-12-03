@@ -11,13 +11,13 @@ VALUES ($1, $2, $3, $4, now(), $5);
 -- a revocation can both name before either has written anything.
 SELECT u.id FROM users u
 WHERE u.id = $1
-FOR NO KEY UPDATE OF u;
+FOR NO KEY UPDATE;
 
 -- name: HoldSessionsOfFamily :many
 -- HoldSessionsOfUser, for the user a session belongs to.
 SELECT u.id FROM users u
 WHERE u.id IN (SELECT t.user_id FROM refresh_tokens t WHERE t.family = $1)
-FOR NO KEY UPDATE OF u;
+FOR NO KEY UPDATE;
 
 -- name: JoinSessionsOfToken :many
 -- What a rotation runs first, as a statement of its own, in the transaction
@@ -26,7 +26,7 @@ FOR NO KEY UPDATE OF u;
 -- for each other.
 SELECT u.id FROM users u
 WHERE u.id IN (SELECT t.user_id FROM refresh_tokens t WHERE t.hash = $1)
-FOR SHARE OF u;
+FOR SHARE;
 
 -- name: CreateNextRefreshToken :execrows
 -- The token that replaces its parent, inserted only while the parent is

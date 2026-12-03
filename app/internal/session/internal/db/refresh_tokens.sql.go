@@ -192,7 +192,7 @@ func (q *Queries) DeleteSessionOfUser(ctx context.Context, arg DeleteSessionOfUs
 const holdSessionsOfFamily = `-- name: HoldSessionsOfFamily :many
 SELECT u.id FROM users u
 WHERE u.id IN (SELECT t.user_id FROM refresh_tokens t WHERE t.family = $1)
-FOR NO KEY UPDATE OF u
+FOR NO KEY UPDATE
 `
 
 // HoldSessionsOfUser, for the user a session belongs to.
@@ -219,7 +219,7 @@ func (q *Queries) HoldSessionsOfFamily(ctx context.Context, family string) ([]in
 const holdSessionsOfUser = `-- name: HoldSessionsOfUser :many
 SELECT u.id FROM users u
 WHERE u.id = $1
-FOR NO KEY UPDATE OF u
+FOR NO KEY UPDATE
 `
 
 // What a revocation runs first, as a statement of its own: it waits for the
@@ -250,7 +250,7 @@ func (q *Queries) HoldSessionsOfUser(ctx context.Context, id int64) ([]int64, er
 const joinSessionsOfToken = `-- name: JoinSessionsOfToken :many
 SELECT u.id FROM users u
 WHERE u.id IN (SELECT t.user_id FROM refresh_tokens t WHERE t.hash = $1)
-FOR SHARE OF u
+FOR SHARE
 `
 
 // What a rotation runs first, as a statement of its own, in the transaction
