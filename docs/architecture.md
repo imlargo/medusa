@@ -195,12 +195,12 @@ Signing in returns two tokens with different jobs.
 
 1. `POST /v1/auth/password/forgot` takes an email and answers 204, whoever it belongs to. It only enqueues a job, so the answer and the time it takes are the same for an account and for nobody. An address gets one job every five minutes; the route is also under the auth rate limit, per client address. The jobs have a queue of their own (`public`), so a flood of requests does not delay the others.
 2. The job (`account.password_reset`) looks the account up. For an address with none it ends there. Otherwise it stores a one-time token (`auth.OneTimeTokens`, in the `one_time_tokens` table, by its hash) in place of the one the account had, and mails a link to `FRONTEND_URL/reset-password#token=...`. The token is in the fragment, which a browser sends to no server.
-3. The frontend's page reads the token and sends it with the new password to `POST /v1/auth/password/reset`. In one transaction the token is used up, the password replaced, every refresh token of the account deleted and `account.password_changed` published. A password the policy refuses leaves the link usable.
+3. The frontend's page reads the token and sends it with the new password to `POST /v1/auth/password/reset`. In one transaction the token is used up, the password replaced, the address marked verified, every refresh token of the account deleted and `account.password_changed` published. A password the policy refuses leaves the link usable.
 4. The `account.password_notice` subscriber mails the owner that the password changed.
 
 The link works once, for 30 minutes. Known limits:
 
-- Access tokens issued before the reset work until they expire.
+- Access tokens issued before the reset work until they expire, and for those minutes they are tokens of a verified account: they reach the routes of the `verified` group. They link no provider, which checks that the session still exists.
 - The address of a request is in the job's payload for as long as the queue keeps the job: 7 days by default for one that finished, and until someone removes it for one that failed. That is also true of an address with no account.
 - `POST /v1/auth/register` still says when an email is taken, so the reset not saying it only protects an API whose registration does not.
 
@@ -216,7 +216,7 @@ An account starts with an address nobody checked: `email_verified_at` is null in
 
 A route that is only for verified accounts is registered on the `verified` group in `routes.go`, and answers 403 `account.email_not_verified` to the others. The address is looked up on each request, through the cache of the signed-in user when Redis is on, so a token signed before the verification works after it. `POST /v1/events/publish` is on that group.
 
-Accounts that existed before the column have no date: they verify through the resend route.
+Accounts that existed before the column have no date: they verify through the resend route, or by a password reset.
 
 Known limits: someone who registers an address that is not theirs can have the link mailed to it again every five minutes for as long as the account stays unverified, and the auth rate limit, which is per client address, does not stop that. A link opened a second time answers 400 although the address is verified: the frontend's page reads `email_verified_at` before it shows an error. A link followed while another account is signed in answers the same 400 as an expired one, and stays good: the page offers to sign in to the account the mail names.
 

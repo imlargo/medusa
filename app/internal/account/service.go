@@ -362,9 +362,10 @@ func (s *Service) IssuePasswordReset(ctx context.Context, email string) (*user.U
 
 // ResetPassword sets the password of the account a reset link was mailed
 // to, and signs it out everywhere: whoever knew the old password, or held a
-// session of the account, is out. The address is verified by it. A token that is unknown, expired, used or
-// replaced by a newer link is auth.ErrInvalidOneTimeToken; a password the
-// policy rejects is the policy's error, and leaves the link usable.
+// session of the account, is out. The address is verified by it. A token
+// that is unknown, expired, used or replaced by a newer link is
+// auth.ErrInvalidOneTimeToken; a password the policy rejects is the
+// policy's error, and leaves the link usable.
 //
 // Access tokens already issued keep working until they expire, which is why
 // they are short-lived.
