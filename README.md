@@ -49,7 +49,7 @@ Each is its own module, with its own dependencies and versions. Choosing one is 
 | `storage` | S3-compatible object storage (Cloudflare R2): uploads (sized, streamed, presigned), downloads, head, copy, list, bulk delete, key validation | AWS SDK v2 |
 | `tracing` | OpenTelemetry traces across requests, statements, jobs and outbound calls, exported over OTLP | OpenTelemetry |
 | `redis` | A client opened from a URL and checked, a typed cache with single-flight loading, and messages between replicas | go-redis v9 |
-| `mail` | Email as a `Message` and a `Sender`: SMTP for production, the log for development, and whether a failure is worth a retry | go-mail |
+| `mail` | Email as a `Message` and a `Sender`: SMTP for production, the log for development, and whether a failure is worth a retry. Templates in HTML and text with a layout, checked when they are loaded and previewed in development | go-mail |
 | `mail/mailtest` | A `Sender` for tests that keeps the messages and refuses what a real one refuses | (same module) |
 | `env` | Typed environment variables with a `.env` fallback, reporting every problem at once | godotenv |
 

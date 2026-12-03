@@ -14,6 +14,7 @@ import (
 
 	"github.com/imlargo/medusa/app/internal/account"
 	"github.com/imlargo/medusa/app/internal/database/migrations"
+	"github.com/imlargo/medusa/app/internal/mails"
 	"github.com/imlargo/medusa/app/internal/session"
 	"github.com/imlargo/medusa/app/internal/store"
 	"github.com/imlargo/medusa/app/internal/user"
@@ -31,10 +32,15 @@ func TestARegistrationIsWelcomedByMail(t *testing.T) {
 	}
 
 	outbox := &mailtest.Sender{}
+	templates, err := mails.Load()
+	if err != nil {
+		t.Fatalf("load the mail templates: %v", err)
+	}
 	service := account.NewService(store.New(pool), user.NewRepository(pool), session.NewRepository(pool), auth.MustNewJWT[int64](strings.Repeat("s", 32)), time.Minute, time.Hour, 0)
 	container := newTestContainer(t, func(c *Container) {
 		c.DB = pool
 		c.Mail = outbox
+		c.MailTemplates = templates
 		c.Services = &Services{Account: service}
 	})
 
