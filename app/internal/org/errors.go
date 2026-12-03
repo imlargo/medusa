@@ -29,4 +29,21 @@ var (
 	// routes refuse such a name before the service sees it, as any field
 	// that is too long: this is what a caller of the Go API gets.
 	ErrNameTooLong = apperr.Invalid("org.name_too_long", "the name of the organization is too long: 80 characters at most")
+
+	// ErrInvitationNotFound: the organization has no such invitation
+	// waiting.
+	ErrInvitationNotFound = apperr.NotFound("org.invitation_not_found", "this invitation does not exist, or was already answered")
+
+	// ErrInvitationForAnotherAddress: the invitation was sent to an address
+	// that is not the one of the account that follows its link.
+	ErrInvitationForAnotherAddress = apperr.PermissionDenied("org.invitation_for_another_address", "this invitation was sent to another email address: sign in with the account of that address")
+
+	// ErrAddressNotVerified: the account that follows the link of an
+	// invitation has the invited address and has not proved that the
+	// mailbox is its own.
+	ErrAddressNotVerified = apperr.PermissionDenied("org.address_not_verified", "verify your email address before accepting the invitation")
+
+	// ErrTooManyInvitations: the organization has as many invitations
+	// waiting as it may.
+	ErrTooManyInvitations = apperr.ResourceExhausted("org.too_many_invitations", "the organization has too many invitations waiting: revoke some, or wait for them to be answered")
 )

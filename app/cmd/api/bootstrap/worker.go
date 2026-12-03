@@ -26,6 +26,8 @@ import (
 
 	"github.com/imlargo/medusa/app/internal/account"
 	"github.com/imlargo/medusa/app/internal/config"
+	"github.com/imlargo/medusa/app/internal/mails"
+	"github.com/imlargo/medusa/app/internal/org"
 	"github.com/imlargo/medusa/app/internal/store"
 	"github.com/imlargo/medusa/app/internal/user"
 )
@@ -133,6 +135,10 @@ const passwordResetPath = "/reset-password"
 // sign-in if the link is opened where there is none.
 const verifyEmailPath = "/verify-email"
 
+// invitationPath is the page of the frontend that takes the token of an
+// invitation to an organization, and accepts or declines with it.
+const invitationPath = "/invitation"
+
 // changeEmailPath is the page of the frontend that takes the token of a
 // change of address, from the fragment of its URL, and sends it to
 // POST /v1/auth/email/change/confirm with the access token of the account,
@@ -145,7 +151,7 @@ func registerJobs(worker *queue.Worker, jobs *queue.Client, c *Container) {
 	subscribers := events.NewSubscribers(jobs)
 	// Every subscriber below sends a message: they share the mail server
 	// with the kinds of account/jobs.go, and its limit.
-	mail := events.WithEnqueue(queue.ConcurrencyKey(account.MailConcurrency.Key, account.MailConcurrency.Limit))
+	mail := events.WithEnqueue(queue.ConcurrencyKey(mails.Concurrency.Key, mails.Concurrency.Limit))
 	events.Subscribe(subscribers, account.EventRegistered, account.SubscriberWelcome, account.Welcome(user.NewRepository(c.DB), c.Mail, c.MailTemplates), mail)
 	events.Subscribe(subscribers, account.EventRegistered, account.SubscriberVerifyEmail, account.VerifyNewAccount(c.Services.Account, c.Mail, c.MailTemplates, c.Config.Mail.FrontendURL+verifyEmailPath), mail)
 	events.Subscribe(subscribers, account.EventPasswordChanged, account.SubscriberPasswordNotice, account.PasswordNotice(user.NewRepository(c.DB), c.Mail, c.MailTemplates), mail)
@@ -157,6 +163,9 @@ func registerJobs(worker *queue.Worker, jobs *queue.Client, c *Container) {
 	account.KindEmailChange.Register(worker, account.SendEmailChange(c.Services.Account, c.Mail, c.MailTemplates, c.Config.Mail.FrontendURL+changeEmailPath))
 	account.KindPasswordReset.Register(worker, account.SendPasswordReset(c.Services.Account, c.Mail, c.MailTemplates, c.Config.Mail.FrontendURL+passwordResetPath))
 
+	org.KindInvitation.Register(worker, org.SendInvitation(c.Services.Org, c.Mail, c.MailTemplates, c.Config.Mail.FrontendURL+invitationPath))
+	org.KindPurgeInvitations.Register(worker, org.PurgeInvitations(c.Services.Org))
+
 	// Daily, at a quiet hour. With CatchUp a deploy at that minute delays the
 	// run instead of skipping it. Not coalesced: the job runs in steps, and
 	// a run that skips the steps an earlier attempt finished must not stand
@@ -165,6 +174,7 @@ func registerJobs(worker *queue.Worker, jobs *queue.Client, c *Container) {
 	// At night where the deployment's users are (SCHEDULE_TIME_ZONE).
 	night := queue.TimeZone(c.Config.Runtime.ScheduleZone)
 	account.KindPurgeSessions.Schedule(worker, "17 3 * * *", struct{}{}, queue.CatchUp(6*time.Hour), night)
+	org.KindPurgeInvitations.Schedule(worker, "27 3 * * *", struct{}{}, queue.CatchUp(6*time.Hour), night)
 
 	// Expired Idempotency-Key rows are already free keys; this gives their
 	// space back.

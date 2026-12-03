@@ -259,7 +259,18 @@ Nothing on the server remembers which organization a user is "in". A client list
 
 Two rules are the service's, since they need the roles as stored. Nobody gives or takes away a role above their own: an admin manages members and admins, and only an owner makes or changes an owner (`org.role_not_allowed`). An organization always has an owner: the only one cannot leave, be removed or be demoted (`org.last_owner`). Every change to the members of an organization locks its row first, so two changes take turns and each decides on the roles the other left.
 
-Known limits: the creator is the only member until invitations exist (roadmap 9.2); `org.Repository.AddMember` is the Go API they will call. Deleting an organization removes its memberships and nothing else, since no other feature has tenant data yet.
+### Invitations
+
+A member joins by invitation ([ADR 0021](adr/0021-an-invitation-is-answered-with-its-link.md)). An owner or an admin invites an address with a role, never one above their own. The address needs no account yet.
+
+1. `POST /v1/organizations/{organization_id}/invitations` writes a row of `invitations` and enqueues `org.invitation` in the same transaction. An address has one invitation per organization: inviting it again replaces it.
+2. The job issues a single-use token, stored by its hash in the invitation's row, and mails `FRONTEND_URL/invitation#token=...`. A job that runs twice mails a new link and voids the first.
+3. `POST /v1/invitations/accept`, signed in, redeems the token in the transaction that creates the membership and publishes `org.invitation_accepted`. The account has the invited address and has verified it: otherwise the answer is 403 `org.invitation_for_another_address` or `org.address_not_verified`, and the link keeps working. A forwarded link lets nobody register the address and join.
+4. `POST /v1/invitations/decline` needs only the token.
+
+An invitation waits seven days. It is deleted when it is answered or revoked (`DELETE .../invitations/{invitation_id}`), and `org.purge_invitations` deletes the expired ones nightly. An organization has at most 100 waiting.
+
+Known limits: invitation mail has no quota per account (#190); the rate limit of the API bounds it. The page of the link cannot show the organization before the answer: the mail does. Deleting an organization removes its memberships and invitations and nothing else, since no other feature has tenant data yet.
 
 ## Tracing
 
@@ -329,7 +340,7 @@ flowchart LR
 
 **Events** (`postgres/events`, ADR 0006) ride on the same queue. Publishing enqueues one job in the writer's transaction; a worker turns it into one job per subscriber, each retried on its own.
 
-The example app publishes two events: `account.registered`, which the `account.welcome` subscriber reacts to with a welcome email and `account.verify_email` with the link that verifies the address, and `account.password_changed`, which `account.password_notice` reacts to with a notice to the owner. It enqueues two kinds of job from a request, `account.password_reset` and `account.email_verification`, and schedules one, `account.purge_sessions`.
+The `account` feature publishes two events: `account.registered`, which the `account.welcome` subscriber reacts to with a welcome email and `account.verify_email` with the link that verifies the address, and `account.password_changed`, which `account.password_notice` reacts to with a notice to the owner. It enqueues two kinds of job from a request, `account.password_reset` and `account.email_verification`, and schedules one, `account.purge_sessions`. The `org` feature adds the event `org.invitation_accepted`, the job `org.invitation`, which mails an invitation, and the nightly `org.purge_invitations`.
 
 **Mail** (`mail`) is sent from those jobs. With `MAIL_URL` the sender is an SMTP server, over STARTTLS or TLS; without it each message is written to the log and nothing is sent. A send that fails is retried by the queue, unless the server refused the message for good (an SMTP 5xx reply), which fails the job at once. A message can be sent twice when a job runs twice. What a message says is a template in `app/internal/mails`: a text file with the subject and the plain body, an optional HTML file, and a layout around both. `mail.LoadTemplates` renders each one with the sample of its declaration when the process starts, so a broken template stops the start and fails a test instead of a send. In development `/dev/mail` shows each message with its sample.
 

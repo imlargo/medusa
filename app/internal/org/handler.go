@@ -230,3 +230,85 @@ func (h *Handler) Leave(ctx context.Context, _ *OrganizationInput) (*api.Empty, 
 	}
 	return nil, h.service.Leave(ctx, id, userID)
 }
+
+// InviteInput is the body of POST /organizations/{organization_id}/invitations.
+type InviteInput struct {
+	OrganizationInput
+	Body struct {
+		Email string `json:"email" format:"email" maxLength:"254" doc:"The address to invite, which needs no account yet"`
+		Role  Role   `json:"role" enum:"owner,admin,member" doc:"What the address becomes when it accepts"`
+	}
+}
+
+// Invite asks an address to join the organization of the request, and
+// mails it the link.
+func (h *Handler) Invite(ctx context.Context, in *InviteInput) (*Invitation, error) {
+	id, actorID, err := Entered(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return h.service.Invite(ctx, id, actorID, in.Body.Email, in.Body.Role)
+}
+
+// InvitationsInput pages the invitations of the organization of the
+// request.
+type InvitationsInput struct {
+	OrganizationInput
+	api.Page
+}
+
+// Invitations lists the invitations of the organization of the request
+// that wait for an answer.
+func (h *Handler) Invitations(ctx context.Context, in *InvitationsInput) (*api.List[Invitation], error) {
+	id, _, err := Entered(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	var after int64
+	if _, err := api.DecodeCursor(in.Cursor, &after); err != nil {
+		return nil, err
+	}
+	invitations, err := h.service.Invitations(ctx, id, after, in.Limit+1)
+	if err != nil {
+		return nil, err
+	}
+	return api.NewList(invitations, in.Limit, func(last Invitation) any { return last.ID }), nil
+}
+
+// InvitationInput names an invitation of the organization of the request.
+type InvitationInput struct {
+	OrganizationInput
+	InvitationID int64 `path:"invitation_id" minimum:"1" doc:"The ID of the invitation"`
+}
+
+// Revoke withdraws an invitation of the organization of the request.
+func (h *Handler) Revoke(ctx context.Context, in *InvitationInput) (*api.Empty, error) {
+	id, _, err := Entered(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return nil, h.service.Revoke(ctx, id, in.InvitationID)
+}
+
+// AnswerInput is the body of the routes that answer an invitation.
+type AnswerInput struct {
+	Body struct {
+		Token string `json:"token" minLength:"1" maxLength:"128" doc:"The token of the link mailed with the invitation"`
+	}
+}
+
+// Accept makes the signed-in user a member of the organization that
+// invited their address.
+func (h *Handler) Accept(ctx context.Context, in *AnswerInput) (*Organization, error) {
+	userID, ok := auth.SubjectFrom[int64](ctx)
+	if !ok {
+		return nil, medusa.ErrMissingCredentials
+	}
+	return h.service.Accept(ctx, userID, in.Body.Token)
+}
+
+// Decline answers an invitation with a no. It needs no account.
+func (h *Handler) Decline(ctx context.Context, in *AnswerInput) (*api.Empty, error) {
+	return nil, h.service.Decline(ctx, in.Body.Token)
+}

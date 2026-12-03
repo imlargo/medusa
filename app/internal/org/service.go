@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 
+	"github.com/imlargo/medusa/auth"
+
 	"github.com/imlargo/medusa/app/internal/store"
 )
 
@@ -11,11 +13,18 @@ import (
 type Service struct {
 	store *store.Store
 	orgs  *Repository
+
+	// invitations are the tokens of the links of invitations.
+	invitations *auth.OneTimeTokens
 }
 
 // NewService builds the service on its repository.
 func NewService(store *store.Store, orgs *Repository) *Service {
-	return &Service{store: store, orgs: orgs}
+	return &Service{
+		store:       store,
+		orgs:        orgs,
+		invitations: auth.NewOneTimeTokens(invitationTokens{r: orgs}, purposeInvitation, InvitationTTL),
+	}
 }
 
 // Create starts an organization that the user owns.
@@ -82,11 +91,21 @@ func (s *Service) Rename(ctx context.Context, id, userID int64, name string) (*O
 	return renamed, err
 }
 
-// Delete removes the organization and the memberships in it. Who may is
-// the route's to say, from the role read when the request came in: unlike
-// a change of members, nothing here depends on a role staying what it was.
+// Delete removes the organization, with the memberships and the
+// invitations in it. Who may is the route's to say, from the role read
+// when the request came in. It holds the organization as a change of
+// members does, for the order of its locks and not for a role.
 func (s *Service) Delete(ctx context.Context, id int64) error {
-	return s.orgs.Delete(ctx, id)
+	// The invitations first, and not by the cascade: an accept holds its
+	// invitation and then needs the organization for the membership, so a
+	// delete that held the organization and waited for the invitation
+	// would meet it in a deadlock.
+	return s.changeMembers(ctx, id, func(ctx context.Context) error {
+		if err := s.orgs.DeleteInvitations(ctx, id); err != nil {
+			return err
+		}
+		return s.orgs.Delete(ctx, id)
+	})
 }
 
 // Members returns up to limit members of the organization, by user ID,
