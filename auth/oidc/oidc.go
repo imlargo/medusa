@@ -7,14 +7,14 @@
 // keeps the [Flow] until the provider sends the browser back, and decides
 // what an Identity means for its accounts:
 //
-//	google, err := oidc.Google(ctx, oidc.Config{
+//	google, err := oidc.Google(oidc.Config{
 //	    ClientID:     cfg.GoogleClientID,
 //	    ClientSecret: cfg.GoogleClientSecret,
 //	    RedirectURL:  "https://api.example.com/v1/auth/oidc/google/callback",
 //	})
 //
 //	// start: send the browser to the provider
-//	redirect, flow := google.Begin()
+//	redirect, flow, err := google.Begin(ctx)
 //	// keep flow where only this browser can bring it back, then redirect
 //
 //	// callback: the provider sent the browser back
@@ -24,6 +24,13 @@
 // on the server under a key that a cookie of that browser holds. A flow
 // that any browser can complete lets someone sign a victim in to an account
 // of their own.
+//
+// Building a provider calls nobody. An OpenID Connect issuer is asked for
+// its configuration at the first sign-in, so an issuer that is down fails
+// the sign-ins made meanwhile, as [ErrProviderUnavailable], and not the
+// start of the process.
+//
+// In tests, package oidctest is an issuer on a local server.
 //
 // Never link an Identity to an existing account by its email unless
 // [Identity.EmailVerified] is true and the account's own address is
@@ -41,6 +48,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	gooidc "github.com/coreos/go-oidc/v3/oidc"
@@ -71,6 +79,11 @@ var (
 
 // DefaultTimeout bounds each call to the provider.
 const DefaultTimeout = 10 * time.Second
+
+// discoveryRetry is how long after an issuer failed to give its
+// configuration it is not asked again: the sign-ins made meanwhile fail at
+// once instead of each waiting for the same timeout.
+const discoveryRetry = 5 * time.Second
 
 // Identity is who a provider says signed in.
 type Identity struct {
@@ -133,11 +146,15 @@ type Flow struct {
 // concurrent use.
 type Provider struct {
 	name   string
-	oauth  oauth2.Config
 	client *http.Client
 
-	// verifier checks ID tokens. nil for a provider that issues none.
-	verifier *gooidc.IDTokenVerifier
+	// oauth is the client as it was configured. Its endpoint is the
+	// provider's when that is fixed, and discovered otherwise.
+	oauth oauth2.Config
+
+	// issuer is where the configuration is discovered. Empty for a provider
+	// that issues no ID token.
+	issuer string
 
 	// emailVerified says whether the provider checked the email of an ID
 	// token's claims.
@@ -145,6 +162,26 @@ type Provider struct {
 
 	// identify asks the provider who signed in, when no ID token says.
 	identify func(ctx context.Context, token *oauth2.Token) (Identity, error)
+
+	// retry is discoveryRetry, shorter in tests.
+	retry time.Duration
+
+	mu sync.Mutex
+	// found is what discovery returned, once it has. failedAt and failure
+	// are the last attempt that did not.
+	found    *endpoints
+	failedAt time.Time
+	failure  error
+}
+
+// endpoints is a provider ready to sign in: where to send the browser,
+// where to exchange the code and, for OpenID Connect, how to verify the ID
+// token.
+type endpoints struct {
+	oauth oauth2.Config
+
+	// verifier checks ID tokens. nil for a provider that issues none.
+	verifier *gooidc.IDTokenVerifier
 }
 
 // Option configures a Provider.
@@ -156,29 +193,29 @@ func WithHTTPClient(client *http.Client) Option {
 	return func(p *Provider) { p.client = client }
 }
 
-// New discovers the OpenID Connect issuer at issuer and returns a provider
-// that signs users in there. name is the application's name for it, the
-// Provider of every [Identity] it returns.
+// New returns a provider that signs users in at the OpenID Connect issuer
+// at issuer. name is the application's name for it, the Provider of every
+// [Identity] it returns.
 //
-// It calls the issuer once, for its configuration: an issuer that is down
-// fails here and not at the first sign-in.
-func New(ctx context.Context, name, issuer string, cfg Config, opts ...Option) (*Provider, error) {
-	return discover(ctx, name, issuer, cfg, func(claims idClaims) bool { return bool(claims.EmailVerified) }, opts)
+// It does not call the issuer: its configuration is discovered at the
+// first sign-in. The configuration has to name issuer exactly as it is
+// written here, or every sign-in is [ErrProviderUnavailable], with the
+// mismatch as its cause.
+func New(name, issuer string, cfg Config, opts ...Option) (*Provider, error) {
+	return newDiscovered(name, issuer, cfg, func(claims idClaims) bool { return bool(claims.EmailVerified) }, opts)
 }
 
-func discover(ctx context.Context, name, issuer string, cfg Config, emailVerified func(idClaims) bool, opts []Option) (*Provider, error) {
+func newDiscovered(name, issuer string, cfg Config, emailVerified func(idClaims) bool, opts []Option) (*Provider, error) {
 	p, err := newProvider(name, cfg, opts)
 	if err != nil {
 		return nil, err
 	}
-
-	discovered, err := gooidc.NewProvider(gooidc.ClientContext(ctx, p.client), issuer)
-	if err != nil {
-		return nil, fmt.Errorf("oidc: discover %s at %s: %w", name, issuer, err)
+	at, err := url.Parse(issuer)
+	if err != nil || !at.IsAbs() || at.Host == "" {
+		return nil, fmt.Errorf("oidc: %s needs the URL of its issuer", name)
 	}
-	p.oauth.Endpoint = discovered.Endpoint()
+	p.issuer = issuer
 	p.oauth.Scopes = withScopes(cfg, gooidc.ScopeOpenID, "email", "profile")
-	p.verifier = discovered.Verifier(&gooidc.Config{ClientID: cfg.ClientID})
 	p.emailVerified = emailVerified
 	return p, nil
 }
@@ -203,6 +240,7 @@ func newProvider(name string, cfg Config, opts []Option) (*Provider, error) {
 			RedirectURL:  cfg.RedirectURL,
 		},
 		client: &http.Client{Timeout: DefaultTimeout},
+		retry:  discoveryRetry,
 	}
 	for _, opt := range opts {
 		opt(p)
@@ -211,6 +249,40 @@ func newProvider(name string, cfg Config, opts []Option) (*Provider, error) {
 		return nil, fmt.Errorf("oidc: %s was given a nil HTTP client", name)
 	}
 	return p, nil
+}
+
+// ready returns the provider's endpoints, discovering them the first time.
+// A discovery that failed is tried again by the first sign-in made after
+// the retry interval.
+func (p *Provider) ready(ctx context.Context) (*endpoints, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	if p.found != nil {
+		return p.found, nil
+	}
+	if p.issuer == "" {
+		// The endpoint is fixed: nothing to discover.
+		p.found = &endpoints{oauth: p.oauth}
+		return p.found, nil
+	}
+	if p.failure != nil && time.Since(p.failedAt) < p.retry {
+		return nil, ErrProviderUnavailable.WithCause(p.failure)
+	}
+
+	// The key set the verifier reads later keeps the client, not ctx: it
+	// outlives this request.
+	discovered, err := gooidc.NewProvider(gooidc.ClientContext(ctx, p.client), p.issuer)
+	if err != nil {
+		p.failure, p.failedAt = fmt.Errorf("oidc: discover %s at %s: %w", p.name, p.issuer, err), time.Now()
+		return nil, ErrProviderUnavailable.WithCause(p.failure)
+	}
+
+	found := &endpoints{oauth: p.oauth}
+	found.oauth.Endpoint = discovered.Endpoint()
+	found.verifier = discovered.Verifier(&gooidc.Config{ClientID: p.oauth.ClientID})
+	p.found, p.failure = found, nil
+	return found, nil
 }
 
 // withScopes returns the scopes a sign-in needs, then the ones the
@@ -231,18 +303,26 @@ func (p *Provider) Name() string { return p.name }
 // Begin starts a sign-in: it returns the URL to send the browser to and the
 // Flow to keep until the provider sends it back. Each call is a new
 // sign-in, with its own state, nonce and PKCE verifier.
-func (p *Provider) Begin() (redirectURL string, flow Flow) {
+//
+// The only error is [ErrProviderUnavailable], from an issuer whose
+// configuration could not be read.
+func (p *Provider) Begin(ctx context.Context) (redirectURL string, flow Flow, err error) {
+	at, err := p.ready(ctx)
+	if err != nil {
+		return "", Flow{}, err
+	}
+
 	flow = Flow{
 		// 130 bits from crypto/rand, each.
 		State:    rand.Text(),
 		Verifier: oauth2.GenerateVerifier(),
 	}
 	opts := []oauth2.AuthCodeOption{oauth2.S256ChallengeOption(flow.Verifier)}
-	if p.verifier != nil {
+	if at.verifier != nil {
 		flow.Nonce = rand.Text()
 		opts = append(opts, gooidc.Nonce(flow.Nonce))
 	}
-	return p.oauth.AuthCodeURL(flow.State, opts...), flow
+	return at.oauth.AuthCodeURL(flow.State, opts...), flow, nil
 }
 
 // Finish completes the sign-in flow started, with the query the provider
@@ -266,15 +346,21 @@ func (p *Provider) Finish(ctx context.Context, flow Flow, callback url.Values) (
 		return Identity{}, ErrInvalidCallback
 	}
 
+	// Discovered here too: the sign-in may have begun on another replica.
+	at, err := p.ready(ctx)
+	if err != nil {
+		return Identity{}, err
+	}
+
 	ctx = gooidc.ClientContext(ctx, p.client)
-	token, err := p.oauth.Exchange(ctx, code, oauth2.VerifierOption(flow.Verifier))
+	token, err := at.oauth.Exchange(ctx, code, oauth2.VerifierOption(flow.Verifier))
 	if err != nil {
 		return Identity{}, p.classify("exchange the code", err)
 	}
 
 	var identity Identity
-	if p.verifier != nil {
-		identity, err = p.fromIDToken(ctx, flow, token)
+	if at.verifier != nil {
+		identity, err = p.fromIDToken(ctx, at.verifier, flow, token)
 	} else {
 		identity, err = p.identify(ctx, token)
 	}
@@ -328,13 +414,13 @@ func (b *flexBool) UnmarshalJSON(data []byte) error {
 
 var _ json.Unmarshaler = (*flexBool)(nil)
 
-func (p *Provider) fromIDToken(ctx context.Context, flow Flow, token *oauth2.Token) (Identity, error) {
+func (p *Provider) fromIDToken(ctx context.Context, verifier *gooidc.IDTokenVerifier, flow Flow, token *oauth2.Token) (Identity, error) {
 	raw, _ := token.Extra("id_token").(string)
 	if raw == "" {
 		return Identity{}, ErrSignInFailed.WithCause(fmt.Errorf("oidc: %s returned no ID token", p.name))
 	}
 	// Signature, issuer, audience and expiry.
-	idToken, err := p.verifier.Verify(ctx, raw)
+	idToken, err := verifier.Verify(ctx, raw)
 	if err != nil {
 		return Identity{}, ErrSignInFailed.WithCause(fmt.Errorf("oidc: verify the ID token of %s: %w", p.name, err))
 	}

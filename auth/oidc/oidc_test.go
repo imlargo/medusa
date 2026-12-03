@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -26,11 +27,21 @@ var ada = oidctest.User{Email: "ada@example.com", EmailVerified: true, Name: "Ad
 
 func newProviderOn(t *testing.T, iss *oidctest.Issuer, opts ...Option) *Provider {
 	t.Helper()
-	p, err := New(t.Context(), "example", iss.URL(), Config{ClientID: clientID, ClientSecret: "the-secret", RedirectURL: redirectURL}, opts...)
+	p, err := New("example", iss.URL(), Config{ClientID: clientID, ClientSecret: "the-secret", RedirectURL: redirectURL}, opts...)
 	if err != nil {
 		t.Fatalf("New() = %v", err)
 	}
 	return p
+}
+
+// begin starts a sign-in that has to start.
+func begin(t *testing.T, p *Provider) (string, Flow) {
+	t.Helper()
+	redirect, flow, err := p.Begin(t.Context())
+	if err != nil {
+		t.Fatalf("Begin() = %v", err)
+	}
+	return redirect, flow
 }
 
 func writeJSON(w http.ResponseWriter, status int, body any) {
@@ -44,7 +55,7 @@ func TestASignInReturnsWhoTheProviderSaysSignedIn(t *testing.T) {
 	iss := oidctest.New(t)
 	p := newProviderOn(t, iss)
 
-	redirect, flow := p.Begin()
+	redirect, flow := begin(t, p)
 	if flow.State == "" || flow.Nonce == "" || flow.Verifier == "" {
 		t.Fatalf("Begin() flow = %+v, want a state, a nonce and a verifier", flow)
 	}
@@ -68,7 +79,7 @@ func TestASignInReturnsWhoTheProviderSaysSignedIn(t *testing.T) {
 		t.Errorf("Finish() = %+v, want %+v", got, want)
 	}
 
-	_, other := p.Begin()
+	_, other := begin(t, p)
 	if other.State == flow.State || other.Nonce == flow.Nonce || other.Verifier == flow.Verifier {
 		t.Error("two sign-ins share a state, a nonce or a verifier, want each its own")
 	}
@@ -80,7 +91,7 @@ func TestAFlowSurvivesBeingStored(t *testing.T) {
 	iss := oidctest.New(t)
 	p := newProviderOn(t, iss)
 
-	redirect, flow := p.Begin()
+	redirect, flow := begin(t, p)
 	stored, err := json.Marshal(flow)
 	if err != nil {
 		t.Fatal(err)
@@ -99,9 +110,9 @@ func TestFinishRefusesACallbackThatIsNotTheFlows(t *testing.T) {
 	iss := oidctest.New(t)
 	p := newProviderOn(t, iss)
 
-	redirect, flow := p.Begin()
+	redirect, flow := begin(t, p)
 	callback := iss.SignIn(redirect, ada)
-	_, another := p.Begin()
+	_, another := begin(t, p)
 
 	tests := []struct {
 		name     string
@@ -135,7 +146,7 @@ func TestACodeIsOnlyExchangedWithItsVerifier(t *testing.T) {
 	iss := oidctest.New(t)
 	p := newProviderOn(t, iss)
 
-	redirect, flow := p.Begin()
+	redirect, flow := begin(t, p)
 	callback := iss.SignIn(redirect, ada)
 
 	stolen := flow
@@ -168,7 +179,7 @@ func TestFinishRefusesAnIDTokenThatDoesNotVerify(t *testing.T) {
 				iss.ForgeSignatures()
 			}
 
-			redirect, flow := p.Begin()
+			redirect, flow := begin(t, p)
 			user := ada
 			user.Claims = tt.claims
 			if got, err := p.Finish(t.Context(), flow, iss.SignIn(redirect, user)); !errors.Is(err, ErrSignInFailed) {
@@ -198,7 +209,7 @@ func TestAnEmailIsVerifiedOnlyWhenTheProviderSaysSo(t *testing.T) {
 			iss := oidctest.New(t)
 			p := newProviderOn(t, iss)
 
-			redirect, flow := p.Begin()
+			redirect, flow := begin(t, p)
 			user := oidctest.User{Email: "ada@example.com", Claims: map[string]any{"email_verified": tt.claim}}
 			got, err := p.Finish(t.Context(), flow, iss.SignIn(redirect, user))
 			if err != nil {
@@ -215,7 +226,7 @@ func TestAnEmailIsVerifiedOnlyWhenTheProviderSaysSo(t *testing.T) {
 		iss := oidctest.New(t)
 		p := newProviderOn(t, iss)
 
-		redirect, flow := p.Begin()
+		redirect, flow := begin(t, p)
 		got, err := p.Finish(t.Context(), flow, iss.SignIn(redirect, oidctest.User{EmailVerified: true}))
 		if err != nil || got.Email != "" || got.EmailVerified {
 			t.Errorf("Finish() = %+v, %v, want no email and nothing verified", got, err)
@@ -239,12 +250,12 @@ func TestMicrosoftVerifiesAnEmailByItsDomainClaim(t *testing.T) {
 			t.Parallel()
 			iss := oidctest.New(t)
 			verified := func(claims idClaims) bool { return bool(claims.DomainVerified) }
-			p, err := discover(t.Context(), NameMicrosoft, iss.URL(), Config{ClientID: clientID, RedirectURL: redirectURL}, verified, nil)
+			p, err := newDiscovered(NameMicrosoft, iss.URL(), Config{ClientID: clientID, RedirectURL: redirectURL}, verified, nil)
 			if err != nil {
-				t.Fatalf("discover() = %v", err)
+				t.Fatalf("newDiscovered() = %v", err)
 			}
 
-			redirect, flow := p.Begin()
+			redirect, flow := begin(t, p)
 			// An email_verified that says true proves nothing here.
 			user := oidctest.User{Email: "ada@example.com", EmailVerified: true, Claims: tt.claims}
 			got, err := p.Finish(t.Context(), flow, iss.SignIn(redirect, user))
@@ -255,7 +266,7 @@ func TestMicrosoftVerifiesAnEmailByItsDomainClaim(t *testing.T) {
 	}
 
 	for _, tenant := range []string{"", "common", "Organizations", "consumers"} {
-		if _, err := Microsoft(t.Context(), tenant, Config{ClientID: clientID, RedirectURL: redirectURL}); err == nil {
+		if _, err := Microsoft(tenant, Config{ClientID: clientID, RedirectURL: redirectURL}); err == nil {
 			t.Errorf("Microsoft(%q) = nil, want it refused: the issuer of a shared endpoint cannot be checked", tenant)
 		}
 	}
@@ -266,7 +277,7 @@ func TestAProviderThatDoesNotAnswerIsUnavailable(t *testing.T) {
 	iss := oidctest.New(t)
 	p := newProviderOn(t, iss)
 
-	redirect, flow := p.Begin()
+	redirect, flow := begin(t, p)
 	callback := iss.SignIn(redirect, ada)
 	iss.Close()
 
@@ -275,9 +286,78 @@ func TestAProviderThatDoesNotAnswerIsUnavailable(t *testing.T) {
 	}
 }
 
-func TestNewRefusesWiringMistakes(t *testing.T) {
+// outage is a network that is down until it is told otherwise.
+type outage struct {
+	down  atomic.Bool
+	calls atomic.Int64
+}
+
+func (o *outage) RoundTrip(r *http.Request) (*http.Response, error) {
+	o.calls.Add(1)
+	if o.down.Load() {
+		return nil, errors.New("the network is down")
+	}
+	return http.DefaultTransport.RoundTrip(r)
+}
+
+// Building a provider calls nobody, so an issuer that is down when the
+// process starts costs the sign-ins made meanwhile and nothing else.
+func TestAnIssuerThatIsDownIsDiscoveredWhenItIsBack(t *testing.T) {
 	t.Parallel()
 	iss := oidctest.New(t)
+	network := &outage{}
+	network.down.Store(true)
+
+	p := newProviderOn(t, iss, WithHTTPClient(&http.Client{Transport: network, Timeout: DefaultTimeout}))
+	if got := network.calls.Load(); got != 0 {
+		t.Fatalf("New() made %d calls, want none", got)
+	}
+
+	if _, _, err := p.Begin(t.Context()); !errors.Is(err, ErrProviderUnavailable) {
+		t.Fatalf("Begin() with the issuer down = %v, want ErrProviderUnavailable", err)
+	}
+	// Inside the retry interval the issuer is not asked again.
+	asked := network.calls.Load()
+	if _, _, err := p.Begin(t.Context()); !errors.Is(err, ErrProviderUnavailable) {
+		t.Fatalf("Begin() right after a failed discovery = %v, want ErrProviderUnavailable", err)
+	}
+	if got := network.calls.Load(); got != asked {
+		t.Errorf("the issuer was asked %d more times inside the retry interval, want none", got-asked)
+	}
+
+	network.down.Store(false)
+	p.retry = 0
+	redirect, flow := begin(t, p)
+	if _, err := p.Finish(t.Context(), flow, iss.SignIn(redirect, ada)); err != nil {
+		t.Errorf("Finish() once the issuer is back = %v", err)
+	}
+
+	// Discovered once: the sign-ins after it do not ask again.
+	asked = network.calls.Load()
+	begin(t, p)
+	if got := network.calls.Load(); got != asked {
+		t.Errorf("a sign-in after discovery made %d calls to start, want none", got-asked)
+	}
+}
+
+// A configuration that names another issuer than the one asked for is a
+// wiring mistake no retry fixes: the cause says so in the log.
+func TestAnIssuerThatNamesAnotherOneIsUnavailable(t *testing.T) {
+	t.Parallel()
+	iss := oidctest.New(t)
+	// The same server, written another way than it names itself.
+	p, err := New("example", iss.URL()+"/", Config{ClientID: clientID, RedirectURL: redirectURL})
+	if err != nil {
+		t.Fatalf("New() = %v", err)
+	}
+	if _, _, err := p.Begin(t.Context()); !errors.Is(err, ErrProviderUnavailable) {
+		t.Errorf("Begin() = %v, want ErrProviderUnavailable", err)
+	}
+}
+
+func TestNewRefusesWiringMistakes(t *testing.T) {
+	t.Parallel()
+	const issuer = "https://issuer.example.com"
 	valid := Config{ClientID: clientID, RedirectURL: redirectURL}
 
 	tests := []struct {
@@ -287,16 +367,16 @@ func TestNewRefusesWiringMistakes(t *testing.T) {
 		cfg      Config
 		opts     []Option
 	}{
-		{"no name", "", iss.URL(), valid, nil},
-		{"no client ID", "example", iss.URL(), Config{RedirectURL: redirectURL}, nil},
-		{"no redirect URL", "example", iss.URL(), Config{ClientID: clientID}, nil},
-		{"a relative redirect URL", "example", iss.URL(), Config{ClientID: clientID, RedirectURL: "/callback"}, nil},
-		{"a nil HTTP client", "example", iss.URL(), valid, []Option{WithHTTPClient(nil)}},
-		// The configuration names another issuer than the one asked.
-		{"an issuer that is another one", "example", iss.URL() + "/other", valid, nil},
+		{"no name", "", issuer, valid, nil},
+		{"no issuer", "example", "", valid, nil},
+		{"an issuer that is not a URL", "example", "issuer.example.com", valid, nil},
+		{"no client ID", "example", issuer, Config{RedirectURL: redirectURL}, nil},
+		{"no redirect URL", "example", issuer, Config{ClientID: clientID}, nil},
+		{"a relative redirect URL", "example", issuer, Config{ClientID: clientID, RedirectURL: "/callback"}, nil},
+		{"a nil HTTP client", "example", issuer, valid, []Option{WithHTTPClient(nil)}},
 	}
 	for _, tt := range tests {
-		if _, err := New(t.Context(), tt.provider, tt.issuer, tt.cfg, tt.opts...); err == nil {
+		if _, err := New(tt.provider, tt.issuer, tt.cfg, tt.opts...); err == nil {
 			t.Errorf("%s: New() = nil, want an error", tt.name)
 		}
 	}
@@ -305,12 +385,12 @@ func TestNewRefusesWiringMistakes(t *testing.T) {
 func TestScopesTheApplicationAddsAreAskedForOnce(t *testing.T) {
 	t.Parallel()
 	iss := oidctest.New(t)
-	p, err := New(t.Context(), "example", iss.URL(), Config{ClientID: clientID, RedirectURL: redirectURL, Scopes: []string{"email", "groups", ""}})
+	p, err := New("example", iss.URL(), Config{ClientID: clientID, RedirectURL: redirectURL, Scopes: []string{"email", "groups", ""}})
 	if err != nil {
 		t.Fatalf("New() = %v", err)
 	}
 
-	redirect, _ := p.Begin()
+	redirect, _ := begin(t, p)
 	sent, err := url.Parse(redirect)
 	if err != nil {
 		t.Fatal(err)
@@ -393,7 +473,7 @@ func TestGitHubReturnsThePrimaryVerifiedEmail(t *testing.T) {
 			t.Parallel()
 			p := newGitHub(t, tt.user, tt.emails)
 
-			redirect, flow := p.Begin()
+			redirect, flow := begin(t, p)
 			sent, err := url.Parse(redirect)
 			if err != nil {
 				t.Fatal(err)
@@ -421,7 +501,7 @@ func TestGitHubWithoutAUserIsNotASignIn(t *testing.T) {
 	t.Parallel()
 	p := newGitHub(t, map[string]any{"login": "ada"}, nil)
 
-	_, flow := p.Begin()
+	_, flow := begin(t, p)
 	if _, err := p.Finish(t.Context(), flow, url.Values{"state": {flow.State}, "code": {"the-code"}}); !errors.Is(err, ErrSignInFailed) {
 		t.Errorf("Finish() with a user that has no ID = %v, want ErrSignInFailed", err)
 	}

@@ -3,9 +3,9 @@
 // server. A test builds a provider on it and plays the user:
 //
 //	issuer := oidctest.New(t)
-//	provider, err := oidc.New(ctx, "example", issuer.URL(), oidc.Config{ClientID: "app", RedirectURL: callbackURL})
+//	provider, err := oidc.New("example", issuer.URL(), oidc.Config{ClientID: "app", RedirectURL: callbackURL})
 //
-//	redirect, flow := provider.Begin()
+//	redirect, flow, err := provider.Begin(ctx)
 //	callback := issuer.SignIn(redirect, oidctest.User{Subject: "u1", Email: "ada@example.com", EmailVerified: true})
 //	identity, err := provider.Finish(ctx, flow, callback)
 //

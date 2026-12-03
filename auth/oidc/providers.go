@@ -29,8 +29,8 @@ const (
 
 // Google signs users in with a Google account. Its identities are named
 // [NameGoogle].
-func Google(ctx context.Context, cfg Config, opts ...Option) (*Provider, error) {
-	return New(ctx, NameGoogle, googleIssuer, cfg, opts...)
+func Google(cfg Config, opts ...Option) (*Provider, error) {
+	return New(NameGoogle, googleIssuer, cfg, opts...)
 }
 
 // Microsoft signs users in with an account of one Microsoft Entra tenant,
@@ -44,7 +44,7 @@ func Google(ctx context.Context, cfg Config, opts ...Option) (*Provider, error) 
 // true. Entra lets an administrator set a user's email to any value, so the
 // address alone proves nothing; add the optional claim to the application's
 // registration to link accounts by email.
-func Microsoft(ctx context.Context, tenant string, cfg Config, opts ...Option) (*Provider, error) {
+func Microsoft(tenant string, cfg Config, opts ...Option) (*Provider, error) {
 	switch strings.ToLower(tenant) {
 	case "":
 		return nil, errors.New("oidc: microsoft needs a tenant")
@@ -52,7 +52,7 @@ func Microsoft(ctx context.Context, tenant string, cfg Config, opts ...Option) (
 		return nil, fmt.Errorf("oidc: microsoft needs the ID or the domain of one tenant, not %q", tenant)
 	}
 	verified := func(claims idClaims) bool { return bool(claims.DomainVerified) }
-	return discover(ctx, NameMicrosoft, fmt.Sprintf(microsoftIssuer, tenant), cfg, verified, opts)
+	return newDiscovered(NameMicrosoft, fmt.Sprintf(microsoftIssuer, tenant), cfg, verified, opts)
 }
 
 // GitHub signs users in with a GitHub account, over OAuth2: GitHub issues
