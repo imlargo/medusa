@@ -781,7 +781,7 @@ func TestAChangeOfPasswordDropsAPendingEmailChange(t *testing.T) {
 	t.Parallel()
 	svc, _, registered := newAccount(t)
 	ctx := t.Context()
-	userID, current := registered.User.ID, sessionOf(t, registered.Tokens.AccessToken)
+	userID := registered.User.ID
 
 	issue := func() string {
 		t.Helper()
@@ -812,7 +812,7 @@ func TestAChangeOfPasswordDropsAPendingEmailChange(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Login() = %v", err)
 	}
-	current = sessionOf(t, again.Tokens.AccessToken)
+	current := sessionOf(t, again.Tokens.AccessToken)
 	change = issue()
 	if err := svc.ChangePassword(ctx, userID, current, "correct horse", "a new passphrase"); err != nil {
 		t.Fatalf("ChangePassword() = %v", err)
