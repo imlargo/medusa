@@ -1,6 +1,6 @@
 # AGENTS.md
 
-How to work in this repository. Read it before changing anything. Product context and status live in [context.md](context.md), what comes next in [docs/roadmap.md](docs/roadmap.md), how the system behaves at runtime in [docs/architecture.md](docs/architecture.md), the dashboards and alerts in [docs/operations.md](docs/operations.md), and the reasoning behind the layout in [docs/adr/](docs/adr/) (0001: Medusa apart from the app, 0002: batteries as optional modules, 0003: application errors and business rules, 0004: the job queue on Postgres, 0005: the caller as a Principal in the context, 0006: events as an outbox on the job queue, 0007: each feature owns its tables, 0008: the API contract on Huma, 0009: a job kind as a typed value, 0010: a single-use ticket opens a stream, 0011: key pairs sign the access tokens, 0012: sign-in at an identity provider ends with a code, 0013: a hub holds the websockets of its replica, 0014: the queue admin is a handler behind a token).
+How to work in this repository. Read it before changing anything. Product context and status live in [context.md](context.md), what comes next in [docs/roadmap.md](docs/roadmap.md), how the system behaves at runtime in [docs/architecture.md](docs/architecture.md), the dashboards and alerts in [docs/operations.md](docs/operations.md), and the reasoning behind the layout in [docs/adr/](docs/adr/) (0001: Medusa apart from the app, 0002: batteries as optional modules, 0003: application errors and business rules, 0004: the job queue on Postgres, 0005: the caller as a Principal in the context, 0006: events as an outbox on the job queue, 0007: each feature owns its tables, 0008: the API contract on Huma, 0009: a job kind as a typed value, 0010: a single-use ticket opens a stream, 0011: key pairs sign the access tokens, 0012: sign-in at an identity provider ends with a code, 0013: a hub holds the websockets of its replica, 0014: the queue admin is a handler behind a token, 0015: a job records the steps it finished).
 
 ## The mental model
 
@@ -69,7 +69,7 @@ Batteries:
 | `postgres/events/eventstest` | `Published[T](t, conn, name)`: the events published and not yet delivered; `Dispatch(t, worker)`: hands the next one to its subscribers |
 | `postgres/flagstore` | Feature flags in a table: `Install`, `New(conn)`, `Load`, `Set`, `Delete`. The loader of the core's `flags` |
 | `postgres/idempotency` | The store of `middleware.Idempotency`: `Install`, `New(pool)`, `Purge` |
-| `postgres/queue` | Jobs on Postgres: `Install`, `New(conn)`, `Enqueue`/`EnqueueTx`, `Cancel`, `Worker(logger, queues)`, `Kind[T]` (a kind declared once: `Enqueue`, `EnqueueTx`, `Register`, `Handle`, `Schedule`, `Periodic`), `Register`, `Schedule` (cron), `Periodic`, `WithOnGiveUp`, `HoldsLease`, `Status`, `Stats`, `KindStats`, `Failed`, `Active`, `Retry`, `CancelJob` |
+| `postgres/queue` | Jobs on Postgres: `Install`, `New(conn)`, `Enqueue`/`EnqueueTx`, `Cancel`, `Worker(logger, queues)`, `Kind[T]` (a kind declared once: `Enqueue`, `EnqueueTx`, `Register`, `Handle`, `Schedule`, `Periodic`), `Register`, `Schedule` (cron), `Periodic`, `WithOnGiveUp`, `HoldsLease`, `Step` and `StepValue` (a part of a handler that a retried job does not repeat), `Status`, `Stats`, `KindStats`, `Failed`, `Active`, `Retry`, `RetryFromStart`, `CancelJob` |
 | `postgres/queue/queueadmin` | The queue over HTTP for an operator: `New(jobs, logger, token)` is an `http.Handler` with the depth per queue and kind, the failed jobs, the jobs that wait or run, retry and cancel, as JSON behind a bearer token, and a page that calls it; `WithoutPayloads()` |
 | `postgres/queue/queuetest` | `Enqueued[T](t, conn, kind)`: the payloads of the waiting jobs of a kind; `RunNext(t, worker, kind)`: runs the next one through its handler, in the test's goroutine |
 | `auth` | `Principal` in the context: `Middleware(authenticators...)`, `Enrich`, `Require(scopes...)`, `PrincipalFrom(ctx)`, `SubjectFrom[S](ctx)`; authenticators `NewJWT[S]` (`Sign`, `Parse`, `WithScopes`, `WithTenant`; HS256 with a secret), `NewJWTWithKeys[S](keys)` (EdDSA with key pairs: the first signs, all verify; `ParseKeys(pem)`, `Ed25519Key`, `SecretKey`, `JWKS()` for `/.well-known/jwks.json`), `NewVerifier[S](jwksURL, issuer)` for tokens another service or an identity provider signs (`WithAudience`, `WithAlgorithms`, `WithClockSkew`; 503 `auth.key_set_unavailable` until it has the keys; `ForAudience` when signing) and `APIKeys(lookup)` (`X-API-Key`, and a bearer token with `AsBearer(prefix)`); `NewRefresher(store, ttl)` for opaque refresh tokens that rotate (`Start`, `Renew`, `Revoke`; a `Grant` names its session, which `WithSession` puts in the access token and `Principal.Session` reads back) over a `RefreshStore` the app implements; `NewTickets(store, purpose, ttl)` for single-use tickets that open a stream or a websocket where no header can be sent (`Issue`, `Redeem`, an `Authenticator` on `?ticket=`), over a `TicketStore`: `NewMemoryTicketStore` for one replica, the `redis` battery's `OneTime` for several; `NewOneTimeTokens(store, purpose, ttl)` for the token of a mailed link, such as a password reset (`Issue`, `Redeem`, once; `Void`), over a `OneTimeTokenStore` the app implements on its database |
@@ -301,6 +301,25 @@ Work caused by a request (send the receipt, process the upload) or by the clock 
 4. A test that runs the write and finds the job with `queuetest.Enqueued[T](t, pool, kind.Name)`, after `queue.Install(ctx, pool)` on the test database (see `store/store_test.go`). To run it, register the handler on a worker that is never started and call `queuetest.RunNext(t, worker, kind.Name)`: it returns the handler's error, with nothing to wait for.
 
 A handler returns an error to be retried later, and `queue.Permanent(err)` when no retry can help. A panic is retried like an error, unless the handler is registered with `queue.PanicIsPermanent()`. A job out of attempts stays in `medusa_jobs` with `status = 'failed'` and its `last_error`; `queue.Client.Failed` lists them and `Retry(id)` puts one back. With `QUEUE_ADMIN_TOKEN` set, the worker serves both to an operator at `/queue/` on `WORKER_PORT`, with the depth of each queue and kind and a cancel by job (`queueadmin`): the token retries and cancels anything, so it is a secret of the deployment and the port stays off the public network.
+
+A handler whose work has stages that are expensive to repeat (a download, a render, an upload) runs each as a step:
+
+```go
+upload, err := queue.StepValue(ctx, "upload", func(ctx context.Context) (Upload, error) { ... })
+if err != nil {
+    return err
+}
+return queue.Step(ctx, "publish", func(ctx context.Context) error { return publish(ctx, upload.Key) })
+```
+
+A step that returned nil is recorded on the job, under its lease, and a later run of the job skips it; `StepValue` also gives the later run what the step returned, stored as JSON (the key of a file, never the file). `Step` works only with the handler's `ctx`. See `account.PurgeSessions`.
+
+- A step can still run twice, when the worker dies between its end and its record: it stays safe to repeat.
+- Its name is stable. A rename runs the step again for the jobs already in the queue, and so does a value that changed shape.
+- A handler has tens of steps, not thousands: they are read with the job at every claim.
+- A step that is one short write to the database can be recorded with it: `Step` inside `store.WithTx`, with its `ctx`. One step per transaction, before any other write of it, and nothing slow in it, since it holds the job's row and the lease is renewed behind it.
+- Steps say what one job did. A handler registered with `queue.Coalesce()` stands in for other jobs, so it does not run in steps.
+- `jobs.Retry(id)` keeps the steps of a failed job; `jobs.RetryFromStart(id)` forgets them, for a step whose result turned out wrong.
 
 When the application keeps its own row for a job's work (a render, an export), three things keep the two in step:
 
