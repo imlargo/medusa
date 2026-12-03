@@ -88,7 +88,8 @@ type ActiveJob struct {
 	// handler has not returned yet.
 	CancelRequested bool
 
-	// Steps names the steps the job finished so far ([Step]), sorted.
+	// Steps names the steps the job finished so far ([Step]), sorted by
+	// their bytes.
 	Steps []string
 }
 
@@ -126,7 +127,7 @@ func (c *Client) Active(ctx context.Context, filter ActiveFilter) ([]ActiveJob, 
 	rows, err := c.conn.Query(ctx, `
 		SELECT id, queue, kind, payload, status, attempts, max_attempts, last_error,
 		       enqueued_at, scheduled_for, started_at, cancel_requested_at IS NOT NULL,
-		       ARRAY(SELECT jsonb_object_keys(steps) ORDER BY 1)
+		       ARRAY(SELECT step FROM jsonb_object_keys(steps) AS step ORDER BY step COLLATE "C")
 		FROM medusa_jobs
 		WHERE status IN ('queued', 'running')
 		  AND ($1 = '' OR queue = $1)

@@ -18,12 +18,13 @@
 //	GET  /failed                  failed jobs, newest first
 //	GET  /jobs                    jobs that wait or run, newest first
 //	POST /jobs/{id}/retry         puts a failed job back in its queue
-//	POST /jobs/{id}/retry?from=start  the same, and it forgets the steps it finished
 //	POST /jobs/{id}/cancel        cancels a job that has not ended
 //
 // The lists take queue, kind, limit (50, at most 500) and before (the id of
 // the last job of the previous page, which the answer gives as next_before);
 // /jobs also takes state, queued or running. A retry and a cancel answer 204.
+// A retry keeps the steps the job finished, which both lists give as steps;
+// with ?from=start it forgets them and the job does all its work again.
 // An error is {"code": "...", "error": "..."}: the code is stable
 // (unauthorized, invalid_request, not_found, internal), the text is for a
 // person.

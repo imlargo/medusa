@@ -75,7 +75,10 @@ function actionButton(label, id, confirmText, run) {
     if (!window.confirm(confirmText)) {
       return;
     }
-    button.disabled = true;
+    // Every action of the job, so a second one is not sent while the
+    // first is on its way.
+    const buttons = button.closest('td').querySelectorAll('button');
+    buttons.forEach((each) => { each.disabled = true; });
     try {
       await run();
       await load();
@@ -91,16 +94,21 @@ function actionButton(label, id, confirmText, run) {
   return button;
 }
 
+// The steps a job finished. A replica of a version before them sends none.
+function stepsOf(job) {
+  return job.steps || [];
+}
+
 // A failed job that finished steps can go on after them, or do them again.
 function retryActions(job) {
   const retry = () => call('jobs/' + job.id + '/retry', 'POST');
-  if (job.steps.length === 0) {
+  if (stepsOf(job).length === 0) {
     return action('Retry', job.id, 'Put job ' + job.id + ' back in its queue? It runs again from the start.', retry);
   }
   const td = action('Retry', job.id,
-    'Put job ' + job.id + ' back in its queue? It goes on after the steps it finished: ' + job.steps.join(', ') + '.', retry);
+    'Put job ' + job.id + ' back in its queue? It goes on after the steps it finished: ' + stepsOf(job).join(', ') + '.', retry);
   td.append(actionButton('Retry from start', job.id,
-    'Put job ' + job.id + ' back in its queue and forget the steps it finished? It does all its work again: ' + job.steps.join(', ') + '.',
+    'Put job ' + job.id + ' back in its queue and forget the steps it finished? It does all its work again: ' + stepsOf(job).join(', ') + '.',
     () => call('jobs/' + job.id + '/retry?from=start', 'POST')));
   return td;
 }
@@ -166,7 +174,7 @@ function showFailed(jobs, append) {
   for (const job of jobs) {
     tbody.append(row([
       cell(job.id, 'n'), cell(job.queue), cell(job.kind), cell(job.attempts, 'n'), cell(when(job.failed_at)),
-      cell(job.last_error, 'mono'), cell(job.steps.join(', '), 'mono'), cell(payload(job), 'mono'),
+      cell(job.last_error, 'mono'), cell(stepsOf(job).join(', '), 'mono'), cell(payload(job), 'mono'),
       retryActions(job),
     ]));
   }
@@ -185,7 +193,7 @@ function showJobs(jobs, append) {
     tbody.append(row([
       cell(job.id, 'n'), cell(job.queue), cell(job.kind), cell(state),
       cell(job.attempts + ' of ' + job.max_attempts, 'n'), cell(when(job.scheduled_for)),
-      cell(job.last_error, 'mono'), cell(job.steps.join(', '), 'mono'), cell(payload(job), 'mono'),
+      cell(job.last_error, 'mono'), cell(stepsOf(job).join(', '), 'mono'), cell(payload(job), 'mono'),
       action('Cancel', job.id, 'Cancel job ' + job.id + '? A job that is running is asked to stop; what it already did stays done.',
         () => call('jobs/' + job.id + '/cancel', 'POST')),
     ]));

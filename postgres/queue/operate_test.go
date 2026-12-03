@@ -3,6 +3,7 @@ package queue
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 )
@@ -222,5 +223,46 @@ func TestCancelJobCancelsByID(t *testing.T) {
 	}
 	if canceled, err := c.CancelJob(ctx, failed); err != nil || canceled {
 		t.Errorf("CancelJob() of a failed job = %v, %v, want false", canceled, err)
+	}
+}
+
+// The lists name the steps a job finished, in the order of their bytes
+// whatever the collation of the database, and an empty list for a job
+// without steps.
+func TestTheListsNameTheStepsAJobFinished(t *testing.T) {
+	t.Parallel()
+	c, pool := newClient(t)
+	ctx := t.Context()
+
+	plain, _, err := c.Enqueue(ctx, "mail.send", nil, After(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	stepped, _, err := c.Enqueue(ctx, "video.render", nil, After(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE medusa_jobs SET steps = '{"download": 1, "Upload": {"key": "a"}, "encode": null}' WHERE id = $1`, stepped); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"Upload", "download", "encode"}
+
+	active, err := c.Active(ctx, ActiveFilter{})
+	if err != nil || len(active) != 2 {
+		t.Fatalf("Active() = %+v, %v, want the two jobs", active, err)
+	}
+	if !slices.Equal(active[0].Steps, want) || len(active[1].Steps) != 0 {
+		t.Errorf("Active() steps = %v and %v, want %v and none", active[0].Steps, active[1].Steps, want)
+	}
+
+	if _, err := pool.Exec(ctx, "UPDATE medusa_jobs SET status = 'failed', finished_at = now() WHERE id IN ($1, $2)", plain, stepped); err != nil {
+		t.Fatal(err)
+	}
+	failed, err := c.Failed(ctx, FailedFilter{})
+	if err != nil || len(failed) != 2 {
+		t.Fatalf("Failed() = %+v, %v, want the two jobs", failed, err)
+	}
+	if !slices.Equal(failed[0].Steps, want) || len(failed[1].Steps) != 0 {
+		t.Errorf("Failed() steps = %v and %v, want %v and none", failed[0].Steps, failed[1].Steps, want)
 	}
 }
