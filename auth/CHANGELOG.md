@@ -4,6 +4,8 @@ All notable changes to `github.com/imlargo/medusa/auth`. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-03
+
 ### Added
 
 - Sessions have an identifier. `Refresher.Start(ctx, subject)` and `Refresher.Renew(ctx, token)` return a `Grant`: the subject, the refresh token and `Session`, the same for every token rotated from one sign-in (the `Family` of the stored tokens). `Issue` and `Rotate` stay, as the same calls without the session: new code uses `Start` and `Renew`.
@@ -85,7 +87,8 @@ Steps 1 and 2 can be one deploy when clients can take a 401 and refresh: during 
 - `JWT[S]`: HS256 tokens with a typed subject (`int64` or `string`) in the standard `sub` claim and an optional issuer.
 - `Middleware` requires a valid bearer token and answers `auth.invalid_token` otherwise; `SubjectFrom[S]` reads the subject in a handler.
 
-[Unreleased]: https://github.com/imlargo/medusa/compare/auth/v0.5.0...HEAD
+[Unreleased]: https://github.com/imlargo/medusa/compare/auth/v0.6.0...HEAD
+[0.6.0]: https://github.com/imlargo/medusa/releases/tag/auth/v0.6.0
 [0.5.0]: https://github.com/imlargo/medusa/releases/tag/auth/v0.5.0
 [0.4.0]: https://github.com/imlargo/medusa/releases/tag/auth/v0.4.0
 [0.3.0]: https://github.com/imlargo/medusa/releases/tag/auth/v0.3.0

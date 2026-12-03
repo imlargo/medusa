@@ -4,6 +4,8 @@ All notable changes to `github.com/imlargo/medusa/auth/oidc`. The format follows
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-03
+
 ### Added
 
 - Sign-in at an identity provider, with the authorization code flow, PKCE (S256), a state and a nonce. `Provider.Begin(ctx)` returns the URL to send the browser to and the `Flow` to keep; `Provider.Finish(ctx, flow, query)` checks the callback against the flow, exchanges the code, verifies the ID token (signature, issuer, audience, expiry, nonce) and returns an `Identity`. The `Flow` names its provider, and `Finish` refuses the flow of another one. It returns an `Identity`: provider, subject, email, whether the provider verified the email, and name.
@@ -12,3 +14,6 @@ All notable changes to `github.com/imlargo/medusa/auth/oidc`. The format follows
 - Errors, declared with `apperr`: `ErrInvalidCallback` (400 `oidc.invalid_callback`), `ErrSignInRefused` (403 `oidc.sign_in_refused`), `ErrSignInFailed` (401 `oidc.sign_in_failed`) and `ErrProviderUnavailable` (503 `oidc.provider_unavailable`), which is also a provider that answers that it failed (`server_error`, `temporarily_unavailable`, a 5xx from its token endpoint).
 - `WithHTTPClient` replaces the client the provider is called with. The default has a timeout of 10 seconds.
 - `oidctest`: an OpenID Connect issuer on a local server for tests. `New(t)`, `SignIn(redirectURL, user)` and `Decline(redirectURL)` play the user, `ForgeSignatures()` and `User.Claims` make tokens that must not verify.
+
+[Unreleased]: https://github.com/imlargo/medusa/compare/auth/oidc/v0.1.0...HEAD
+[0.1.0]: https://github.com/imlargo/medusa/releases/tag/auth/oidc/v0.1.0
