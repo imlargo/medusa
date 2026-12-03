@@ -37,6 +37,21 @@
 // longer each time and honoring Retry-After. A POST without that header is
 // never retried: the first attempt may have been applied.
 //
+// # When a service is down
+//
+// Timeouts and retries bound one call. They do not stop the next one: while
+// a service is down, every call still waits for its timeout and retries.
+// [WithBreaker] does: after enough failures in a row the client fails calls
+// at once, with the same [ErrUnavailable], and tries the service again
+// after a pause.
+//
+//	stripe := httpclient.New(
+//	    httpclient.WithBaseURL("https://api.stripe.com"),
+//	    httpclient.WithBreaker(httpclient.Breaker{OnStateChange: func(from, to httpclient.BreakerState) {
+//	        logger.Warn("stripe breaker", "from", from.String(), "to", to.String())
+//	    }}),
+//	)
+//
 // # Redirects
 //
 // Redirects are followed as net/http does: up to ten, with the body sent
@@ -145,6 +160,9 @@ type Client struct {
 
 	// guarded is the transport WithSSRFGuard asked for.
 	guarded *http.Transport
+
+	// breaker is nil without WithBreaker.
+	breaker *breaker
 }
 
 // DefaultRetryOn returns the statuses that mean "not now" rather than "no":
@@ -268,7 +286,19 @@ func (c *Client) Do(req *http.Request) (*http.Response, error) {
 	ctx := req.Context()
 	c.prepare(req)
 
+	// lastErr is what the previous attempt failed with.
+	var lastErr error
 	for attempt := 0; ; attempt++ {
+		sent, allowed := c.breaker.allow()
+		if !allowed {
+			if lastErr != nil {
+				// The breaker opened while this call was retrying: what
+				// its own attempt failed with says more.
+				return nil, lastErr
+			}
+			return nil, ErrUnavailable.WithCause(fmt.Errorf("%s %s: %w", req.Method, safeURL(req.URL), ErrBreakerOpen))
+		}
+
 		resp, err := c.http.Do(req)
 
 		var wait time.Duration
@@ -277,22 +307,29 @@ func (c *Client) Do(req *http.Request) (*http.Response, error) {
 			if ctx.Err() != nil {
 				// The caller gave up or ran out of time: its own outcome,
 				// not the other service's.
+				c.breaker.done(sent, outcomeNone)
 				return nil, fmt.Errorf("%s %s: %w", req.Method, safeURL(req.URL), ctx.Err())
 			}
 			if errors.Is(err, ErrAddressNotAllowed) {
 				// Refused here, not by the other service: no retry changes
 				// it, and it is not a 503.
+				c.breaker.done(sent, outcomeNone)
 				return nil, fmt.Errorf("%s %s: %w", req.Method, safeURL(req.URL), withoutURL(err))
 			}
+			c.breaker.done(sent, outcomeFailure)
 			err = ErrUnavailable.WithCause(fmt.Errorf("%s %s: %w", req.Method, safeURL(req.URL), withoutURL(err)))
 		case resp.StatusCode >= 200 && resp.StatusCode < 300:
+			c.breaker.done(sent, outcomeSuccess)
 			resp.Body = http.MaxBytesReader(nil, resp.Body, c.maxBytes)
 			return resp, nil
 		default:
 			statusErr := newStatusError(req, resp)
 			if !slices.Contains(c.retryOn, resp.StatusCode) {
+				// It answered, and the answer is about this request.
+				c.breaker.done(sent, outcomeSuccess)
 				return nil, statusErr
 			}
+			c.breaker.done(sent, outcomeFailure)
 			wait = retryAfter(resp.Header)
 			err = ErrUnavailable.WithCause(statusErr)
 		}
@@ -313,6 +350,7 @@ func (c *Client) Do(req *http.Request) (*http.Response, error) {
 			}
 			req.Body = body
 		}
+		lastErr = err
 	}
 }
 

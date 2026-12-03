@@ -182,7 +182,7 @@ Small items that unblock the rest or close a risk in the code today.
 | 7.6 | **OpenAPI diff in CI**: a breaking change to the contract fails the PR unless it is accepted | S | P0 | #93 |
 | 7.7 | **Migration lint** (squawk) and an expand and contract recipe | S | P1 | #94 |
 | 7.8 | **Compose for development**: Postgres, Redis, Mailpit and Jaeger with `make up` | S | P0 | #95 |
-| 7.9 | **Circuit breaker** in `httpclient` | S | P1 | #96 |
+| 7.9 | **Circuit breaker** in `httpclient`. Done, unreleased: `WithBreaker`, `Breaker`, `BreakerState`, `ErrBreakerOpen` | S | P1 | #96 |
 
 ### Phase 8: Auth v1
 
