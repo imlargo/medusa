@@ -186,9 +186,9 @@ Data that belongs to an organization is reached under the organization's path, b
 4. The input declares the parameter, so the document has it, by embedding `org.OrganizationInput`. The handler does not read it: it takes the organization from `orgID, userID, err := org.Entered(ctx)`, which is what `org.Handler.Enter` checked against the caller's memberships. On a route outside `g.tenant` that call fails with a 500, where a handler that reads the organization from its input would serve any organization to anyone signed in.
 5. What only some roles may do takes a scope, named `<things>:<verb>`: add it to `org.Role.Scopes` for the roles that have it and to `roleScopes`, and `api.Scopes(auth.Require, scope)` with `auth.ErrInsufficientScope` in the route's `api.Errors`.
 6. A rule about one resource (only its author edits it) stays in the service, with its declared error.
-7. A test through the router that a member of another organization gets 404 for the resource, with its real ID (see `bootstrap/org_test.go`).
+7. A test through the router that names a resource of another organization under the path of the caller's own, with its real ID, and gets the 404 of a resource that does not exist (see `bootstrap/tenancy_test.go`).
 
-The repository takes the organization as an argument of every method that reads or changes a row, next to the row's ID, and answers the feature's `ErrNotFound` for a row of another organization: the same answer as for a row that does not exist. A test through the router asks for a resource of another organization and gets that 404 (see `bootstrap/tenancy_test.go`).
+The repository takes the organization as an argument of every method that reads or changes a row, next to the row's ID, and answers the feature's `ErrNotFound` for a row of another organization: the same answer as for a row that does not exist.
 
 The check reads each statement and not its meaning: a join of two tables with tenant data passes with one of them filtered. Row Level Security (roadmap 9.5) is the line behind it.
 
