@@ -10,7 +10,7 @@ All notable changes to `github.com/imlargo/medusa/auth`. The format follows [Kee
 - `RequirePermission(permissions...)` guards a route and answers 403 `auth.permission_denied` (`ErrPermissionDenied`). It panics without a permission.
 - `Can(ctx, permission)` and `Principal.Can` ask inside a handler or a service.
 - Scopes stay what the credential may do. A route that asks for both refuses a credential limited to another scope whatever its owner's role is; a route that asks only for a permission is open to every credential of the member.
-- `Principal.Metadata` and a ticket leave permissions out, as jobs and streams decide again.
+- `Principal.Metadata` and a ticket leave permissions out: work that runs later decides again, and a stream opened with a ticket has none.
 
 ## [0.6.0] - 2026-12-03
 

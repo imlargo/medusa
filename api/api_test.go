@@ -466,6 +466,16 @@ func TestARouteRequiresWhatARoleAllows(t *testing.T) {
 	}
 }
 
+// A route that asks for no permission would be open.
+func TestPermissionsNeedsAPermission(t *testing.T) {
+	defer func() {
+		if recover() == nil {
+			t.Error("Permissions() without a permission did not panic")
+		}
+	}()
+	api.Permissions(func(...string) gin.HandlerFunc { return func(*gin.Context) {} })
+}
+
 func TestTheDocumentDescribesWhatTheRoutesDo(t *testing.T) {
 	engine, docs, v1 := newAPI(t, api.WithDocs(true))
 	api.Get(v1, "/orders/{id}", func(context.Context, *getOrderInput) (*order, error) { return &order{}, nil },

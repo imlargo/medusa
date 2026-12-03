@@ -86,7 +86,7 @@ func Scopes(guard func(scopes ...string) gin.HandlerFunc, scopes ...string) Oper
 // A scope is what a credential may do and goes in [Scopes]. A permission
 // is what a role may do, whichever credential the member signed in with.
 // It panics without a permission. With [Document], which registers no
-// route, it only writes the extension: the handler checks.
+// route, it only writes the extension: the handler has to check it.
 func Permissions(guard func(permissions ...string) gin.HandlerFunc, permissions ...string) OperationOption {
 	if len(permissions) == 0 {
 		panic("api: Permissions needs at least one permission")
