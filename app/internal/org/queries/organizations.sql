@@ -29,6 +29,8 @@ DELETE FROM organizations
 WHERE id = $1;
 
 -- name: ListOrganizationsOfUser :many
+-- cross-tenant: every organization of one user, which is how a user finds
+-- the ones to act in.
 SELECT o.id, o.name, o.created_at, o.updated_at, m.role
 FROM memberships m
 JOIN organizations o ON o.id = m.organization_id
