@@ -6,7 +6,7 @@ All notable changes to `github.com/imlargo/medusa/api`. The format follows [Keep
 
 ### Added
 
-- `Permissions(guard, permissions...)`: a route option that requires what a role allows, next to `Scopes` for what a credential allows. The guard is the auth battery's `auth.RequirePermission`, and the document lists the permissions on the route as `x-permissions`.
+- `Permissions(guard, permissions...)`: a route option that requires what a role allows, next to `Scopes` for what a credential allows. The guard is the auth battery's `auth.RequirePermission`, and the document lists the permissions on the route as `x-permissions`. It panics without a permission.
 
 ## [0.2.0] - 2026-12-03
 

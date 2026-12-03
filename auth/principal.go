@@ -51,9 +51,13 @@ type Principal struct {
 	// [Enrich], from the role it reads then, so a role that changed holds
 	// at the next request. Checked by [RequirePermission] and [Can].
 	//
-	// Scopes and permissions answer two questions, and a request needs a
-	// yes to both: an API key limited to "orders:read" does not delete an
-	// organization because its owner is one of the organization's owners.
+	// Scopes and permissions answer two questions. A route that asks for
+	// both ([Require] and [RequirePermission]) refuses an API key limited
+	// to "orders:read" whatever its owner's role is. A route that asks only
+	// for a permission is open to every credential of the member.
+	//
+	// Read it and do not change it: the slice may be shared with other
+	// requests.
 	Permissions []string
 
 	// Session is the session the request belongs to, when its token names
@@ -73,7 +77,8 @@ const (
 	MethodAPIKey = "api_key"
 )
 
-// Has reports whether the principal has scope.
+// Has reports whether the principal has scope: whether its credential
+// allows it. What its role allows is [Principal.Can].
 func (p Principal) Has(scope string) bool {
 	return slices.Contains(p.Scopes, scope)
 }

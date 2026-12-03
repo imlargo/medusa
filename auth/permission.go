@@ -12,7 +12,7 @@ import (
 
 // ErrPermissionDenied: the caller is known and its credentials are good,
 // and what it is in the tenant does not allow this.
-var ErrPermissionDenied = apperr.PermissionDenied("auth.permission_denied", "your role does not allow this action")
+var ErrPermissionDenied = apperr.PermissionDenied("auth.permission_denied", "you are not allowed to do this here")
 
 // Can reports whether the principal has permission: whether what it is in
 // its tenant allows the action.
@@ -39,8 +39,13 @@ func Can(ctx context.Context, permission string) bool {
 //
 // It runs after the [Enrich] that fills [Principal.Permissions], and next
 // to [Require] on a route that asks for both: Require is about the
-// credential, RequirePermission about the role.
+// credential, RequirePermission about the role. It panics without a
+// permission: a guard that asks for nothing lets everyone through.
 func RequirePermission(permissions ...string) gin.HandlerFunc {
+	if len(permissions) == 0 {
+		panic("auth: RequirePermission needs at least one permission")
+	}
+
 	return func(c *gin.Context) {
 		principal, ok := PrincipalFrom(c.Request.Context())
 		if !ok {

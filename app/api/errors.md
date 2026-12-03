@@ -28,7 +28,7 @@ Every error the API answers with, as the `code` of its RFC 9457 problem. Generat
 | `auth.key_set_unavailable` | 503 | unavailable | the request could not be authenticated right now, retry later |
 | `auth.malformed_credentials` | 401 | unauthenticated | the authorization header must be 'Bearer &lt;token&gt;' |
 | `auth.missing_credentials` | 401 | unauthenticated | the authorization header is missing |
-| `auth.permission_denied` | 403 | permission_denied | your role does not allow this action |
+| `auth.permission_denied` | 403 | permission_denied | you are not allowed to do this here |
 | `device.invalid_reply` | 503 | unavailable | the device answered with something that is not a reply |
 | `device.ticket_with_idempotency_key` | 400 | invalid | a ticket cannot be requested with an Idempotency-Key: every request gets a new one |
 | `device.users_only` | 403 | permission_denied | only a signed-in user has a device |

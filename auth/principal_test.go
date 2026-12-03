@@ -182,6 +182,16 @@ func TestRequirePermissionGuardsByWhatTheRoleAllows(t *testing.T) {
 	}
 }
 
+// A guard that asks for nothing would let everyone through.
+func TestRequirePermissionNeedsAPermission(t *testing.T) {
+	defer func() {
+		if recover() == nil {
+			t.Error("RequirePermission() without a permission did not panic")
+		}
+	}()
+	auth.RequirePermission()
+}
+
 var errNotAMember = apperr.PermissionDenied("workspace.not_a_member", "you are not a member of this workspace")
 
 // The tenant is chosen per request and checked now, not read from a token

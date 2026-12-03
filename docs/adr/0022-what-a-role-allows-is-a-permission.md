@@ -9,7 +9,7 @@ ADR 0020 put what a member's role allows into `Principal.Scopes`, next to the sc
 - What was this credential issued for? An API key limited to `orders:read`, a token of a partner's integration.
 - What may this caller do in this organization? An owner deletes it, a member does not.
 
-A request needs a yes to both, and one list gives an "or". `org.Handler.Enter` had to drop from the token's scopes every name a role could grant, and each new role permission had to be added to that list (`roleScopes`) or a token that carried the name would have it in every organization. The first API key limited to a scope would have gained whatever its owner's role allows. Roadmap 9.4 asks for `auth.Can` over a map from roles to permissions that the app defines.
+A request needs a yes to both, and one list gives an "or". `org.Handler.Enter` had to drop from the token's scopes every name a role could grant, and each new role permission had to be added to that list (`roleScopes`) or a token that carried the name would have it in every organization. A route could not ask for both, so the first API key limited to a scope would have gained whatever its owner's role allows. Roadmap 9.4 asks for `auth.Can` over a map from roles to permissions that the app defines.
 
 ## Decision
 
@@ -30,4 +30,5 @@ A request needs a yes to both, and one list gives an "or". `org.Handler.Enter` h
 
 - The organization routes answer 403 `auth.permission_denied` where they answered `auth.insufficient_scope`, and no longer list a scope in `security`. They were merged the same day and are in no release of a client.
 - `auth` and `api` gain names and lose none. An application that put role permissions in `Scopes` keeps working, and moves when it issues its first limited credential.
+- A route that asks only for a permission is open to every credential of the member. The app issues no limited credential today. The first one (an API key with scopes) needs `api.Scopes` on every route of `g.tenant` it must not reach.
 - A permission added to a role holds at the member's next request. Nothing is cached and no token is reissued.
