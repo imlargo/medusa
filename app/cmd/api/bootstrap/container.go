@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"os"
 	"time"
 
@@ -23,6 +24,7 @@ import (
 
 	"github.com/imlargo/medusa"
 	"github.com/imlargo/medusa/auth"
+	"github.com/imlargo/medusa/auth/oidc"
 	"github.com/imlargo/medusa/health"
 	"github.com/imlargo/medusa/mail"
 	"github.com/imlargo/medusa/metrics"
@@ -35,6 +37,7 @@ import (
 	"github.com/imlargo/medusa/app/internal/account"
 	"github.com/imlargo/medusa/app/internal/config"
 	"github.com/imlargo/medusa/app/internal/events"
+	"github.com/imlargo/medusa/app/internal/identity"
 	"github.com/imlargo/medusa/app/internal/mails"
 	"github.com/imlargo/medusa/app/internal/session"
 	"github.com/imlargo/medusa/app/internal/store"
@@ -73,6 +76,16 @@ const (
 	// the stream.
 	streamTicketPrefix  = redisKeyPrefix + ":events.tickets"
 	streamTicketPurpose = "events.stream"
+
+	// signInPrefix is where the sign-ins at a provider are kept while they
+	// are in progress, and the codes they end with until they are traded.
+	signInPrefix = redisKeyPrefix + ":account.signin"
+
+	// providerCallbackPath is where a provider sends the browser back,
+	// under the API's public URL, and signInLandingPath the page of the
+	// frontend the browser ends on.
+	providerCallbackPath = "/v1/auth/providers/%s/callback"
+	signInLandingPath    = "/auth/callback"
 )
 
 // Container holds every dependency of the application.
@@ -97,6 +110,10 @@ type Container struct {
 
 	// MailTemplates renders the messages the app sends.
 	MailTemplates *mail.Templates
+
+	// Providers are the identity providers people can sign in at: the ones
+	// that are configured, which may be none.
+	Providers []*oidc.Provider
 
 	// Infrastructure, optional.
 	RedisClient *goredis.Client     // nil unless Redis is configured
@@ -139,6 +156,9 @@ type Handlers struct {
 	Health  *health.Handler
 	Account *account.Handler
 	Events  *events.Handler
+
+	// Providers serves the sign-in at identity providers.
+	Providers *account.ProviderHandler
 
 	// RequireVerifiedEmail guards the routes that are only for accounts
 	// whose address is verified.
@@ -259,6 +279,12 @@ func (c *Container) initInfrastructure(ctx context.Context, opts Options) error 
 		return fmt.Errorf("initialize jwt: %w", err)
 	}
 	c.JWT = jwtAuth
+
+	// Built, not called: a provider that is down fails the sign-ins made
+	// through it, not the start of the API.
+	if c.Providers, err = newSignInProviders(cfg.Providers); err != nil {
+		return fmt.Errorf("initialize the sign-in providers: %w", err)
+	}
 
 	// Redis first: with it, the event log and the rate limiter below are
 	// shared by every replica.
@@ -483,7 +509,7 @@ func (c *Container) buildServices() *Services {
 	}
 
 	return &Services{
-		Account: account.NewService(c.Store, user.NewRepository(c.DB), session.NewRepository(c.DB), token.NewRepository(c.DB), c.JWT, c.Config.Auth.TokenExpiration, c.Config.Auth.RefreshExpiration, c.Config.Auth.RefreshReuseGrace, accountOpts...),
+		Account: account.NewService(c.Store, user.NewRepository(c.DB), session.NewRepository(c.DB), token.NewRepository(c.DB), identity.NewRepository(c.DB), c.JWT, c.Config.Auth.TokenExpiration, c.Config.Auth.RefreshExpiration, c.Config.Auth.RefreshReuseGrace, accountOpts...),
 	}
 }
 
@@ -492,6 +518,13 @@ func (c *Container) buildHandlers() *Handlers {
 		Health:  health.NewHandler(c.HealthService),
 		Account: account.NewHandler(c.Services.Account),
 		Events:  events.NewHandler(c.Events, c.EventsLifecycle, c.JWT, c.streamTickets(), c.Config.Auth.TokenExpiration),
+
+		Providers: account.NewProviderHandler(c.Services.Account, c.Providers, c.signInStore(), c.Logger,
+			c.Config.Mail.FrontendURL+signInLandingPath,
+			// The cookie of a sign-in is only sent over https, except to an
+			// API served over plain http, which only development allows.
+			servedOverHTTPS(c.Config.Providers.PublicURL),
+		),
 
 		RequireVerifiedEmail: requireVerifiedEmail(c.Services.Account),
 	}
@@ -507,6 +540,59 @@ func (c *Container) streamTickets() *auth.Tickets {
 		store = redis.NewOneTime(c.RedisClient, streamTicketPrefix)
 	}
 	return auth.NewTickets(store, streamTicketPurpose, auth.DefaultTicketTTL)
+}
+
+// servedOverHTTPS reports whether rawURL, already validated by the
+// configuration, is an https URL.
+func servedOverHTTPS(rawURL string) bool {
+	parsed, err := url.Parse(rawURL)
+	return err == nil && parsed.Scheme == "https"
+}
+
+// signInStore keeps the sign-ins in progress and their codes. With Redis
+// every replica knows them, so the provider can send the browser back to
+// another replica than the one that started the sign-in; without it they
+// live in this process, which is right for one replica only.
+func (c *Container) signInStore() account.OneTimeStore {
+	if c.RedisClient != nil {
+		return redis.NewOneTime(c.RedisClient, signInPrefix)
+	}
+	return auth.NewMemoryTicketStore()
+}
+
+// newSignInProviders builds the providers that have a client ID.
+func newSignInProviders(cfg config.ProvidersConfig) ([]*oidc.Provider, error) {
+	client := func(name string, provider config.ProviderConfig) oidc.Config {
+		return oidc.Config{
+			ClientID:     provider.ClientID,
+			ClientSecret: provider.ClientSecret,
+			RedirectURL:  cfg.PublicURL + fmt.Sprintf(providerCallbackPath, name),
+		}
+	}
+
+	var providers []*oidc.Provider
+	if cfg.Google.Enabled() {
+		google, err := oidc.Google(client(oidc.NameGoogle, cfg.Google))
+		if err != nil {
+			return nil, err
+		}
+		providers = append(providers, google)
+	}
+	if cfg.Microsoft.Enabled() {
+		microsoft, err := oidc.Microsoft(cfg.Microsoft.Tenant, client(oidc.NameMicrosoft, cfg.Microsoft.ProviderConfig))
+		if err != nil {
+			return nil, err
+		}
+		providers = append(providers, microsoft)
+	}
+	if cfg.GitHub.Enabled() {
+		github, err := oidc.GitHub(client(oidc.NameGitHub, cfg.GitHub))
+		if err != nil {
+			return nil, err
+		}
+		providers = append(providers, github)
+	}
+	return providers, nil
 }
 
 // newMailSender picks the SMTP server when one is configured. Without one the

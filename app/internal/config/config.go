@@ -48,9 +48,10 @@ func (e Environment) IsValid() bool {
 
 // Config is the fully resolved application configuration.
 type Config struct {
-	Server   ServerConfig
-	Database DatabaseConfig
-	Auth     AuthConfig
+	Server    ServerConfig
+	Database  DatabaseConfig
+	Auth      AuthConfig
+	Providers ProvidersConfig
 
 	Environment Environment
 	Runtime     RuntimeConfig
@@ -94,6 +95,41 @@ type AuthConfig struct {
 	// RefreshReuseGrace is how long after its first use a refresh token is
 	// still accepted. Zero, the default, ends the session on any second use.
 	RefreshReuseGrace time.Duration
+}
+
+// ProvidersConfig is the identity providers people can sign in at. Each is
+// on when it has a client ID.
+type ProvidersConfig struct {
+	// PublicURL is the address browsers reach the API at. The providers
+	// send the browser back under it, so it is registered at each of them:
+	// PublicURL/v1/auth/providers/google/callback.
+	PublicURL string
+
+	Google    ProviderConfig
+	Microsoft MicrosoftConfig
+	GitHub    ProviderConfig
+}
+
+// ProviderConfig is what a provider issued to the application.
+type ProviderConfig struct {
+	ClientID     string
+	ClientSecret string
+}
+
+// Enabled reports whether the provider is configured.
+func (c ProviderConfig) Enabled() bool { return c.ClientID != "" }
+
+// MicrosoftConfig is an application registered in one Entra tenant.
+type MicrosoftConfig struct {
+	ProviderConfig
+
+	// Tenant is the ID of the tenant whose accounts sign in, a GUID.
+	Tenant string
+}
+
+// Enabled reports whether any provider is configured.
+func (c ProvidersConfig) Enabled() bool {
+	return c.Google.Enabled() || c.Microsoft.Enabled() || c.GitHub.Enabled()
 }
 
 // CORSConfig lists the origins allowed to call the API from a browser. The
@@ -240,6 +276,24 @@ func Load() (*Config, error) {
 			TokenExpiration:   l.Duration(envJWTTokenExpiration, defaultTokenExpiration),
 			RefreshExpiration: l.Duration(envJWTRefreshExpiration, defaultRefreshExpiration),
 			RefreshReuseGrace: l.Duration(envJWTRefreshReuseGrace, 0),
+		},
+		Providers: ProvidersConfig{
+			PublicURL: strings.TrimRight(l.String(envPublicURL, ""), "/"),
+			Google: ProviderConfig{
+				ClientID:     l.String(envGoogleClientID, ""),
+				ClientSecret: l.String(envGoogleClientSecret, ""),
+			},
+			Microsoft: MicrosoftConfig{
+				ProviderConfig: ProviderConfig{
+					ClientID:     l.String(envMicrosoftClientID, ""),
+					ClientSecret: l.String(envMicrosoftClientSecret, ""),
+				},
+				Tenant: l.String(envMicrosoftTenant, ""),
+			},
+			GitHub: ProviderConfig{
+				ClientID:     l.String(envGitHubClientID, ""),
+				ClientSecret: l.String(envGitHubClientSecret, ""),
+			},
 		},
 		Environment: environment,
 		Runtime: RuntimeConfig{
@@ -425,7 +479,52 @@ func (c *Config) Validate() error {
 		errs = append(errs, fmt.Errorf("%s: must be an https URL in %s", envFrontendURL, c.Environment))
 	}
 
-	errs = append(errs, c.Storage.validate())
+	errs = append(errs, c.Storage.validate(), c.Providers.validate(c.Environment))
+
+	return errors.Join(errs...)
+}
+
+// validate reports a provider that is half configured, and a public URL the
+// providers could not send a browser back to.
+func (c ProvidersConfig) validate(environment Environment) error {
+	var errs []error
+
+	half := func(provider ProviderConfig, idVar, secretVar string) {
+		if provider.ClientID == "" && provider.ClientSecret != "" {
+			errs = append(errs, fmt.Errorf("%s: required when %s is set", idVar, secretVar))
+		}
+		if provider.ClientID != "" && provider.ClientSecret == "" {
+			errs = append(errs, fmt.Errorf("%s: required when %s is set", secretVar, idVar))
+		}
+	}
+	half(c.Google, envGoogleClientID, envGoogleClientSecret)
+	half(c.Microsoft.ProviderConfig, envMicrosoftClientID, envMicrosoftClientSecret)
+	half(c.GitHub, envGitHubClientID, envGitHubClientSecret)
+	if c.Microsoft.Enabled() && c.Microsoft.Tenant == "" {
+		errs = append(errs, fmt.Errorf("%s: required when %s is set", envMicrosoftTenant, envMicrosoftClientID))
+	}
+
+	if !c.Enabled() {
+		return errors.Join(errs...)
+	}
+
+	// The callback is PublicURL plus a path: anything else in it would end
+	// up in the address registered at the provider.
+	public, err := url.Parse(c.PublicURL)
+	switch {
+	case c.PublicURL == "":
+		errs = append(errs, fmt.Errorf("%s: required when a sign-in provider is configured", envPublicURL))
+	case err != nil || public.Host == "" || (public.Scheme != "http" && public.Scheme != "https"):
+		errs = append(errs, fmt.Errorf("%s: must be an http or https URL", envPublicURL))
+	case public.User != nil || public.Path != "" || public.RawQuery != "" || public.ForceQuery || public.Fragment != "":
+		// A path would also be in front of the routes the sign-in cookie
+		// is sent to, which the cookie's own path would then not match.
+		errs = append(errs, fmt.Errorf("%s: must be a scheme and a host only: no credentials, no path, no query and no fragment", envPublicURL))
+	case !environment.IsDevelopment() && public.Scheme != "https":
+		// Over http the cookie that ties a sign-in to its browser, and the
+		// code the provider sends back, cross the network in the clear.
+		errs = append(errs, fmt.Errorf("%s: must be an https URL in %s", envPublicURL, environment))
+	}
 
 	return errors.Join(errs...)
 }

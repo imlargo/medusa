@@ -23,6 +23,7 @@ WORKDIR /src
 COPY go.mod go.sum ./
 COPY api/go.mod api/go.sum ./api/
 COPY auth/go.mod auth/go.sum ./auth/
+COPY auth/oidc/go.mod auth/oidc/go.sum ./auth/oidc/
 COPY env/go.mod env/go.sum ./env/
 COPY mail/go.mod mail/go.sum ./mail/
 COPY postgres/go.mod postgres/go.sum ./postgres/

@@ -437,6 +437,7 @@ func TestTheDocumentDescribesWhatTheRoutesDo(t *testing.T) {
 	api.Get(v1, "/internal", func(context.Context, *struct{}) (*order, error) { return &order{}, nil }, api.Hidden())
 	api.Document(v1, http.MethodGet, "/events", api.Summary("Stream of events"), api.Description("Server-sent events."))
 	v1.Router().GET("/events", func(c *gin.Context) { c.Status(http.StatusOK) })
+	api.Document(v1, http.MethodGet, "/exports/{id}/download", api.Status(http.StatusFound))
 
 	paths := docs.OpenAPI().Paths
 
@@ -471,6 +472,13 @@ func TestTheDocumentDescribesWhatTheRoutesDo(t *testing.T) {
 	}
 	if events := paths["/v1/events"]; events == nil || events.Get == nil || events.Get.Summary != "Stream of events" {
 		t.Errorf("the stream documented with Document is not in the document: %+v", events)
+	}
+
+	download := paths["/v1/exports/{id}/download"]
+	if download == nil || download.Get == nil || download.Get.Responses["302"] == nil || download.Get.Responses["200"] != nil {
+		t.Errorf("a redirect documented with Status(302) = %+v, want a 302 and no 200", download)
+	} else if params := download.Get.Parameters; len(params) != 1 || params[0].Name != "id" || params[0].In != "path" || !params[0].Required {
+		t.Errorf("its parameters = %+v, want the id its path names", params)
 	}
 
 	// The document and its page are served only because WithDocs is on.

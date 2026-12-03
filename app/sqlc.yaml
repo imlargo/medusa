@@ -45,3 +45,13 @@ sql:
       go:
         <<: *go
         out: internal/throttle/internal/db
+
+  - engine: postgresql
+    schema:
+      - internal/identity/migrations
+      - internal/user/migrations # identities.user_id references users
+    queries: internal/identity/queries
+    gen:
+      go:
+        <<: *go
+        out: internal/identity/internal/db

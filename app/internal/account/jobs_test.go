@@ -189,3 +189,16 @@ func TestEmailNoticeSaysWhatTheEventSays(t *testing.T) {
 		t.Errorf("sent = %+v, want one notice to the old address that names the new one", outbox.Sent())
 	}
 }
+
+func TestProviderNoticeGoesToTheOwnerOfTheAccount(t *testing.T) {
+	t.Parallel()
+	outbox := &mailtest.Sender{}
+	linked := events.Event[account.ProviderLinked]{Data: account.ProviderLinked{UserID: 7, Email: "ada@example.com", Provider: "google"}}
+	if err := account.ProviderNotice(outbox, templates(t))(t.Context(), linked); err != nil {
+		t.Fatalf("ProviderNotice() = %v", err)
+	}
+	sent := outbox.Sent().To("ada@example.com").Subject("A sign-in provider was linked to your account")
+	if len(sent) != 1 || !strings.Contains(sent[0].Text, "An account at google") {
+		t.Errorf("sent = %+v, want one notice that names the provider", outbox.Sent())
+	}
+}

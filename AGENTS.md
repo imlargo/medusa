@@ -1,6 +1,6 @@
 # AGENTS.md
 
-How to work in this repository. Read it before changing anything. Product context and status live in [context.md](context.md), what comes next in [docs/roadmap.md](docs/roadmap.md), how the system behaves at runtime in [docs/architecture.md](docs/architecture.md), and the reasoning behind the layout in [docs/adr/](docs/adr/) (0001: Medusa apart from the app, 0002: batteries as optional modules, 0003: application errors and business rules, 0004: the job queue on Postgres, 0005: the caller as a Principal in the context, 0006: events as an outbox on the job queue, 0007: each feature owns its tables, 0008: the API contract on Huma, 0009: a job kind as a typed value, 0010: a single-use ticket opens a stream, 0011: key pairs sign the access tokens).
+How to work in this repository. Read it before changing anything. Product context and status live in [context.md](context.md), what comes next in [docs/roadmap.md](docs/roadmap.md), how the system behaves at runtime in [docs/architecture.md](docs/architecture.md), and the reasoning behind the layout in [docs/adr/](docs/adr/) (0001: Medusa apart from the app, 0002: batteries as optional modules, 0003: application errors and business rules, 0004: the job queue on Postgres, 0005: the caller as a Principal in the context, 0006: events as an outbox on the job queue, 0007: each feature owns its tables, 0008: the API contract on Huma, 0009: a job kind as a typed value, 0010: a single-use ticket opens a stream, 0011: key pairs sign the access tokens, 0012: sign-in at an identity provider ends with a code).
 
 ## The mental model
 
@@ -9,9 +9,9 @@ There are two things in this repo, Medusa and an app built on it, and the whole 
 | | Medusa core | Medusa batteries | The app |
 |---|---|---|---|
 | What | A toolkit for HTTP APIs on Gin | Ready-made pieces most APIs need, opt-in | One concrete API built on Medusa |
-| Where | Repository root (`/`) | `api/`, `auth/`, `env/`, `mail/`, `postgres/`, `redis/`, `storage/`, `tracing/` | `app/` |
+| Where | Repository root (`/`) | `api/`, `auth/`, `auth/oidc/`, `env/`, `mail/`, `postgres/`, `redis/`, `storage/`, `tracing/` | `app/` |
 | Module | `github.com/imlargo/medusa` | `github.com/imlargo/medusa/<battery>`, one each | `github.com/imlargo/medusa/app` |
-| Knows about | HTTP, errors, lifecycle, health, metrics | One integration each (Huma, golang-jwt, godotenv, go-mail, pgx + goose, go-redis, the AWS SDK, OpenTelemetry) | Users, its schema, Redis, config, routes |
+| Knows about | HTTP, errors, lifecycle, health, metrics | One integration each (Huma, golang-jwt, go-oidc, godotenv, go-mail, pgx + goose, go-redis, the AWS SDK, OpenTelemetry) | Users, its schema, Redis, config, routes |
 | Imports | Never a battery or the app | The core at most, never the app | Medusa, through its public packages only |
 
 The direction is one way: **app -> batteries -> core**. If a change to Medusa needs an app type, the change belongs in the app.
@@ -25,6 +25,8 @@ The direction is one way: **app -> batteries -> core**. If a change to Medusa ne
 | Add an endpoint, a business rule, a table, a query | The app, in the feature's package (see the recipes below) |
 | Change config or environment variables | `app/internal/config` (+ `app/.env.example`); how variables are read is Medusa's `env` |
 | Change how tokens are signed, parsed or required | Medusa: `auth/` |
+| Change how a sign-in at an identity provider runs or is verified | Medusa: `auth/oidc/` |
+| Change which providers there are, or who a provider account signs in to | `newSignInProviders` in `container.go`; `account/identities.go` |
 | Change which keys sign the access tokens | `JWT_PRIVATE_KEYS` and `JWT_SECRET`, read in `newJWT` in `app/cmd/api/bootstrap/container.go` |
 | Change registration, login or token expiry | `app/internal/account` |
 | Change how routes or middleware are wired | `app/cmd/api/bootstrap/routes.go` |
@@ -69,6 +71,8 @@ Batteries:
 | `postgres/queue` | Jobs on Postgres: `Install`, `New(conn)`, `Enqueue`/`EnqueueTx`, `Cancel`, `Worker(logger, queues)`, `Kind[T]` (a kind declared once: `Enqueue`, `EnqueueTx`, `Register`, `Handle`, `Schedule`, `Periodic`), `Register`, `Schedule` (cron), `Periodic`, `WithOnGiveUp`, `HoldsLease`, `Status`, `Stats`, `Failed`, `Retry` |
 | `postgres/queue/queuetest` | `Enqueued[T](t, conn, kind)`: the payloads of the waiting jobs of a kind; `RunNext(t, worker, kind)`: runs the next one through its handler, in the test's goroutine |
 | `auth` | `Principal` in the context: `Middleware(authenticators...)`, `Enrich`, `Require(scopes...)`, `PrincipalFrom(ctx)`, `SubjectFrom[S](ctx)`; authenticators `NewJWT[S]` (`Sign`, `Parse`, `WithScopes`, `WithTenant`; HS256 with a secret), `NewJWTWithKeys[S](keys)` (EdDSA with key pairs: the first signs, all verify; `ParseKeys(pem)`, `Ed25519Key`, `SecretKey`, `JWKS()` for `/.well-known/jwks.json`), `NewVerifier[S](jwksURL, issuer)` for tokens another service or an identity provider signs (`WithAudience`, `WithAlgorithms`, `WithClockSkew`; 503 `auth.key_set_unavailable` until it has the keys; `ForAudience` when signing) and `APIKeys(lookup)` (`X-API-Key`, and a bearer token with `AsBearer(prefix)`); `NewRefresher(store, ttl)` for opaque refresh tokens that rotate (`Start`, `Renew`, `Revoke`; a `Grant` names its session, which `WithSession` puts in the access token and `Principal.Session` reads back) over a `RefreshStore` the app implements; `NewTickets(store, purpose, ttl)` for single-use tickets that open a stream or a websocket where no header can be sent (`Issue`, `Redeem`, an `Authenticator` on `?ticket=`), over a `TicketStore`: `NewMemoryTicketStore` for one replica, the `redis` battery's `OneTime` for several; `NewOneTimeTokens(store, purpose, ttl)` for the token of a mailed link, such as a password reset (`Issue`, `Redeem`, once; `Void`), over a `OneTimeTokenStore` the app implements on its database |
+| `auth/oidc` | Sign-in at an identity provider, its own module: `New(name, issuer, cfg)` for any OpenID Connect issuer, `Google`, `Microsoft(tenant, cfg)`, `GitHub` (OAuth2); `Provider.Begin(ctx)` returns the URL to send the browser to and a `Flow` to keep, `Finish(ctx, flow, query)` returns the `Identity` (provider, subject, email, `EmailVerified`, name) after PKCE, state, nonce and the ID token are checked. Building a provider calls nobody. Errors `oidc.invalid_callback`, `oidc.sign_in_refused`, `oidc.sign_in_failed`, `oidc.provider_unavailable` |
+| `auth/oidc/oidctest` | `New(t)`: an OpenID Connect issuer on a local server; `SignIn(redirectURL, user)` and `Decline(redirectURL)` play the user |
 | `auth/password` | `New()`: `Hash` (argon2id, refuses what the policy rejects), `Verify` (also bcrypt, reports when to rehash), `Check`; errors `password.too_short`, `password.too_long`, `password.breached` |
 | `storage` | S3/R2 object storage: `NewFileStorage`, upload (sized, stream, presigned PUT), download, `Head`, `Copy`, `List`, bulk delete, key validation |
 | `api` | The API contract on Huma: `New`, `Group` (`Secured`, `Tags`), `Get`/`Post`/`Put`/`Patch`/`Delete` for `func(ctx, *In) (*Resource, error)`, `Errors`, `Status`, `Scopes`, `Empty`, `Optional[T]`, `Page`/`List[T]`/`NewList`, `Document`, `Request` |
@@ -91,8 +95,9 @@ app/
   internal/config/              loads and validates env vars
   internal/database/migrations/ the one migration history, assembled from every feature's (migrations.FS)
   internal/user/                feature, owns users: User, NormalizeEmail, errors, Repository
-  internal/account/             feature: register, login, refresh, logout, sessions, password reset, email verification, change of password and of address, me (Service, Handler, errors, jobs and events)
+  internal/account/             feature: register, login, refresh, logout, sessions, password reset, email verification, change of password and of address, sign-in at identity providers (ProviderHandler), me (Service, Handler, errors, jobs and events)
   internal/session/             feature, owns refresh_tokens: Session, Repository (the auth.RefreshStore of the app, and the list of a user's sessions)
+  internal/identity/            feature, owns identities: which provider accounts sign in to which user (Repository)
   internal/throttle/            feature, owns login_attempts: Throttle (Attempt, Succeeded), the wait of an account after failed sign-ins
   internal/token/               feature, owns one_time_tokens: Repository, the auth.OneTimeTokenStore of the app
   internal/events/              feature: SSE stream and publish (Handler, errors)
@@ -149,6 +154,7 @@ The route is in the OpenAPI document as soon as it is registered: there is nothi
 | A redirect or a response header | An output struct with `Status int` or `header:"..."` fields |
 | The exact bytes of the body (a signed webhook) | `RawBody []byte` in the input, and `api.Request(ctx)` for the headers |
 | A stream or a websocket | A Gin handler on `g.public.Router()`, listed with `api.Document` |
+| A page a browser navigates to and that answers with a redirect | The same, with `api.Status(http.StatusFound)` in its `api.Document` (see `account/providers.go`) |
 | A stream or a websocket a browser opens | The same, authenticated with a ticket: the client gets one from a protected route (`tickets.Issue`) and connects with `?ticket=` (`tickets.Authenticate`). One `auth.Tickets` per kind of connection, on the route that opens it and no other. Never a token in the URL (see `events/handler.go`) |
 | A route only for accounts with a verified email | Register it on `g.verified` instead of `g.protected`, with `account.ErrEmailNotVerified` in its `api.Errors` |
 | A route left out of the document | `api.Hidden()` |
@@ -397,8 +403,8 @@ Every module (the core and each battery) is versioned and released on its own, w
 
 | Where | Command | Does |
 |---|---|---|
-| root | `go test ./... ./api/... ./auth/... ./env/... ./mail/... ./postgres/... ./redis/... ./storage/... ./tracing/... ./app/...` | Tests every module (`./...` alone is only the core) |
-| root | `go vet ./... ./api/... ./auth/... ./env/... ./mail/... ./postgres/... ./redis/... ./storage/... ./tracing/... ./app/...` | Vets every module |
+| root | `go test ./... ./api/... ./auth/... ./auth/oidc/... ./env/... ./mail/... ./postgres/... ./redis/... ./storage/... ./tracing/... ./app/...` | Tests every module (`./...` alone is only the core) |
+| root | `go vet ./... ./api/... ./auth/... ./auth/oidc/... ./env/... ./mail/... ./postgres/... ./redis/... ./storage/... ./tracing/... ./app/...` | Vets every module |
 | `app/` | `TEST_DATABASE_URL=postgres://... go test ./...` | Also runs the database tests (skipped without the URL) |
 | `app/` | `TEST_REDIS_URL=redis://... go test ./...` | Also runs the tests that need Redis (skipped without the URL) |
 | `app/` | `make up` / `make down` | Starts / stops what the app runs against locally: Postgres, Redis, Mailpit and Jaeger (`compose.yaml`, matching `.env.example`) |
@@ -420,6 +426,7 @@ Every module (the core and each battery) is versioned and released on its own, w
 - A link that proves someone received a mail (a password reset, a verification) carries an `auth.OneTimeTokens` token in its fragment, is redeemed in the transaction of the write it allows, and its request endpoint answers the same for every address when anyone can call it: the lookup and the mail are a job's. A route that takes the caller's password (the change of address) may say an address is taken, as registration does.
 - A route whose body carries a password goes on `g.sensitive`, which runs no `middleware.Idempotency`, and refuses an `Idempotency-Key` (`account.ErrIdempotencyKeyWithPassword`): the middleware keeps a fast hash of the body.
 - A change that takes an account over (its password, its address) asks a signed-in caller for the current password again (`reauthenticate` in `account/service.go`), and answers a wrong one with a declared 400, never a 401. A link that confirms an address is bound to that address: the address is part of the token's purpose (`emailChanges`).
+- A sign-in at an identity provider is tied to the browser that started it: the `oidc.Flow` is kept on the server under a cookie of that browser, and read once. It ends with a single-use code in the fragment that the frontend trades with a POST, never with tokens in a URL, and the code is the starting page's own: the sign-in starts with the hash of a verifier that page keeps, and the code is traded only with the verifier and for the intent it was started with. Only an account with a verified address links a provider, and a password reset removes the links. A provider account is matched to an account by provider and subject; by email only once, when the provider verified it and the account's address is verified too.
 - A credential that lasts never travels in a URL: URLs end up in proxy logs, histories and `Referer` headers. A connection that cannot send a header (`EventSource`, `WebSocket`) is opened with a single-use ticket from `auth.Tickets`.
 - A service that only verifies tokens never holds a key that signs them: it uses `auth.NewVerifier` on the issuer's `/.well-known/jwks.json`, with the issuer and, for an identity provider, `auth.WithAudience`. Never share `JWT_SECRET` or a private key with it.
 - Who may call a route is decided at the route: `auth.Require(scope)` for a scope, `auth.Enrich` for what needs a lookup per request (the tenant, a role). Whether the caller may touch one resource is a business rule in the service, with its declared error.

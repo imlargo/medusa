@@ -18,6 +18,7 @@ import (
 	"github.com/imlargo/medusa/postgres/queue"
 	"github.com/imlargo/medusa/redis"
 
+	"github.com/imlargo/medusa/app/internal/identity"
 	"github.com/imlargo/medusa/app/internal/session"
 	"github.com/imlargo/medusa/app/internal/store"
 	"github.com/imlargo/medusa/app/internal/throttle"
@@ -80,16 +81,17 @@ type Tokens struct {
 
 // Service registers and signs in accounts.
 type Service struct {
-	store     *store.Store
-	users     *user.Repository
-	sessions  *session.Repository
-	oneTime   *token.Repository
-	resets    *auth.OneTimeTokens
-	verifies  *auth.OneTimeTokens
-	passwords *password.Hasher
-	tokens    *auth.JWT[int64]
-	refresher *auth.Refresher
-	accessTTL time.Duration
+	store      *store.Store
+	users      *user.Repository
+	sessions   *session.Repository
+	oneTime    *token.Repository
+	identities *identity.Repository
+	resets     *auth.OneTimeTokens
+	verifies   *auth.OneTimeTokens
+	passwords  *password.Hasher
+	tokens     *auth.JWT[int64]
+	refresher  *auth.Refresher
+	accessTTL  time.Duration
 
 	// userCache holds the signed-in user Me answers with. nil without Redis.
 	userCache *redis.Cache[user.User]
@@ -137,20 +139,22 @@ func WithClock(now func() time.Time) Option {
 // treats every second use as a stolen token.
 //
 // oneTime keeps the tokens of the links the account mails, such as a
-// password reset.
-func NewService(store *store.Store, users *user.Repository, sessions *session.Repository, oneTime *token.Repository, tokens *auth.JWT[int64], accessTTL, refreshTTL, reuseGrace time.Duration, opts ...Option) *Service {
+// password reset. identities keeps the provider accounts that sign in to
+// each user.
+func NewService(store *store.Store, users *user.Repository, sessions *session.Repository, oneTime *token.Repository, identities *identity.Repository, tokens *auth.JWT[int64], accessTTL, refreshTTL, reuseGrace time.Duration, opts ...Option) *Service {
 	s := &Service{
-		store:     store,
-		users:     users,
-		sessions:  sessions,
-		oneTime:   oneTime,
-		resets:    auth.NewOneTimeTokens(oneTime, purposePasswordReset, PasswordResetTTL),
-		verifies:  auth.NewOneTimeTokens(oneTime, purposeEmailVerification, EmailVerificationTTL),
-		passwords: password.New(),
-		now:       time.Now,
-		tokens:    tokens,
-		refresher: auth.NewRefresher(sessions, refreshTTL, auth.WithReuseGrace(reuseGrace)),
-		accessTTL: accessTTL,
+		store:      store,
+		users:      users,
+		sessions:   sessions,
+		oneTime:    oneTime,
+		identities: identities,
+		resets:     auth.NewOneTimeTokens(oneTime, purposePasswordReset, PasswordResetTTL),
+		verifies:   auth.NewOneTimeTokens(oneTime, purposeEmailVerification, EmailVerificationTTL),
+		passwords:  password.New(),
+		now:        time.Now,
+		tokens:     tokens,
+		refresher:  auth.NewRefresher(sessions, refreshTTL, auth.WithReuseGrace(reuseGrace)),
+		accessTTL:  accessTTL,
 	}
 	for _, opt := range opts {
 		opt(s)
@@ -387,6 +391,13 @@ func (s *Service) ResetPassword(ctx context.Context, resetToken, plain string) e
 			return err
 		}
 		if err := s.sessions.RevokeUser(ctx, userID); err != nil {
+			return err
+		}
+		// Whoever knew the old password may have linked a provider account
+		// of their own, which would keep signing in to this user. The owner
+		// links theirs again; one whose email is the account's is linked by
+		// its next sign-in.
+		if err := s.identities.DeleteOfUser(ctx, userID); err != nil {
 			return err
 		}
 		// A change of address asked for with the old password is not the

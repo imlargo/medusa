@@ -8,6 +8,7 @@ package migrations
 import (
 	"github.com/imlargo/medusa/postgres"
 
+	"github.com/imlargo/medusa/app/internal/identity"
 	"github.com/imlargo/medusa/app/internal/session"
 	"github.com/imlargo/medusa/app/internal/throttle"
 	"github.com/imlargo/medusa/app/internal/token"
@@ -20,4 +21,5 @@ var FS = postgres.MustMergeMigrations(
 	session.Migrations,
 	token.Migrations,
 	throttle.Migrations,
+	identity.Migrations,
 )

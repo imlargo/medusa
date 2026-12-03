@@ -57,6 +57,29 @@ func (q *Queries) CreateUser(ctx context.Context, arg CreateUserParams) (User, e
 	return i, err
 }
 
+const createVerifiedUser = `-- name: CreateVerifiedUser :one
+INSERT INTO users (email, password, email_verified_at, created_at, updated_at)
+VALUES ($1, '', now(), now(), now())
+RETURNING id, created_at, updated_at, email, password, email_verified_at, pending_email
+`
+
+// An account whose owner already proved the address is theirs, at an
+// identity provider, and that has no password: the empty hash matches none.
+func (q *Queries) CreateVerifiedUser(ctx context.Context, email string) (User, error) {
+	row := q.db.QueryRow(ctx, createVerifiedUser, email)
+	var i User
+	err := row.Scan(
+		&i.ID,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.Email,
+		&i.Password,
+		&i.EmailVerifiedAt,
+		&i.PendingEmail,
+	)
+	return i, err
+}
+
 const deleteUser = `-- name: DeleteUser :exec
 DELETE FROM users
 WHERE id = $1

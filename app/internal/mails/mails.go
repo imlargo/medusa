@@ -109,6 +109,21 @@ var PasswordChanged = mail.Template[PasswordChangedData]{
 	Sample: PasswordChangedData{Email: "ada@example.com", SignedIn: true},
 }
 
+// ProviderLinkedData is what the notice of a linked provider says.
+type ProviderLinkedData struct {
+	// Email is the address of the account, and Provider the name of the
+	// provider whose account now signs in to it.
+	Email    string
+	Provider string
+}
+
+// ProviderLinked is sent to the owner of an account after an account at
+// an identity provider was linked to it.
+var ProviderLinked = mail.Template[ProviderLinkedData]{
+	Name:   "provider_linked",
+	Sample: ProviderLinkedData{Email: "ada@example.com", Provider: "google"},
+}
+
 // declared lists every message. A template file that none of them names
 // keeps the app from starting.
 var declared = []mail.Declaration{
@@ -118,6 +133,7 @@ var declared = []mail.Declaration{
 	PasswordChanged,
 	EmailChange,
 	EmailChanged,
+	ProviderLinked,
 }
 
 // Load parses every template and renders each with its sample, so a

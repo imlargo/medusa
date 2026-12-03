@@ -24,7 +24,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        module: [., api, auth, env, mail, postgres, redis, storage, tracing, app]
+        module: [., api, auth, auth/oidc, env, mail, postgres, redis, storage, tracing, app]
     services:
       postgres:
         image: postgres:17-alpine
@@ -78,7 +78,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        module: [., api, auth, env, mail, postgres, redis, storage, tracing, app]
+        module: [., api, auth, auth/oidc, env, mail, postgres, redis, storage, tracing, app]
     steps:
       - uses: actions/checkout@v7
 
@@ -98,7 +98,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        module: [., api, auth, env, mail, postgres, redis, storage, tracing, app]
+        module: [., api, auth, auth/oidc, env, mail, postgres, redis, storage, tracing, app]
     defaults:
       run:
         working-directory: ${{ matrix.module }}
