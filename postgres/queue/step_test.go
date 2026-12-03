@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -110,6 +111,8 @@ func TestAStepRunsOnceWithinARunToo(t *testing.T) {
 type upload struct {
 	Key   string `json:"key"`
 	Bytes int64  `json:"bytes"`
+	// Local is not stored: no run gets it back, the one that made it either.
+	Local string `json:"-"`
 }
 
 func TestStepValueGivesALaterRunWhatTheStepMade(t *testing.T) {
@@ -123,10 +126,13 @@ func TestStepValueGivesALaterRunWhatTheStepMade(t *testing.T) {
 	w.Handle("render", func(ctx context.Context, _ *Job) error {
 		made, err := StepValue(ctx, "upload", func(context.Context) (upload, error) {
 			uploads++
-			return upload{Key: fmt.Sprintf("renders/%d.mp4", uploads), Bytes: 1 << 20}, nil
+			return upload{Key: fmt.Sprintf("renders/%d.mp4", uploads), Bytes: 1 << 20, Local: "/tmp/render"}, nil
 		})
 		if err != nil {
 			return err
+		}
+		if made.Local != "" {
+			return fmt.Errorf("the step returned %+v, with a field JSON does not keep", made)
 		}
 		return Step(ctx, "publish", func(context.Context) error {
 			if failPublish {
@@ -141,8 +147,8 @@ func TestStepValueGivesALaterRunWhatTheStepMade(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := runOnce(t, w, "render"); err == nil {
-		t.Fatal("the first run succeeded, want the error of its second step")
+	if err := runOnce(t, w, "render"); err == nil || err.Error() != "the feed is down" {
+		t.Fatalf("the first run = %v, want the error of its second step", err)
 	}
 	if got := storedSteps(t, pool, id); got != `{"upload": {"key": "renders/1.mp4", "bytes": 1048576}}` {
 		t.Errorf("the steps after the first run = %s", got)
@@ -278,8 +284,24 @@ func TestRetryKeepsTheStepsOfAFailedJob(t *testing.T) {
 	if retried, err := c.Retry(t.Context(), id); err != nil || !retried {
 		t.Fatalf("Retry() = %v, %v, want true", retried, err)
 	}
-	if err := runOnce(t, w, "render"); err != nil || downloads != 1 {
-		t.Errorf("the retried run = %v with %d downloads, want nil and the one of before", err, downloads)
+	fail = true
+	if err := runOnce(t, w, "render"); err == nil || downloads != 1 {
+		t.Fatalf("the retried run = %v with %d downloads, want its error and the one download of before", err, downloads)
+	}
+
+	// From the start: the steps are forgotten with the failure.
+	fail = false
+	if retried, err := c.RetryFromStart(t.Context(), id); err != nil || !retried {
+		t.Fatalf("RetryFromStart() = %v, %v, want true", retried, err)
+	}
+	if got := storedSteps(t, pool, id); got != `{}` {
+		t.Errorf("the steps after RetryFromStart = %s, want none", got)
+	}
+	if err := runOnce(t, w, "render"); err != nil || downloads != 2 {
+		t.Errorf("the run from the start = %v with %d downloads, want nil and a second download", err, downloads)
+	}
+	if retried, err := c.RetryFromStart(t.Context(), id); err != nil || retried {
+		t.Errorf("RetryFromStart() of a job that succeeded = %v, %v, want false", retried, err)
 	}
 }
 
@@ -292,20 +314,27 @@ func TestWhatAStepRefuses(t *testing.T) {
 		t.Errorf("Step() outside a job = %v, want ErrStepOutsideJob", err)
 	}
 
-	var noName, tooLarge, unreadable error
+	var (
+		noName, tooLarge, unreadable, ignored error
+		reread                                int
+	)
 	w := fastWorker(c, Queues{DefaultQueue: 1},
-		// The application replaces the context: the steps are still there.
-		WithJobContext(func(ctx context.Context, _ *Job) context.Context {
-			return context.WithValue(ctx, receipt{}, "the application's own")
+		// The application replaces the context with one of its own making:
+		// the steps are still there.
+		WithJobContext(func(context.Context, *Job) context.Context {
+			return context.WithValue(context.Background(), receipt{}, "the application's own")
 		}),
 	)
 	w.Handle("render", func(ctx context.Context, _ *Job) error {
 		noName = Step(ctx, "", never)
 		_, tooLarge = StepValue(ctx, "large", func(context.Context) (string, error) {
-			return strings.Repeat("x", MaxStepValue), nil
+			return strings.Repeat("x", maxStepValue), nil
 		})
-		// What an earlier build stored under this name is not a number.
-		_, unreadable = StepValue(ctx, "old", func(context.Context) (int, error) { return 0, errors.New("the step ran") })
+		// What an earlier build stored under this name is not a number: the
+		// step is not done for this build, and runs.
+		reread, unreadable = StepValue(ctx, "old", func(context.Context) (int, error) { return 7, nil })
+		// A step that only needs to know it finished does not read the value.
+		ignored = Step(ctx, "old-text", never)
 		return nil
 	})
 
@@ -313,19 +342,200 @@ func TestWhatAStepRefuses(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pool.Exec(t.Context(), `UPDATE medusa_jobs SET steps = '{"old": "text"}' WHERE id = $1`, id); err != nil {
+	if _, err := pool.Exec(t.Context(), `UPDATE medusa_jobs SET steps = '{"old": "text", "old-text": "text"}' WHERE id = $1`, id); err != nil {
 		t.Fatal(err)
 	}
 	if err := runOnce(t, w, "render"); err != nil {
 		t.Fatal(err)
 	}
 
-	for name, err := range map[string]error{"a step without a name": noName, "a value over the limit": tooLarge, "a value of another type": unreadable} {
+	for name, err := range map[string]error{"a step without a name": noName, "a value over the limit": tooLarge} {
 		if err == nil || !IsPermanent(err) || strings.Contains(err.Error(), "the step ran") {
 			t.Errorf("%s = %v, want a permanent error of the queue", name, err)
 		}
 	}
-	if got := storedSteps(t, pool, id); got != `{"old": "text"}` {
-		t.Errorf("the steps = %s, want nothing added by the steps that were refused", got)
+	if unreadable != nil || reread != 7 {
+		t.Errorf("a step whose stored value is of another type = %d, %v, want it run again", reread, unreadable)
+	}
+	if ignored != nil {
+		t.Errorf("Step() over a stored value it does not read = %v, want nil", ignored)
+	}
+	if got := storedSteps(t, pool, id); got != `{"old": 7, "old-text": "text"}` {
+		t.Errorf("the steps = %s, want the one that ran again and nothing from those refused", got)
+	}
+}
+
+// A transaction that rolls back takes the record of its step with it, in
+// the database and for the run: the step runs again when the handler tries
+// the transaction again.
+func TestAStepOfARolledBackTransactionRunsAgainInTheSameRun(t *testing.T) {
+	t.Parallel()
+	c, pool := newClient(t)
+
+	calls := 0
+	w := fastWorker(c, Queues{DefaultQueue: 1})
+	w.Handle("bill", func(ctx context.Context, _ *Job) error {
+		charge := func(fail bool) error {
+			return postgres.Transact(ctx, pool, func(ctx context.Context) error {
+				if err := Step(ctx, "charge", func(context.Context) error { calls++; return nil }); err != nil {
+					return err
+				}
+				if fail {
+					return errors.New("the transaction is rolled back")
+				}
+				return nil
+			})
+		}
+		if err := charge(true); err == nil {
+			return errors.New("the first transaction committed")
+		}
+		return charge(false)
+	})
+
+	id, _, err := c.Enqueue(t.Context(), "bill", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := runOnce(t, w, "bill"); err != nil {
+		t.Fatalf("the run = %v, want nil", err)
+	}
+	if calls != 2 {
+		t.Errorf("the step ran %d times, want 2: its first record was rolled back", calls)
+	}
+	if got := storedSteps(t, pool, id); got != `{"charge": {}}` {
+		t.Errorf("the steps = %s, want the step of the transaction that committed", got)
+	}
+}
+
+// The handler's timeout passes while a step works. The step finished, so it
+// is recorded; the run ends there, and the next one does not repeat it.
+func TestAStepThatFinishesAfterTheRunWasStoppedIsRecorded(t *testing.T) {
+	t.Parallel()
+	c, pool := newClient(t)
+
+	var encodes, publishes int
+	slow := true
+	w := fastWorker(c, Queues{DefaultQueue: 1})
+	w.Handle("render", func(ctx context.Context, _ *Job) error {
+		err := Step(ctx, "encode", func(ctx context.Context) error {
+			encodes++
+			if slow {
+				// Longer than the timeout, and deaf to it.
+				<-ctx.Done()
+			}
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+		return Step(ctx, "publish", func(context.Context) error { publishes++; return nil })
+	}, Timeout(50*time.Millisecond))
+
+	id, _, err := c.Enqueue(t.Context(), "render", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := runOnce(t, w, "render"); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("the first run = %v, want the timeout", err)
+	}
+	if got := storedSteps(t, pool, id); got != `{"encode": {}}` || publishes != 0 {
+		t.Fatalf("after the timeout: steps = %s, publishes = %d, want the step that finished and no step started after", got, publishes)
+	}
+
+	slow = false
+	if err := runOnce(t, w, "render"); err != nil {
+		t.Fatalf("the second run = %v, want nil", err)
+	}
+	if encodes != 1 || publishes != 1 {
+		t.Errorf("encodes = %d, publishes = %d, want one of each", encodes, publishes)
+	}
+}
+
+// A job that goes back to the queue without failing, released by a worker
+// that stops or requeued by the reaper after its worker died, keeps its
+// steps.
+func TestStepsSurviveAReleaseAndAReap(t *testing.T) {
+	t.Parallel()
+	c, pool := newClient(t)
+	ctx := t.Context()
+
+	id, _, err := c.Enqueue(ctx, "render", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	claim := func() *Job {
+		t.Helper()
+		claimed, err := c.claim(ctx, DefaultQueue, 1, "a-worker", time.Minute)
+		if err != nil || len(claimed) != 1 {
+			t.Fatalf("claim() = %v, %v, want the job", claimed, err)
+		}
+		return claimed[0]
+	}
+
+	job := claim()
+	if owned, err := c.recordStep(ctx, job, "download", []byte(`{}`)); err != nil || !owned {
+		t.Fatalf("recordStep() = %v, %v, want true", owned, err)
+	}
+	if released, err := c.release(ctx, job, 0); err != nil || !released {
+		t.Fatalf("release() = %v, %v, want true", released, err)
+	}
+
+	job = claim()
+	if _, done := job.steps["download"]; !done || len(job.steps) != 1 {
+		t.Fatalf("the steps of the released job = %v, want the one it finished", job.steps)
+	}
+	if owned, err := c.recordStep(ctx, job, "encode", []byte(`{}`)); err != nil || !owned {
+		t.Fatalf("recordStep() = %v, %v, want true", owned, err)
+	}
+	// Its worker dies: the lease runs out and the reaper puts the job back.
+	if _, err := pool.Exec(ctx, "UPDATE medusa_jobs SET lease_expires = now() - interval '1 second' WHERE id = $1", id); err != nil {
+		t.Fatal(err)
+	}
+	if requeued, _, err := c.reap(ctx, []string{DefaultQueue}, nil); err != nil || requeued != 1 {
+		t.Fatalf("reap() requeued %d, %v, want 1", requeued, err)
+	}
+
+	job = claim()
+	if len(job.steps) != 2 {
+		t.Errorf("the steps of the reaped job = %v, want both", job.steps)
+	}
+}
+
+// Steps with different names from several goroutines of one handler are
+// all recorded: one record does not overwrite another.
+func TestStepsOfSeveralGoroutinesAreAllRecorded(t *testing.T) {
+	t.Parallel()
+	c, pool := newClient(t)
+
+	const pages = 8
+	w := fastWorker(c, Queues{DefaultQueue: 1})
+	w.Handle("render", func(ctx context.Context, _ *Job) error {
+		errs := make(chan error, pages)
+		for page := range pages {
+			go func() {
+				errs <- Step(ctx, fmt.Sprintf("page-%d", page), func(context.Context) error { return nil })
+			}()
+		}
+		for range pages {
+			if err := <-errs; err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+
+	id, _, err := c.Enqueue(t.Context(), "render", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := runOnce(t, w, "render"); err != nil {
+		t.Fatalf("the run = %v, want nil", err)
+	}
+	var recorded int
+	if err := pool.QueryRow(t.Context(), "SELECT count(*) FROM jsonb_object_keys((SELECT steps FROM medusa_jobs WHERE id = $1))", id).Scan(&recorded); err != nil {
+		t.Fatal(err)
+	}
+	if recorded != pages {
+		t.Errorf("%d steps recorded, want %d", recorded, pages)
 	}
 }

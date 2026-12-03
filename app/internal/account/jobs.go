@@ -315,7 +315,7 @@ func send(ctx context.Context, sender mail.Sender, address string, msg mail.Mess
 }
 
 // PurgeSessions handles KindPurgeSessions jobs. Each table is a step: a run
-// that timed out on the third does not delete from the first two again.
+// that timed out on the third does not clear the first two again.
 func PurgeSessions(service *Service) func(ctx context.Context, _ struct{}) error {
 	return func(ctx context.Context, _ struct{}) error {
 		for _, purge := range service.purges() {

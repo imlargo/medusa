@@ -94,7 +94,8 @@ type Job struct {
 type HandlerFunc func(ctx context.Context, job *Job) error
 
 // ErrLeaseLost is the cause a handler's context is canceled with when its
-// job's lease is gone. The run's outcome is not recorded.
+// job's lease is gone, and what [Step] returns, wrapped, when it finds the
+// lease gone before the worker does. The run's outcome is not recorded.
 var ErrLeaseLost = errors.New("queue: the job's lease was lost")
 
 // ErrCanceled is the cause a handler's context is canceled with when the job
@@ -561,7 +562,8 @@ func (w *Worker) run(jobsCtx context.Context, job *Job) error {
 
 	attrs := []any{slog.String("kind", job.Kind), slog.Int64("job", job.ID), slog.Int("attempt", job.Attempt), slog.Duration("took", took)}
 	switch {
-	case lost.Load():
+	case lost.Load(), errors.Is(err, ErrLeaseLost):
+		// The second is a step that found out before the heartbeat did.
 		w.logger.Warn("queue job lost its lease; another worker has it", attrs...)
 	case err == nil:
 		w.logger.Debug("queue job succeeded", attrs...)

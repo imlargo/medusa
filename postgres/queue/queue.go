@@ -463,12 +463,25 @@ func (c *Client) Failed(ctx context.Context, filter FailedFilter) ([]FailedJob, 
 
 // Retry puts a failed job back in its queue, due now, with all its attempts
 // again. It reports false when id is not a failed job: it does not exist, or
-// someone already retried it.
+// someone already retried it. The steps the job finished ([Step]) stay
+// finished: it continues where it stopped.
 func (c *Client) Retry(ctx context.Context, id int64) (bool, error) {
+	return c.retry(ctx, id, false)
+}
+
+// RetryFromStart is [Client.Retry] for a job whose finished steps are not
+// to be trusted: it forgets them, and the job does all its work again. It
+// is for a step that recorded a result that turned out wrong.
+func (c *Client) RetryFromStart(ctx context.Context, id int64) (bool, error) {
+	return c.retry(ctx, id, true)
+}
+
+func (c *Client) retry(ctx context.Context, id int64, fromStart bool) (bool, error) {
 	tag, err := c.conn.Exec(ctx, `
 		UPDATE medusa_jobs
-		SET status = 'queued', attempts = 0, scheduled_for = now(), finished_at = NULL
-		WHERE id = $1 AND status = 'failed'`, id)
+		SET status = 'queued', attempts = 0, scheduled_for = now(), finished_at = NULL,
+		    steps = CASE WHEN $2 THEN '{}'::jsonb ELSE steps END
+		WHERE id = $1 AND status = 'failed'`, id, fromStart)
 	if err != nil {
 		return false, fmt.Errorf("queue: retry job %d: %w", id, err)
 	}
