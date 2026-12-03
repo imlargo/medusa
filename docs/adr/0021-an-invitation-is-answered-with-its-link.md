@@ -32,7 +32,7 @@ The address invited may have no account. The app's one-time tokens (`one_time_to
 
 ## Consequences
 
-- Accepting does not verify the address of the account, though the token proves the mailbox: `account` owns that rule and its cache of users. A new user who joins by invitation still verifies their address for the routes that ask for it.
+- Accepting needs the address verified and does not verify it, though the token proves the mailbox: `account` owns that rule and its cache of users. A new user who was invited gets two mails, the invitation and the verification.
 - An invitation outlives the role of whoever sent it: an admin who was demoted or removed leaves valid invitations behind, which an admin revokes.
 - The frontend page of the link (`FRONTEND_URL/invitation#token=...`) cannot show the organization before the answer. It offers accept and decline, and sends the user to sign in or register first for the former.
 - A deployment's mail volume now depends on its users, not only on sign-ups: the rate limit of the API is what bounds it. The limit per organization bounds what waits, not what is sent: inviting one address again, or inviting and revoking, sends a mail each time. A quota of invitation mails per account is #190.

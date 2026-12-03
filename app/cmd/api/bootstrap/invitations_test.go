@@ -144,6 +144,10 @@ func TestInvitationRoutes(t *testing.T) {
 	_, judy := account("judy@example.com", false)
 	status, body = send(http.MethodPost, "/v1/invitations/accept", answer(link(invited)), judy)
 	refused("accept with an address that is not verified", status, body, http.StatusForbidden, org.ErrAddressNotVerified.Code())
+	// The refusal left the invitation waiting.
+	if status, _ := send(http.MethodDelete, fmt.Sprintf("%s/%d", invitations, int64(invited["id"].(float64))), "", ada); status != http.StatusNoContent {
+		t.Errorf("revoke the invitation that was not accepted = %d, want 204", status)
+	}
 
 	// Declining needs only the link.
 	_, invited = send(http.MethodPost, invitations, `{"email":"heidi@example.com","role":"admin"}`, ada)
