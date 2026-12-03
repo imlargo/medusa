@@ -63,3 +63,4 @@ Every error the API answers with, as the `code` of its RFC 9457 problem. Generat
 | `ws.draining` | 503 | unavailable | the server is restarting: connect again |
 | `ws.no_reply` | 503 | unavailable | the other end did not answer in time |
 | `ws.not_connected` | 422 | failed_precondition | the other end is not connected |
+| `ws.unavailable` | 503 | unavailable | connections on other servers cannot be reached right now |

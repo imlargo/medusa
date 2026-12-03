@@ -28,9 +28,16 @@
 //	})
 //
 // The hub is a lifecycle.Server, and [Hub.Drain] goes in a stop hook that
-// runs before the HTTP server stops:
+// runs before the HTTP server stops, with the time it may take:
 //
-//	lifecycle.New(lifecycle.WithServer(server, hub), lifecycle.WithOnStop(hub.Drain))
+//	lifecycle.New(
+//	    lifecycle.WithServer(server, hub),
+//	    lifecycle.WithOnStop(func(ctx context.Context) error {
+//	        ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+//	        defer cancel()
+//	        return hub.Drain(ctx)
+//	    }),
+//	)
 //
 // What travels on a connection is the application's: the hub moves bytes and
 // never reads them. A key has one connection. Opening another under the same
@@ -51,6 +58,7 @@ import (
 	"log/slog"
 	"net/http"
 	"runtime/debug"
+	"strings"
 	"sync"
 	"time"
 
@@ -146,11 +154,12 @@ func WithBackplane(b Backplane) Option {
 	return func(h *Hub) { h.backplane = b }
 }
 
-// WithOrigins lists the hosts whose pages may open a connection, besides
-// the host the request is sent to, as patterns ("app.example.com",
-// "*.example.com"). A browser sends the Origin header with every websocket
-// and sends its cookies too, so a hub that trusts cookies must not accept
-// every origin.
+// WithOrigins lists the origins whose pages may open a connection, besides
+// the host the request is sent to. A pattern is a host ("app.example.com",
+// "*.example.com") or, to fix the scheme too, an origin as a browser sends
+// it ("https://app.example.com"). A browser sends the Origin header with
+// every websocket and sends its cookies too, so a hub that trusts cookies
+// must not accept every origin.
 func WithOrigins(patterns ...string) Option {
 	return func(h *Hub) { h.origins = append(h.origins, patterns...) }
 }
@@ -211,9 +220,11 @@ func NewHub(logger *slog.Logger, opts ...Option) *Hub {
 //
 // handle reads the connection in a loop and returns the error of the Read
 // that failed. It has to keep reading even when it expects nothing: pings
-// are only answered, and a close is only seen, while a Read is waiting. Its
-// context carries the values of the request's and none of its deadline; it
-// is canceled once the connection is closed.
+// are only answered, and a close is only seen, while a Read is waiting. So
+// work that takes longer than the ping interval goes to another goroutine,
+// or the connection is dropped as one that stopped answering. Its context
+// carries the values of the request's and none of its deadline; it is
+// canceled once the connection is closed.
 //
 // Serve writes the response itself. A hub that is draining answers 503
 // [ErrDraining]; a request that is not a websocket handshake, or whose
@@ -241,6 +252,7 @@ func (h *Hub) Serve(w http.ResponseWriter, r *http.Request, key string, handle f
 	ctx, cancel := context.WithCancelCause(context.WithoutCancel(r.Context()))
 	conn := &Conn{
 		key:     key,
+		holder:  h.replica + holderSeparator + newID(),
 		hub:     h,
 		sock:    sock,
 		cancel:  cancel,
@@ -249,6 +261,7 @@ func (h *Hub) Serve(w http.ResponseWriter, r *http.Request, key string, handle f
 	}
 
 	if !h.open(ctx, conn) {
+		close(conn.done)
 		return
 	}
 
@@ -273,6 +286,16 @@ func (h *Hub) Serve(w http.ResponseWriter, r *http.Request, key string, handle f
 	served = handle(ctx, conn)
 }
 
+// holderSeparator is between the replica and the connection in the name a
+// connection has in the registry.
+const holderSeparator = "/"
+
+// replicaOf is the replica of a holder.
+func replicaOf(holder string) string {
+	replica, _, _ := strings.Cut(holder, holderSeparator)
+	return replica
+}
+
 // enter counts a Serve call in, unless the hub is draining.
 func (h *Hub) enter() bool {
 	h.mu.Lock()
@@ -284,13 +307,33 @@ func (h *Hub) enter() bool {
 	return true
 }
 
-// open makes conn the connection of its key, here and on the backplane, and
-// closes the one it replaces. It reports false, with conn closed, when the
-// connection cannot be kept.
+// open makes conn the connection of its key, on the backplane and then
+// here, and closes the one it replaces. It reports false, with conn closed,
+// when the connection cannot be kept.
 func (h *Hub) open(ctx context.Context, conn *Conn) bool {
+	// Claimed first: a connection that cannot be claimed must not cost
+	// the key the one it has.
+	displaced := ""
+	if h.backplane != nil {
+		claimCtx, cancel := context.WithTimeout(ctx, backplaneTimeout)
+		defer cancel()
+
+		var err error
+		displaced, err = h.backplane.Claim(claimCtx, conn.key, conn.holder, h.claimTTL)
+		if err != nil {
+			// A connection the other replicas cannot find would look open
+			// to its client and closed to everyone else.
+			h.logger.ErrorContext(ctx, "websocket closed: its key could not be claimed",
+				slog.String("key", conn.key), slog.Any("error", err))
+			conn.close(websocket.StatusTryAgainLater, reasonReconnect, err)
+			return false
+		}
+	}
+
 	h.mu.Lock()
 	if h.draining {
 		h.mu.Unlock()
+		h.release(ctx, conn)
 		conn.close(websocket.StatusServiceRestart, reasonReconnect, errDrained)
 		return false
 	}
@@ -303,55 +346,49 @@ func (h *Hub) open(ctx context.Context, conn *Conn) bool {
 		// in: Drain waits for both.
 		h.serving.Go(func() { previous.close(StatusReplaced, reasonReplaced, errReplaced) })
 	}
-	if h.backplane == nil {
-		return true
-	}
-
-	claimCtx, cancel := context.WithTimeout(ctx, backplaneTimeout)
-	defer cancel()
-
-	holder, err := h.backplane.Claim(claimCtx, conn.key, h.replica, h.claimTTL)
-	if err != nil {
-		// A connection the other replicas cannot find would look open to
-		// its client and closed to everyone else.
-		h.logger.ErrorContext(ctx, "websocket closed: its key could not be claimed",
-			slog.String("key", conn.key), slog.Any("error", err))
-		h.drop(conn)
-		conn.close(websocket.StatusTryAgainLater, reasonReconnect, err)
-		return false
-	}
-	if holder != "" && holder != h.replica {
-		if err := h.publish(claimCtx, holder, envelope{Kind: kindClose, Key: conn.key}); err != nil {
-			// The other replica finds out at its next renewal.
-			h.logger.WarnContext(ctx, "the replica that held the key was not told it lost it",
-				slog.String("key", conn.key), slog.Any("error", err))
-		}
+	if displaced != "" && replicaOf(displaced) != h.replica {
+		h.tell(ctx, displaced, envelope{Kind: kindClose, Key: conn.key, Holder: displaced, Code: int(StatusReplaced), Reason: reasonReplaced})
 	}
 	return true
 }
 
+// tell publishes a message that nobody waits on to the replica of holder.
+func (h *Hub) tell(ctx context.Context, holder string, message envelope) {
+	publishCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), backplaneTimeout)
+	defer cancel()
+	if err := h.publish(publishCtx, replicaOf(holder), message); err != nil {
+		// A replaced connection finds out at its next renewal.
+		h.logger.WarnContext(ctx, "another replica was not told to close a websocket",
+			slog.String("key", message.Key), slog.Any("error", err))
+	}
+}
+
 // drop takes conn out of the connections of this replica, if it is still
-// the one of its key. It reports whether it was.
-func (h *Hub) drop(conn *Conn) bool {
+// the one of its key.
+func (h *Hub) drop(conn *Conn) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if h.conns[conn.key] != conn {
-		return false
+	if h.conns[conn.key] == conn {
+		delete(h.conns, conn.key)
 	}
-	delete(h.conns, conn.key)
-	return true
 }
 
 // forget removes a connection that ended, here and on the backplane.
 func (h *Hub) forget(ctx context.Context, conn *Conn) {
-	if !h.drop(conn) || h.backplane == nil {
-		// Replaced on this replica: the claim is the newer connection's.
+	h.drop(conn)
+	h.release(ctx, conn)
+}
+
+// release gives up the claim of conn. The claim names the connection, so
+// this never removes the claim of the one that replaced it.
+func (h *Hub) release(ctx context.Context, conn *Conn) {
+	if h.backplane == nil {
 		return
 	}
 
 	releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), backplaneTimeout)
 	defer cancel()
-	if err := h.backplane.Release(releaseCtx, conn.key, h.replica); err != nil {
+	if err := h.backplane.Release(releaseCtx, conn.key, conn.holder); err != nil {
 		// The claim expires by itself.
 		h.logger.WarnContext(ctx, "the key of a closed websocket was not released",
 			slog.String("key", conn.key), slog.Any("error", err))
@@ -398,15 +435,47 @@ func (h *Hub) Connected(ctx context.Context, key string) (bool, error) {
 	}
 	_, found, err := h.backplane.Locate(ctx, key)
 	if err != nil {
-		return false, fmt.Errorf("ws: locate %s: %w", key, err)
+		return false, ErrUnavailable.WithCause(fmt.Errorf("locate %s: %w", key, err))
 	}
 	return found, nil
 }
 
+// Disconnect closes the connection open under key, on whichever replica
+// holds it, with a status code and a reason its client reads: for a caller
+// whose credential was revoked, or whose turn is over. With no connection
+// under the key it does nothing. A connection on another replica is closed
+// a moment after Disconnect returns.
+func (h *Hub) Disconnect(ctx context.Context, key string, code websocket.StatusCode, reason string) error {
+	if conn := h.local(key); conn != nil {
+		conn.close(code, reason, errClosedHere)
+		return nil
+	}
+	if h.backplane == nil {
+		return nil
+	}
+
+	holder, found, err := h.backplane.Locate(ctx, key)
+	if err != nil {
+		return ErrUnavailable.WithCause(fmt.Errorf("locate %s: %w", key, err))
+	}
+	if !found || replicaOf(holder) == h.replica {
+		return nil
+	}
+	if err := h.publish(ctx, replicaOf(holder), envelope{Kind: kindClose, Key: key, Holder: holder, Code: int(code), Reason: reason}); err != nil {
+		return ErrUnavailable.WithCause(err)
+	}
+	return nil
+}
+
 // Send writes data, as a text message, to the connection open under key on
 // whichever replica holds it. It returns once the message is written to the
-// socket: [ErrNotConnected] when no connection is open under the key, and
-// [ErrNoReply] when the replica that holds it did not confirm in time.
+// socket: [ErrNotConnected] when no connection is open under the key,
+// [ErrNoReply] when the replica that holds it did not confirm in time, and
+// [ErrUnavailable] when the backplane cannot be reached.
+//
+// A caller that goes away does not close the socket: a write that started
+// is given the hub's own ten seconds, so Send can return that much after
+// ctx ends.
 func (h *Hub) Send(ctx context.Context, key string, data []byte) error {
 	_, err := h.request(ctx, key, "", data)
 	return err
@@ -415,12 +484,16 @@ func (h *Hub) Send(ctx context.Context, key string, data []byte) error {
 // Request writes data to the connection open under key and waits for the
 // client's reply: the bytes the reading loop passes to [Conn.Resolve] with
 // the same id. The id is whatever the application's protocol pairs a reply
-// with its request by, and data carries it; two requests waiting on one
-// connection need different ids.
+// with its request by, and data carries it. An id is used once per
+// connection: a second request under an id that still waits fails with
+// [ErrIDInUse], and one that reuses the id of a request that gave up would
+// take the late reply of the first for its own.
 //
 // It fails with [ErrNotConnected] when no connection is open under the key
-// or it closes while waiting, and with [ErrNoReply] when ctx ends first.
-// Without a deadline in ctx it waits for the hub's request timeout.
+// or it closes while waiting, with [ErrNoReply] when the deadline of ctx
+// passes first, with the error of ctx when ctx is canceled, and with
+// [ErrUnavailable] when the backplane cannot be reached. Without a deadline
+// in ctx it waits for the hub's request timeout.
 func (h *Hub) Request(ctx context.Context, key, id string, data []byte) ([]byte, error) {
 	if id == "" {
 		return nil, errors.New("ws: Request needs the id its reply is resolved with")
@@ -461,12 +534,13 @@ func (h *Hub) forward(ctx context.Context, key, correlation string, data []byte)
 		return nil, fmt.Errorf("ws: the hub is not started, so no other replica can answer it: %w", context.Cause(ctx))
 	}
 
-	replica, found, err := h.backplane.Locate(ctx, key)
+	holder, found, err := h.backplane.Locate(ctx, key)
 	if err != nil {
-		return nil, fmt.Errorf("ws: locate %s: %w", key, err)
+		return nil, ErrUnavailable.WithCause(fmt.Errorf("locate %s: %w", key, err))
 	}
 	// A claim of this replica with no connection behind it is one that is
 	// closing, or was just opened and is not listed yet.
+	replica := replicaOf(holder)
 	if !found || replica == h.replica {
 		return nil, ErrNotConnected
 	}
@@ -493,7 +567,7 @@ func (h *Hub) forward(ctx context.Context, key, correlation string, data []byte)
 		Timeout:     time.Until(deadline).Milliseconds(),
 	})
 	if err != nil {
-		return nil, err
+		return nil, ErrUnavailable.WithCause(err)
 	}
 
 	select {
@@ -509,7 +583,7 @@ func (h *Hub) forward(ctx context.Context, key, correlation string, data []byte)
 			return nil, fmt.Errorf("ws: the replica that holds %s could not deliver the message", key)
 		}
 	case <-ctx.Done():
-		return nil, ErrNoReply.WithCause(context.Cause(ctx))
+		return nil, gaveUp(ctx)
 	}
 }
 
@@ -545,7 +619,7 @@ func (h *Hub) receive(payload []byte) {
 	case kindDeliver:
 		h.work.Go(func() { h.deliver(message) })
 	case kindClose:
-		h.work.Go(func() { h.replaced(message.Key) })
+		h.work.Go(func() { h.closeFor(message) })
 	default:
 		h.logger.Warn("a message from another replica was dropped: its kind is unknown", slog.String("kind", message.Kind))
 	}
@@ -592,24 +666,20 @@ func (h *Hub) deliver(message envelope) {
 	}
 }
 
-// replaced closes the connection of key when another replica holds the key
-// now.
-func (h *Hub) replaced(key string) {
-	conn := h.local(key)
-	if conn == nil {
+// closeFor closes the connection another replica asked this one to close.
+// The message names the connection: one that arrives after the client came
+// back to this replica must not close the connection it came back with.
+func (h *Hub) closeFor(message envelope) {
+	conn := h.local(message.Key)
+	if conn == nil || conn.holder != message.Holder {
 		return
 	}
 
-	ctx, cancel := context.WithTimeout(h.running(), backplaneTimeout)
-	defer cancel()
-
-	// The message may be older than the connection: the client can have
-	// come back to this replica since.
-	holder, found, err := h.backplane.Locate(ctx, key)
-	if err != nil || !found || holder == h.replica {
-		return
+	cause := errClosedHere
+	if websocket.StatusCode(message.Code) == StatusReplaced {
+		cause = errReplaced
 	}
-	conn.close(StatusReplaced, reasonReplaced, errReplaced)
+	conn.close(websocket.StatusCode(message.Code), message.Reason, cause)
 }
 
 // running is the context of the work done for other replicas.
@@ -641,17 +711,20 @@ func (h *Hub) Start(ctx context.Context) error {
 	h.mu.Unlock()
 
 	if h.backplane == nil {
+		h.listen.Do(func() { close(h.listening) })
 		<-ctx.Done()
 		return nil
 	}
+
+	// Set before the subscription: its first message already needs it.
+	h.mu.Lock()
+	h.run = ctx
+	h.mu.Unlock()
 
 	stop, err := h.backplane.Subscribe(ctx, h.replica, h.receive)
 	if err != nil {
 		return fmt.Errorf("ws: listen to the other replicas: %w", err)
 	}
-	h.mu.Lock()
-	h.run = ctx
-	h.mu.Unlock()
 	h.listen.Do(func() { close(h.listening) })
 
 	h.renewClaims(ctx)
@@ -662,6 +735,11 @@ func (h *Hub) Start(ctx context.Context) error {
 	h.work.Wait()
 	return nil
 }
+
+// Listening is closed once the hub hears the other replicas: from then on
+// a message one of them sends for a connection of this one arrives. A hub
+// with no backplane has nobody to hear, and it is closed when Start runs.
+func (h *Hub) Listening() <-chan struct{} { return h.listening }
 
 // Stop ends Start and waits for it, within ctx's deadline. Connections stay
 // open: [Hub.Drain] closes them, and runs before.
@@ -705,7 +783,7 @@ func (h *Hub) renewClaims(ctx context.Context) {
 		h.mu.Unlock()
 
 		for _, conn := range conns {
-			held, err := h.backplane.Renew(ctx, conn.key, h.replica, h.claimTTL)
+			held, err := h.backplane.Renew(ctx, conn.key, conn.holder, h.claimTTL)
 			if err != nil {
 				if ctx.Err() == nil {
 					// One line per round, not one per connection.
@@ -713,7 +791,14 @@ func (h *Hub) renewClaims(ctx context.Context) {
 				}
 				break
 			}
-			if !held && h.local(conn.key) == conn {
+
+			current := h.local(conn.key) == conn
+			switch {
+			case held && !current:
+				// It ended while this round ran, after it released its
+				// claim: the renewal took the key again for nobody.
+				h.release(ctx, conn)
+			case !held && current:
 				// Opened again on another replica, whose message did
 				// not arrive.
 				h.work.Go(func() { conn.close(StatusReplaced, reasonReplaced, errReplaced) })
@@ -722,10 +807,20 @@ func (h *Hub) renewClaims(ctx context.Context) {
 	}
 }
 
+// drainGrace is how long Drain waits for the serving functions to return
+// once it has cut the connections it could not close in time.
+const drainGrace = time.Second
+
 // Drain closes every connection of this replica with the status 1012
 // (service restart), which tells the client to connect again, and waits for
-// their serving functions to return, within ctx's deadline. From then on
-// Serve answers 503. It runs before the HTTP server stops, and before Stop.
+// their serving functions to return. From then on Serve answers 503. It
+// runs before the HTTP server stops, and before Stop.
+//
+// Give it a deadline. A client that is gone without having said so never
+// answers the close, and the library waits five seconds for it: when ctx
+// ends first, the connections still open are cut without the handshake.
+// That is an ordinary end of a drain and not an error. Drain fails only
+// when serving functions are still running a second after that.
 func (h *Hub) Drain(ctx context.Context) error {
 	h.mu.Lock()
 	h.draining = true
@@ -751,12 +846,27 @@ func (h *Hub) Drain(ctx context.Context) error {
 	case <-drained:
 		return nil
 	case <-ctx.Done():
-		// Out of time for the closing handshake: cut what is left. The
-		// waiting goroutine ends once the serving functions see it.
-		for _, conn := range conns {
-			_ = conn.sock.CloseNow()
+	}
+
+	cut := 0
+	for _, conn := range conns {
+		select {
+		case <-conn.done:
+		default:
+			cut++
+			conn.cut(errDrained)
 		}
-		return fmt.Errorf("ws: drain %d connections: %w", len(conns), ctx.Err())
+	}
+	if cut > 0 {
+		h.logger.WarnContext(ctx, "websockets cut without a closing handshake: the drain ran out of time", slog.Int("cut", cut))
+	}
+
+	// The goroutine above ends when the serving functions do.
+	select {
+	case <-drained:
+		return nil
+	case <-time.After(drainGrace):
+		return fmt.Errorf("ws: drain: serving functions are still running %s after their connections were cut", drainGrace)
 	}
 }
 

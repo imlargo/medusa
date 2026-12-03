@@ -414,7 +414,7 @@ func registerDeviceRoutes(g apiGroups, c *Container) {
 	g.public.Router().GET("/device/socket", h.Socket())
 	api.Document(g.public, http.MethodGet, "/device/socket",
 		api.Summary("The socket of the signed-in user's device"),
-		api.Description("A websocket. Open it with a ticket from POST /v1/device/ticket as the ticket query parameter. The API sends commands as JSON text messages, {\"id\", \"command\", \"args\"}, and the device answers each with {\"id\", \"result\"} carrying the same id. A user has one device connected: opening another socket closes the one before with the status 4000, after which that device does not reconnect. A socket closed with 1012 or 1013 is opened again, with a new ticket."),
+		api.Description("A websocket. Open it with a ticket from POST /v1/device/ticket as the ticket query parameter. The API sends commands as JSON text messages, {\"id\", \"command\", \"args\"}, and the device answers each with {\"id\", \"result\"} carrying the same id. A user has one device connected: opening another socket closes the one before with the status 4000, after which that device does not reconnect. A socket is closed with 4001 once it has been open for the lifetime of an access token, and with 1012 or 1013 when its server restarts: in each case the device gets a new ticket and opens it again."),
 		api.Status(http.StatusSwitchingProtocols),
 		api.Errors(medusa.ErrMissingCredentials, auth.ErrInvalidTicket, ws.ErrDraining),
 	)
@@ -428,12 +428,12 @@ func registerDeviceRoutes(g apiGroups, c *Container) {
 
 	api.Get(g.protected, "/device", h.Status,
 		api.Summary("Whether your device is connected"),
-		api.Errors(auth.ErrInvalidToken),
+		api.Errors(auth.ErrInvalidToken, ws.ErrUnavailable),
 	)
 
 	api.Post(g.protected, "/device/commands", h.Command,
 		api.Summary("Send a command to your device"),
 		api.Description("Sends the command to the device's socket, on whichever replica holds it, and answers with the device's reply. A device that does not reply within five seconds answers 503, after which the command may still have run."),
-		api.Errors(auth.ErrInvalidToken, ws.ErrNotConnected, ws.ErrNoReply, device.ErrInvalidReply),
+		api.Errors(auth.ErrInvalidToken, ws.ErrNotConnected, ws.ErrNoReply, ws.ErrUnavailable, device.ErrInvalidReply),
 	)
 }

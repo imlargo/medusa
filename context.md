@@ -108,7 +108,7 @@ Then phase 8, auth v1 (#97 to #105), released on 2026-12-03 as `auth/v0.6.0`, `a
 - In the app: password reset, email verification, change of password and of address, the list of sessions, a wait per account after failed sign-ins, and sign-in at identity providers (ADR 0012).
 - `medusa gen auth`, which writes the app's auth storage into another application.
 
-Then the first item of phase 10, websockets reachable from any replica (#77, ADR 0013): the `ws` battery and `redis.Backplane`, on `main` and not released yet.
+Then the first item of phase 10, websockets reachable from any replica (#77, ADR 0013): the `ws` battery and `redis.Backplane`, on `main` and not released yet, with a fix to the core's `middleware.Metrics`.
 
 Decided on 2026-12-03: EdDSA for asymmetric access tokens (D11), `html/template` for mail (D16), `queue.Step` written here (D14), Redis as the websocket backplane with `LISTEN/NOTIFY` as the mode without it (D15), tenants isolated in the app and also with Row Level Security on tables with customer data (D12), an insert-only audit log with no hash chain for now (D13), and the kit in its own module (D4).
 

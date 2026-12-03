@@ -321,7 +321,7 @@ func (c *Container) initInfrastructure(ctx context.Context, opts Options) error 
 	c.onClose(eventLog.Close)
 	c.Events = sse.NewBroker("events", eventLog)
 	c.EventsLifecycle = sse.NewLifecycle()
-	c.Sockets = newSocketHub(c.RedisClient, c.Logger, cfg.CORS.AllowedOrigins)
+	c.Sockets = newSocketHub(c.RedisClient, c.Logger, allowedOrigins(c))
 
 	if opts.WithStorage && cfg.Storage.Enabled() {
 		fileStorage, err := storage.NewFileStorage(ctx, cfg.Storage.Provider, cfg.Storage.Config)
@@ -535,7 +535,7 @@ func (c *Container) buildHandlers() *Handlers {
 		Health:  health.NewHandler(c.HealthService),
 		Account: account.NewHandler(c.Services.Account),
 		Events:  events.NewHandler(c.Events, c.EventsLifecycle, c.JWT, c.streamTickets(), c.Config.Auth.TokenExpiration),
-		Device:  device.NewHandler(c.Sockets, c.socketTickets()),
+		Device:  device.NewHandler(c.Sockets, c.socketTickets(), c.Config.Auth.TokenExpiration),
 
 		Providers: account.NewProviderHandler(c.Services.Account, c.Providers, c.signInStore(), c.Logger,
 			c.Config.Mail.FrontendURL+signInLandingPath,
@@ -572,8 +572,8 @@ func (c *Container) tickets(prefix, purpose string) *auth.Tickets {
 
 // newSocketHub builds the hub of this replica's websockets. With Redis the
 // replicas share which of them holds each socket; without it the hub
-// reaches its own, which is right for one replica only. A page of an
-// allowed CORS origin may open a socket, like the API's own.
+// reaches its own, which is right for one replica only. The pages that may
+// open a socket are the ones CORS allows to call the API.
 func newSocketHub(client *goredis.Client, logger *slog.Logger, origins []string) *ws.Hub {
 	opts := []ws.Option{ws.WithOrigins(origins...)}
 	if client != nil {
@@ -680,20 +680,20 @@ func (c *Container) DrainConnections(ctx context.Context) error {
 // DrainSockets closes every websocket of this replica with the status that
 // tells its client to connect again, which it then does on a replica that
 // stays. A socket is not a request the HTTP server waits for: without this
-// they would be cut with no close at all when the process exits.
+// they would be cut with no close at all when the process exits. A device
+// that is gone without having said so does not answer the close: when the
+// time is up the hub cuts those, which is not a failed shutdown.
 func (c *Container) DrainSockets(ctx context.Context) error {
 	if c.Sockets == nil {
 		return nil
 	}
 
-	open := c.Sockets.Len()
-	if open == 0 {
-		// Still called: from here on the hub opens no socket.
-		return c.Sockets.Drain(ctx)
-	}
-
+	// With no socket open the drain still runs: from here on the hub opens
+	// none.
 	timeout := c.Config.Runtime.DrainTimeout()
-	c.Logger.Info("draining websockets", slog.Int("open", open), slog.Duration("timeout", timeout))
+	if open := c.Sockets.Len(); open > 0 {
+		c.Logger.Info("draining websockets", slog.Int("open", open), slog.Duration("timeout", timeout))
+	}
 
 	drainCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()

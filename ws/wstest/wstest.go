@@ -13,9 +13,11 @@ import (
 )
 
 // Backplane is a ws.Backplane kept in memory. Its claims do not expire:
-// [Backplane.Expire] removes one, as a lifetime that ran out would.
+// [Backplane.Expire] removes one, as a lifetime that ran out would, and
+// [Backplane.FailWith] makes it fail as a store that is away does.
 type Backplane struct {
 	mu          sync.Mutex
+	failure     error
 	holders     map[string]string
 	subscribers map[string]chan []byte
 }
@@ -28,43 +30,63 @@ func NewBackplane() *Backplane {
 	}
 }
 
-// Claim records replica as the holder of key and returns the one before.
-func (b *Backplane) Claim(_ context.Context, key, replica string, _ time.Duration) (string, error) {
+// FailWith makes every call fail with err from now on, except Subscribe
+// and the stop it returned. nil makes the backplane work again.
+func (b *Backplane) FailWith(err error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	b.failure = err
+}
+
+// Claim records holder as the holder of key and returns the one before.
+func (b *Backplane) Claim(_ context.Context, key, holder string, _ time.Duration) (string, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.failure != nil {
+		return "", b.failure
+	}
 	previous := b.holders[key]
-	b.holders[key] = replica
+	b.holders[key] = holder
 	return previous, nil
 }
 
-// Renew keeps the claim of replica, or takes a key nobody holds.
-func (b *Backplane) Renew(_ context.Context, key, replica string, _ time.Duration) (bool, error) {
+// Renew keeps the claim of holder, or takes a key nobody holds.
+func (b *Backplane) Renew(_ context.Context, key, holder string, _ time.Duration) (bool, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	holder, held := b.holders[key]
-	if held && holder != replica {
+	if b.failure != nil {
+		return false, b.failure
+	}
+	current, held := b.holders[key]
+	if held && current != holder {
 		return false, nil
 	}
-	b.holders[key] = replica
+	b.holders[key] = holder
 	return true, nil
 }
 
-// Release removes the claim on key if replica holds it.
-func (b *Backplane) Release(_ context.Context, key, replica string) error {
+// Release removes the claim on key if holder holds it.
+func (b *Backplane) Release(_ context.Context, key, holder string) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.holders[key] == replica {
+	if b.failure != nil {
+		return b.failure
+	}
+	if b.holders[key] == holder {
 		delete(b.holders, key)
 	}
 	return nil
 }
 
-// Locate returns the replica that holds key.
+// Locate returns the holder of key.
 func (b *Backplane) Locate(_ context.Context, key string) (string, bool, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	replica, found := b.holders[key]
-	return replica, found, nil
+	if b.failure != nil {
+		return "", false, b.failure
+	}
+	holder, found := b.holders[key]
+	return holder, found, nil
 }
 
 // Expire removes the claim on key, whoever holds it.
@@ -79,6 +101,9 @@ func (b *Backplane) Expire(key string) {
 func (b *Backplane) Publish(_ context.Context, replica string, payload []byte) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if b.failure != nil {
+		return b.failure
+	}
 	if messages, subscribed := b.subscribers[replica]; subscribed {
 		select {
 		case messages <- append([]byte(nil), payload...):

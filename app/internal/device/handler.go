@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/coder/websocket"
 	"github.com/gin-gonic/gin"
 
 	"github.com/imlargo/medusa"
@@ -22,16 +23,27 @@ import (
 // commandTimeout is how long a command waits for the device's reply.
 const commandTimeout = 5 * time.Second
 
+// StatusExpired is the status a socket is closed with when it has been open
+// for as long as the credential that bought its ticket lasts. The device
+// gets a new ticket, which takes a valid access token, and connects again.
+const StatusExpired websocket.StatusCode = 4001
+
 // Handler serves the device's socket and the routes that talk to it.
 type Handler struct {
 	hub     *ws.Hub
 	tickets *auth.Tickets
+
+	// lifetime is how long a socket stays open.
+	lifetime time.Duration
 }
 
 // NewHandler returns a handler whose sockets live in hub. The tickets are
-// the ones that open a device's socket and nothing else.
-func NewHandler(hub *ws.Hub, tickets *auth.Tickets) *Handler {
-	return &Handler{hub: hub, tickets: tickets}
+// the ones that open a device's socket and nothing else. A socket is closed
+// after lifetime, the lifetime of an access token: the ticket does not
+// carry the expiry of the token that bought it, and a socket that never
+// ended would outlive a sign-out, a password reset and the account itself.
+func NewHandler(hub *ws.Hub, tickets *auth.Tickets, lifetime time.Duration) *Handler {
+	return &Handler{hub: hub, tickets: tickets, lifetime: lifetime}
 }
 
 // A user has one device connected at a time: the key of its socket is the
@@ -106,7 +118,11 @@ func (h *Handler) Socket() gin.HandlerFunc {
 			medusa.AbortWithError(c, err)
 			return
 		}
-		h.hub.Serve(c.Writer, c.Request, socketKey(userID), serve)
+		h.hub.Serve(c.Writer, c.Request, socketKey(userID), func(ctx context.Context, conn *ws.Conn) error {
+			expiry := time.AfterFunc(h.lifetime, func() { conn.Close(StatusExpired, "expired") })
+			defer expiry.Stop()
+			return serve(ctx, conn)
+		})
 	}
 }
 
@@ -189,7 +205,8 @@ type CommandResult struct {
 // The device may be connected to another replica: the hub finds it. A
 // device that is not connected answers 422 ws.not_connected, and one that
 // does not reply in time 503 ws.no_reply, after which the command may still
-// have run.
+// have run. When the replicas cannot reach each other it is 503
+// ws.unavailable.
 func (h *Handler) Command(ctx context.Context, in *CommandInput) (*CommandResult, error) {
 	userID, ok := auth.SubjectFrom[int64](ctx)
 	if !ok {

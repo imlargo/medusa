@@ -187,6 +187,28 @@ func TestTheDeviceSocketOpensWithATicketOnce(t *testing.T) {
 	}
 }
 
+// A socket bought with a ticket has no token whose expiry could end it. It
+// ends after one lifetime of an access token, so it does not outlive a
+// sign-out for longer than a token does.
+func TestTheDeviceSocketEndsAfterTheLifetimeOfAnAccessToken(t *testing.T) {
+	c := newTestContainer(t, func(c *Container) {
+		c.Handlers.Device = device.NewHandler(c.Sockets, c.socketTickets(), 50*time.Millisecond)
+	})
+	client := newStreamClient(t, c)
+	socket := client.connectDevice(c.Sockets)
+
+	for {
+		_, _, err := socket.Read(client.ctx)
+		if err == nil {
+			continue
+		}
+		if status := websocket.CloseStatus(err); status != device.StatusExpired {
+			t.Fatalf("the socket ended with %d (%v), want %d", status, err, device.StatusExpired)
+		}
+		return
+	}
+}
+
 func TestAShutdownClosesTheDeviceSocketWithAReasonToReconnect(t *testing.T) {
 	c := newTestContainer(t, func(c *Container) { c.Config.Runtime.ShutdownTimeout = 9 * time.Second })
 	client := newStreamClient(t, c)
@@ -229,7 +251,7 @@ func TestACommandSentToOneReplicaReachesADeviceOnAnother(t *testing.T) {
 	replica := func() *Container {
 		c := newTestContainer(t, func(c *Container) {
 			c.Sockets = ws.NewHub(c.Logger, ws.WithBackplane(redis.NewBackplane(redisClient, prefix)))
-			c.Handlers.Device = device.NewHandler(c.Sockets, c.socketTickets())
+			c.Handlers.Device = device.NewHandler(c.Sockets, c.socketTickets(), time.Minute)
 		})
 
 		failed := make(chan error, 1)
@@ -244,6 +266,12 @@ func TestACommandSentToOneReplicaReachesADeviceOnAnother(t *testing.T) {
 				t.Errorf("the hub failed: %v", err)
 			}
 		})
+
+		select {
+		case <-c.Sockets.Listening():
+		case <-time.After(5 * time.Second):
+			t.Fatal("the hub never listened")
+		}
 		return c
 	}
 	holder, other := replica(), replica()

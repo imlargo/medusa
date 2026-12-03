@@ -53,7 +53,7 @@ func newTestContainer(t *testing.T, mutate func(*Container)) *Container {
 	c.Handlers = &Handlers{
 		Health: health.NewHandler(c.HealthService),
 		Events: events.NewHandler(c.Events, c.EventsLifecycle, c.JWT, c.streamTickets(), time.Minute),
-		Device: device.NewHandler(c.Sockets, c.socketTickets()),
+		Device: device.NewHandler(c.Sockets, c.socketTickets(), time.Minute),
 		// The users of these tests are a number in a token, with no
 		// account behind it. The tests of the accounts set the real guard.
 		RequireVerifiedEmail: func(c *gin.Context) { c.Next() },

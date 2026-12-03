@@ -20,7 +20,9 @@ A battery, `ws`, on `github.com/coder/websocket`.
 
 **The wire format is the application's.** The hub moves bytes and never reads them. A reply is paired with its request by an id the application's protocol already carries: the reading loop calls `conn.Resolve(id, reply)` when the client answers, and the `Request` that waits under that id returns, on whichever replica it was made. Butter's agent protocol exists already; a frame format imposed by Medusa would have to wrap it.
 
-**A backplane the hub does not know.** `ws.Backplane` is an interface of six methods with standard types: a registry (`Claim`, `Renew`, `Release`, `Locate`) that says which replica holds a key, and a channel per replica (`Publish`, `Subscribe`). `redis.Backplane` implements it with a key per claim (`SET ... PX ... GET`, renewed three times per minute of lifetime) and pub/sub. It has the same methods and does not import `ws`, so neither battery depends on the other, as with `redis.OneTime` and `auth.TicketStore`. `wstest.Backplane` is the one in memory for tests.
+**A backplane the hub does not know.** `ws.Backplane` is an interface of six methods with standard types: a registry (`Claim`, `Renew`, `Release`, `Locate`) that says who holds a key, and a channel per replica (`Publish`, `Subscribe`).
+
+**A claim names the connection.** The holder in the registry is the replica and a random id of the connection, opaque to the backplane. A connection that ends releases its own claim and no other, so a client that reconnects to the same replica does not lose its claim to the release of the connection before. A message that tells a replica to close a connection names that holder too: one that arrives late closes nothing. A new connection is claimed before it takes the place of the one before, so a connection that cannot be claimed is refused with 1013 and costs the key nothing. `redis.Backplane` implements it with a key per claim (`SET ... PX ... GET`, renewed three times per minute of lifetime) and pub/sub. It has the same methods and does not import `ws`, so neither battery depends on the other, as with `redis.OneTime` and `auth.TicketStore`. `wstest.Backplane` is the one in memory for tests.
 
 Between two hubs:
 
@@ -39,7 +41,11 @@ Publish(replica, deliver{id, key, data, correlation, timeout})
 
 **Authenticated before the upgrade, with a ticket.** The route that opens the socket checks an `auth.Tickets` ticket of its own purpose and answers a problem document when it refuses. After the upgrade there is no status to refuse with. `ws.WithOrigins` lists the pages that may open a socket, for an application that also trusts cookies.
 
-**A shutdown says so.** `Hub.Drain` closes every connection with the status 1012 (service restart) and refuses new ones with 503. It runs in a stop hook, before the HTTP server stops, so the client reconnects to a replica that stays. A hijacked connection is not a request the server waits for: without the drain the sockets would be cut with no close frame when the process exits.
+**A shutdown says so.** `Hub.Drain` closes every connection with the status 1012 (service restart) and refuses new ones with 503. A client that is gone without having said so never answers the close, and the library waits five seconds for it: at the deadline the drain cuts what is left, and that is not a failed shutdown. It runs in a stop hook, before the HTTP server stops, so the client reconnects to a replica that stays. A hijacked connection is not a request the server waits for: without the drain the sockets would be cut with no close frame when the process exits.
+
+**The application ends a connection by its key.** `Hub.Disconnect(ctx, key, code, reason)` closes it on whichever replica holds it, for a caller whose credential was revoked. A hub does not know when a credential ends: the app closes its device socket after one lifetime of an access token, as it does the event stream opened with a ticket (ADR 0010).
+
+**A backplane that is away is said to be away.** `Send`, `Request`, `Connected` and `Disconnect` answer `ws.unavailable`, a 503, and not `ws.not_connected`: the caller can try again.
 
 ## Alternatives
 

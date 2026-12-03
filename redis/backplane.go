@@ -10,9 +10,10 @@ import (
 	goredis "github.com/redis/go-redis/v9"
 )
 
-// Backplane is what the websocket hubs of several replicas share: which
-// replica holds the connection of a key, and a channel to each replica. It
-// has the methods of the ws battery's Backplane.
+// Backplane is what the websocket hubs of several replicas share: who holds
+// the connection of a key, and a channel to each replica. It has the
+// methods of the ws battery's Backplane. A holder is a string the hub makes
+// up for one connection: it is stored and compared, never read.
 //
 //	hub := ws.NewHub(logger, ws.WithBackplane(redis.NewBackplane(client, "sockets")))
 //
@@ -40,7 +41,7 @@ func (b *Backplane) claim(key string) string       { return b.prefix + ":conn:" 
 func (b *Backplane) channel(replica string) string { return b.prefix + ":replica:" + replica }
 
 // renewClaim keeps a claim for its holder and takes a key nobody holds. It
-// answers 0 when another replica holds the key.
+// answers 0 when another holder has the key.
 var renewClaim = goredis.NewScript(`
 local holder = redis.call('GET', KEYS[1])
 if holder == false or holder == ARGV[1] then
@@ -58,13 +59,13 @@ end
 return 0
 `)
 
-// Claim records that replica holds the connection of key for ttl, whoever
+// Claim records that holder holds the connection of key for ttl, whoever
 // held it before, and returns that previous holder, or "".
-func (b *Backplane) Claim(ctx context.Context, key, replica string, ttl time.Duration) (previous string, err error) {
+func (b *Backplane) Claim(ctx context.Context, key, holder string, ttl time.Duration) (previous string, err error) {
 	if ttl <= 0 {
 		return "", fmt.Errorf("redis: claim %s: the ttl must be positive, got %s", b.claim(key), ttl)
 	}
-	previous, err = b.client.SetArgs(ctx, b.claim(key), replica, goredis.SetArgs{TTL: ttl, Get: true}).Result()
+	previous, err = b.client.SetArgs(ctx, b.claim(key), holder, goredis.SetArgs{TTL: ttl, Get: true}).Result()
 	switch {
 	case errors.Is(err, goredis.Nil):
 		return "", nil
@@ -74,41 +75,41 @@ func (b *Backplane) Claim(ctx context.Context, key, replica string, ttl time.Dur
 	return previous, nil
 }
 
-// Renew extends the claim of replica on key by ttl, and takes the key when
-// nobody holds it. held is false when another replica does.
-func (b *Backplane) Renew(ctx context.Context, key, replica string, ttl time.Duration) (held bool, err error) {
+// Renew extends the claim of holder on key by ttl, and takes the key when
+// nobody holds it. held is false when another holder does.
+func (b *Backplane) Renew(ctx context.Context, key, holder string, ttl time.Duration) (held bool, err error) {
 	if ttl <= 0 {
 		return false, fmt.Errorf("redis: renew %s: the ttl must be positive, got %s", b.claim(key), ttl)
 	}
-	kept, err := renewClaim.Run(ctx, b.client, []string{b.claim(key)}, replica, ttl.Milliseconds()).Int()
+	kept, err := renewClaim.Run(ctx, b.client, []string{b.claim(key)}, holder, ttl.Milliseconds()).Int()
 	if err != nil {
 		return false, fmt.Errorf("redis: renew %s: %w", b.claim(key), err)
 	}
 	return kept == 1, nil
 }
 
-// Release removes the claim on key if replica still holds it.
-func (b *Backplane) Release(ctx context.Context, key, replica string) error {
-	if err := releaseClaim.Run(ctx, b.client, []string{b.claim(key)}, replica).Err(); err != nil {
+// Release removes the claim on key if holder still holds it.
+func (b *Backplane) Release(ctx context.Context, key, holder string) error {
+	if err := releaseClaim.Run(ctx, b.client, []string{b.claim(key)}, holder).Err(); err != nil {
 		return fmt.Errorf("redis: release %s: %w", b.claim(key), err)
 	}
 	return nil
 }
 
-// Locate returns the replica that holds the connection of key.
-func (b *Backplane) Locate(ctx context.Context, key string) (replica string, found bool, err error) {
-	replica, err = b.client.Get(ctx, b.claim(key)).Result()
+// Locate returns the holder of the connection of key.
+func (b *Backplane) Locate(ctx context.Context, key string) (holder string, found bool, err error) {
+	holder, err = b.client.Get(ctx, b.claim(key)).Result()
 	switch {
 	case errors.Is(err, goredis.Nil):
 		return "", false, nil
 	case err != nil:
 		return "", false, fmt.Errorf("redis: locate %s: %w", b.claim(key), err)
 	}
-	return replica, true, nil
+	return holder, true, nil
 }
 
-// Publish sends payload to replica. Nothing is kept for a replica that is
-// not subscribed at that moment.
+// Publish sends payload to the channel of replica. Nothing is kept for a
+// replica that is not subscribed at that moment.
 func (b *Backplane) Publish(ctx context.Context, replica string, payload []byte) error {
 	if err := b.client.Publish(ctx, b.channel(replica), payload).Err(); err != nil {
 		return fmt.Errorf("redis: publish to %s: %w", b.channel(replica), err)
@@ -118,7 +119,7 @@ func (b *Backplane) Publish(ctx context.Context, replica string, payload []byte)
 
 // Subscribe calls handle with each payload published to replica, one at a
 // time, until stop is called. It returns once the server confirmed the
-// subscription. A connection that drops is opened again; what was published
+// subscription, which is all ctx bounds. A connection that drops is opened again; what was published
 // meanwhile is lost.
 func (b *Backplane) Subscribe(ctx context.Context, replica string, handle func(payload []byte)) (stop func(), err error) {
 	pubsub := b.client.Subscribe(ctx, b.channel(replica))

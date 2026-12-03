@@ -44,7 +44,7 @@ func serve(t *testing.T, hub *Hub, received chan<- string) *httptest.Server {
 	return server
 }
 
-// start runs hub until the test ends.
+// start runs hub until the test ends, and returns once it listens.
 func start(t *testing.T, hub *Hub) {
 	t.Helper()
 
@@ -60,6 +60,12 @@ func start(t *testing.T, hub *Hub) {
 			t.Errorf("the hub failed: %v", err)
 		}
 	})
+
+	select {
+	case <-hub.Listening():
+	case <-time.After(patience):
+		t.Fatal("the hub never listened")
+	}
 }
 
 // dial opens a connection under key and waits until hub holds it.
@@ -382,7 +388,7 @@ func TestANewConnectionReplacesTheOneOfItsKey(t *testing.T) {
 		eventually(t, "the first replica forgets the connection", func() bool { return one.Len() == 0 })
 
 		// The first one ending must not take the claim of the second.
-		if holder, found, _ := plane.Locate(t.Context(), "ada"); !found || holder != two.replica {
+		if holder, found, _ := plane.Locate(t.Context(), "ada"); !found || replicaOf(holder) != two.replica {
 			t.Fatalf("the key is held by %q (found %v), want the second replica", holder, found)
 		}
 		if err := one.Send(t.Context(), "ada", []byte("hello")); err != nil {
@@ -435,7 +441,7 @@ func TestClaimsAreRenewed(t *testing.T) {
 	plane.Expire("ada")
 	eventually(t, "the claim is taken again", func() bool {
 		holder, found, _ := plane.Locate(context.Background(), "ada")
-		return found && holder == hub.replica
+		return found && replicaOf(holder) == hub.replica
 	})
 
 	// A replica that took the key and whose message never arrived.
@@ -532,7 +538,7 @@ func TestTheDeadlineOfTheRequestDoesNotEndTheConnection(t *testing.T) {
 }
 
 func TestAClientThatStopsAnsweringPingsIsDropped(t *testing.T) {
-	hub := NewHub(quiet, WithPingInterval(20*time.Millisecond))
+	hub := NewHub(quiet, WithPingInterval(200*time.Millisecond))
 	server := serve(t, hub, nil)
 
 	// This client never reads, so it never answers a ping.
@@ -548,19 +554,23 @@ func TestAClientThatStopsAnsweringPingsIsDropped(t *testing.T) {
 			}
 		}
 	}()
-	time.Sleep(100 * time.Millisecond)
+	time.Sleep(500 * time.Millisecond)
 	if hub.Len() != 1 {
 		t.Fatalf("connections = %d, want the one that answers pings", hub.Len())
 	}
 }
 
 func TestAnOriginThatIsNotAllowedIsRefused(t *testing.T) {
-	hub := NewHub(quiet, WithOrigins("app.example.com"))
+	// A host, and an origin as a browser sends it, scheme included.
+	hub := NewHub(quiet, WithOrigins("app.example.com", "https://admin.example.com"))
 	server := serve(t, hub, nil)
 
 	for origin, want := range map[string]bool{
-		"https://app.example.com":  true,
-		"https://evil.example.net": false,
+		"https://app.example.com":   true,
+		"http://app.example.com":    true,
+		"https://admin.example.com": true,
+		"http://admin.example.com":  false,
+		"https://evil.example.net":  false,
 	} {
 		ctx, cancel := context.WithTimeout(t.Context(), patience)
 		client, resp, err := websocket.Dial(ctx, socketURL(server, "ada"), &websocket.DialOptions{
@@ -576,5 +586,245 @@ func TestAnOriginThatIsNotAllowedIsRefused(t *testing.T) {
 		if opened := err == nil; opened != want {
 			t.Errorf("a connection from %s: opened %v, want %v (%v)", origin, opened, want, err)
 		}
+	}
+}
+
+func TestADrainCutsAConnectionThatDoesNotAnswerTheClose(t *testing.T) {
+	plane := wstest.NewBackplane()
+	hub := NewHub(quiet, WithBackplane(plane))
+	start(t, hub)
+
+	// This client never reads, so it never answers the close: the closing
+	// handshake alone would wait five seconds for it.
+	dial(t, serve(t, hub, nil), hub, "silent")
+
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	began := time.Now()
+	if err := hub.Drain(ctx); err != nil {
+		t.Fatalf("Drain with a connection it had to cut: %v", err)
+	}
+	if took := time.Since(began); took > 3*time.Second {
+		t.Errorf("Drain took %s, want its deadline and little more", took)
+	}
+	if hub.Len() != 0 {
+		t.Errorf("connections after the drain = %d, want 0", hub.Len())
+	}
+	if _, found, _ := plane.Locate(t.Context(), "silent"); found {
+		t.Error("the claim of a connection that was cut is still there")
+	}
+}
+
+func TestAConnectionThatCannotBeClaimedLeavesTheOneBefore(t *testing.T) {
+	plane := wstest.NewBackplane()
+	hub := NewHub(quiet, WithBackplane(plane))
+	start(t, hub)
+	server := serve(t, hub, nil)
+	first := dial(t, server, hub, "ada")
+	held := hub.local("ada")
+
+	plane.FailWith(errors.New("the backplane is away"))
+
+	ctx, cancel := context.WithTimeout(t.Context(), patience)
+	defer cancel()
+	second, resp, err := websocket.Dial(ctx, socketURL(server, "ada"), nil)
+	if resp != nil && resp.Body != nil {
+		_ = resp.Body.Close()
+	}
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	t.Cleanup(func() { _ = second.CloseNow() })
+	if status := closedWith(t, second); status != websocket.StatusTryAgainLater {
+		t.Errorf("the connection that could not be claimed was closed with %d, want %d", status, websocket.StatusTryAgainLater)
+	}
+
+	// The first one is still the connection of the key, and still works.
+	if hub.local("ada") != held {
+		t.Fatal("the connection that could not be claimed replaced the one before")
+	}
+	if err := hub.Send(t.Context(), "ada", []byte("hello")); err != nil {
+		t.Fatalf("Send to the first connection: %v", err)
+	}
+	if got := read(t, first); got != "hello" {
+		t.Errorf("the first connection read %q, want hello", got)
+	}
+
+	// What needs the backplane says that it is away, and not that the
+	// other end is gone.
+	if err := hub.Send(t.Context(), "grace", []byte("hello")); !errors.Is(err, ErrUnavailable) {
+		t.Errorf("Send to another replica with the backplane away = %v, want ErrUnavailable", err)
+	}
+	if _, err := hub.Connected(t.Context(), "grace"); !errors.Is(err, ErrUnavailable) {
+		t.Errorf("Connected with the backplane away = %v, want ErrUnavailable", err)
+	}
+}
+
+func TestACloseForAConnectionThatIsGoneClosesNothing(t *testing.T) {
+	plane := wstest.NewBackplane()
+	hub := NewHub(quiet, WithBackplane(plane))
+	start(t, hub)
+	client := dial(t, serve(t, hub, nil), hub, "ada")
+
+	// A message for the connection the key had before this one, which
+	// arrives after the client came back.
+	hub.closeFor(envelope{Kind: kindClose, Key: "ada", Holder: hub.replica + holderSeparator + "an older connection", Code: int(StatusReplaced), Reason: reasonReplaced})
+
+	if err := hub.Send(t.Context(), "ada", []byte("hello")); err != nil {
+		t.Fatalf("Send after a close that was for another connection: %v", err)
+	}
+	if got := read(t, client); got != "hello" {
+		t.Errorf("the client read %q, want hello", got)
+	}
+}
+
+func TestAReleaseOfAnOlderConnectionKeepsTheClaimOfTheNewer(t *testing.T) {
+	plane := wstest.NewBackplane()
+	hub := NewHub(quiet, WithBackplane(plane))
+	start(t, hub)
+	server := serve(t, hub, nil)
+
+	first := dial(t, server, hub, "ada")
+	older := hub.local("ada")
+	dial(t, server, hub, "ada")
+	eventually(t, "the hub holds the second connection", func() bool { return hub.local("ada") != older })
+	newer := hub.local("ada")
+
+	closedWith(t, first)
+	// The older connection has ended and released what it could.
+	select {
+	case <-older.done:
+	case <-time.After(patience):
+		t.Fatal("the older connection never ended")
+	}
+	if holder, found, _ := plane.Locate(t.Context(), "ada"); !found || holder != newer.holder {
+		t.Fatalf("the key is held by %q (found %v), want the newer connection %q", holder, found, newer.holder)
+	}
+}
+
+func TestDisconnectClosesTheConnectionOfAKey(t *testing.T) {
+	plane := wstest.NewBackplane()
+	holder := NewHub(quiet, WithBackplane(plane))
+	other := NewHub(quiet, WithBackplane(plane))
+	start(t, holder)
+	start(t, other)
+	server := serve(t, holder, nil)
+
+	for name, hub := range map[string]*Hub{"the replica that holds it": holder, "another replica": other} {
+		client := dial(t, server, holder, "ada")
+
+		closed := make(chan websocket.StatusCode, 1)
+		go func() {
+			status, _ := closeStatusOf(client)
+			closed <- status
+		}()
+
+		if err := hub.Disconnect(t.Context(), "ada", websocket.StatusPolicyViolation, "signed out"); err != nil {
+			t.Fatalf("Disconnect from %s: %v", name, err)
+		}
+		select {
+		case status := <-closed:
+			if status != websocket.StatusPolicyViolation {
+				t.Errorf("Disconnect from %s closed with %d, want %d", name, status, websocket.StatusPolicyViolation)
+			}
+		case <-time.After(patience):
+			t.Fatalf("Disconnect from %s closed nothing", name)
+		}
+		eventually(t, "the hub forgets the connection", func() bool { return holder.Len() == 0 })
+	}
+
+	if err := other.Disconnect(t.Context(), "nobody", websocket.StatusNormalClosure, ""); err != nil {
+		t.Errorf("Disconnect of a key with no connection: %v", err)
+	}
+}
+
+func TestTwoRequestsCannotWaitUnderOneID(t *testing.T) {
+	hub := NewHub(quiet)
+	dial(t, serve(t, hub, nil), hub, "ada")
+
+	first := make(chan error, 1)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+		defer cancel()
+		_, err := hub.Request(ctx, "ada", "7", []byte("7 ping"))
+		first <- err
+	}()
+	eventually(t, "the first request waits", func() bool {
+		conn := hub.local("ada")
+		conn.mu.Lock()
+		defer conn.mu.Unlock()
+		return len(conn.waiting) == 1
+	})
+
+	if _, err := hub.Request(t.Context(), "ada", "7", []byte("7 ping")); !errors.Is(err, ErrIDInUse) {
+		t.Errorf("a second Request under the same id = %v, want ErrIDInUse", err)
+	}
+	if err := <-first; !errors.Is(err, ErrNoReply) {
+		t.Errorf("the first Request = %v, want ErrNoReply", err)
+	}
+}
+
+func TestACallerThatGoesAwayIsNotAConnectionThatDidNotAnswer(t *testing.T) {
+	hub := NewHub(quiet)
+	client := dial(t, serve(t, hub, nil), hub, "ada")
+
+	ctx, cancel := context.WithCancel(t.Context())
+	go func() {
+		// Once the request is on the socket, its caller leaves.
+		_, _, _ = client.Read(context.Background())
+		cancel()
+	}()
+	_, err := hub.Request(ctx, "ada", "7", []byte("7 ping"))
+	if !errors.Is(err, context.Canceled) || errors.Is(err, ErrNoReply) {
+		t.Fatalf("Request whose caller went away = %v, want context.Canceled", err)
+	}
+
+	if err := hub.Send(t.Context(), "ada", []byte("still here")); err != nil {
+		t.Fatalf("Send after a caller went away: %v", err)
+	}
+	if got := read(t, client); got != "still here" {
+		t.Errorf("the client read %q, want still here", got)
+	}
+}
+
+func TestAMessageOverTheReadLimitClosesTheConnection(t *testing.T) {
+	hub := NewHub(quiet, WithReadLimit(16))
+	client := dial(t, serve(t, hub, nil), hub, "ada")
+
+	if err := client.Write(t.Context(), websocket.MessageText, []byte(strings.Repeat("x", 64))); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	if status := closedWith(t, client); status != websocket.StatusMessageTooBig {
+		t.Errorf("closed with %d, want %d", status, websocket.StatusMessageTooBig)
+	}
+	eventually(t, "the hub forgets the connection", func() bool { return hub.Len() == 0 })
+}
+
+func TestAServingFunctionThatPanicsLeavesNothingBehind(t *testing.T) {
+	plane := wstest.NewBackplane()
+	hub := NewHub(quiet, WithBackplane(plane))
+	start(t, hub)
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer func() { _ = recover() }()
+		hub.Serve(w, r, "ada", func(ctx context.Context, conn *Conn) error {
+			if _, _, err := conn.Read(ctx); err != nil {
+				return err
+			}
+			panic("a bug in the application")
+		})
+	}))
+	t.Cleanup(server.Close)
+	client := dial(t, server, hub, "ada")
+
+	if err := client.Write(t.Context(), websocket.MessageText, []byte("boom")); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	if status := closedWith(t, client); status != websocket.StatusInternalError {
+		t.Errorf("closed with %d, want %d", status, websocket.StatusInternalError)
+	}
+	eventually(t, "the hub forgets the connection", func() bool { return hub.Len() == 0 })
+	if _, found, _ := plane.Locate(t.Context(), "ada"); found {
+		t.Error("the claim of a connection whose serving function panicked is still there")
 	}
 }
