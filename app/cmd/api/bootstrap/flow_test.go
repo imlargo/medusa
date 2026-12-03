@@ -10,6 +10,7 @@ import (
 
 	"github.com/imlargo/medusa/auth"
 	"github.com/imlargo/medusa/auth/password"
+	"github.com/imlargo/medusa/postgres/events/eventstest"
 	"github.com/imlargo/medusa/postgres/pgtest"
 	"github.com/imlargo/medusa/postgres/queue"
 
@@ -78,12 +79,8 @@ func TestAccountFlow(t *testing.T) {
 
 	// One account, one event: the rejected registration rolled its own back
 	// with the insert it belonged to.
-	var registered int
-	if err := pool.QueryRow(t.Context(), "SELECT count(*) FROM medusa_jobs WHERE payload->>'name' = $1", account.EventRegistered).Scan(&registered); err != nil {
-		t.Fatalf("count published events: %v", err)
-	}
-	if registered != 1 {
-		t.Errorf("%s events = %d, want 1", account.EventRegistered, registered)
+	if published := eventstest.Published[account.Registered](t, pool, account.EventRegistered); len(published) != 1 {
+		t.Errorf("published %+v, want one %s event", published, account.EventRegistered)
 	}
 
 	status, body = send(http.MethodPost, "/v1/auth/login", `{"email":"ada@example.com","password":"wrong"}`, "")

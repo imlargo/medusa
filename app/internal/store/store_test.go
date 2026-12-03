@@ -12,6 +12,7 @@ import (
 	"github.com/imlargo/medusa/auth"
 	"github.com/imlargo/medusa/postgres/pgtest"
 	"github.com/imlargo/medusa/postgres/queue"
+	"github.com/imlargo/medusa/postgres/queue/queuetest"
 
 	"github.com/imlargo/medusa/app/internal/database/migrations"
 	"github.com/imlargo/medusa/app/internal/session"
@@ -34,14 +35,6 @@ type welcome struct {
 }
 
 var kindWelcome = queue.Kind[welcome]{Name: "account.welcome"}
-
-func countJobs(t *testing.T, pool *pgxpool.Pool) (n int) {
-	t.Helper()
-	if err := pool.QueryRow(t.Context(), "SELECT count(*) FROM medusa_jobs").Scan(&n); err != nil {
-		t.Fatal(err)
-	}
-	return n
-}
 
 // Two features that do not know each other, and a job, in one transaction:
 // the store imports neither feature, the transaction travels in the context.
@@ -78,8 +71,8 @@ func TestWithTxSpansFeaturesAndJobs(t *testing.T) {
 	if _, err := sessions.Consume(ctx, "h-rollback@example.com"); !errors.Is(err, auth.ErrRefreshTokenNotFound) {
 		t.Errorf("the session after a rollback = %v, want it gone", err)
 	}
-	if n := countJobs(t, pool); n != 0 {
-		t.Errorf("jobs after a rollback = %d, want 0", n)
+	if enqueued := queuetest.Enqueued[welcome](t, pool, kindWelcome.Name); len(enqueued) != 0 {
+		t.Errorf("jobs after a rollback = %+v, want none", enqueued)
 	}
 
 	if err := s.WithTx(ctx, func(ctx context.Context) error { return write(ctx, "commit@example.com") }); err != nil {
@@ -91,8 +84,8 @@ func TestWithTxSpansFeaturesAndJobs(t *testing.T) {
 	if _, err := sessions.Consume(ctx, "h-commit@example.com"); err != nil {
 		t.Errorf("the session after a commit = %v, want it stored", err)
 	}
-	if n := countJobs(t, pool); n != 1 {
-		t.Errorf("jobs after a commit = %d, want 1", n)
+	if enqueued := queuetest.Enqueued[welcome](t, pool, kindWelcome.Name); len(enqueued) != 1 || enqueued[0].UserID == 0 {
+		t.Errorf("jobs after a commit = %+v, want the one welcome, with its user", enqueued)
 	}
 }
 
