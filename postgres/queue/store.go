@@ -17,12 +17,11 @@ import (
 // nothing. Times are the database's, so workers with skewed clocks agree on
 // when a lease ends.
 
-// claim takes up to limit due jobs of queue for owner.
-func (c *Client) claim(ctx context.Context, queue string, limit int, owner string, lease time.Duration) ([]*Job, error) {
-	// RETURNING gives rows in no particular order, so the claimed ones are
-	// sorted again: the worker starts them in the order they were chosen.
-	claimedAt := time.Now()
-	rows, err := c.conn.Query(ctx, `
+// The claim, around the condition that chooses the jobs. RETURNING gives rows
+// in no particular order, so the claimed ones are sorted again: the worker
+// starts them in the order they were chosen.
+const (
+	claimHead = `
 		WITH claimed AS (
 		    UPDATE medusa_jobs
 		    SET status = 'running',
@@ -33,7 +32,8 @@ func (c *Client) claim(ctx context.Context, queue string, limit int, owner strin
 		        started_at = now()
 		    WHERE id IN (
 		        SELECT id FROM medusa_jobs
-		        WHERE queue = $1 AND status = 'queued' AND scheduled_for <= now()
+		        WHERE `
+	claimTail = `
 		        ORDER BY priority DESC, scheduled_for, id
 		        LIMIT $2
 		        FOR UPDATE SKIP LOCKED
@@ -41,12 +41,30 @@ func (c *Client) claim(ctx context.Context, queue string, limit int, owner strin
 		    RETURNING *
 		)
 		SELECT id, queue, kind, payload, attempts, max_attempts, correlation_id, metadata, lease_token::text, enqueued_at,
-		       EXTRACT(EPOCH FROM now() - scheduled_for)::double precision, COALESCE(unique_key, active_key, '')
+		       GREATEST(EXTRACT(EPOCH FROM now() - scheduled_for), 0)::double precision, COALESCE(unique_key, active_key, '')
 		FROM claimed
-		ORDER BY priority DESC, scheduled_for, id`,
-		queue, limit, owner, lease.Seconds())
+		ORDER BY priority DESC, scheduled_for, id`
+
+	// claimDue chooses the due jobs of the queue $1.
+	claimDue = claimHead + `queue = $1 AND status = 'queued' AND scheduled_for <= now()` + claimTail
+
+	// claimOfKind chooses the waiting jobs of the kind $1, due or not and
+	// whatever their queue.
+	claimOfKind = claimHead + `kind = $1 AND status = 'queued'` + claimTail
+)
+
+// claim takes up to limit due jobs of queue for owner.
+func (c *Client) claim(ctx context.Context, queue string, limit int, owner string, lease time.Duration) ([]*Job, error) {
+	return c.claimWith(ctx, claimDue, queue, limit, owner, lease)
+}
+
+// claimWith takes up to limit of the jobs query chooses for from, a queue or
+// a kind, for owner.
+func (c *Client) claimWith(ctx context.Context, query, from string, limit int, owner string, lease time.Duration) ([]*Job, error) {
+	claimedAt := time.Now()
+	rows, err := c.conn.Query(ctx, query, from, limit, owner, lease.Seconds())
 	if err != nil {
-		return nil, fmt.Errorf("claim from %s: %w", queue, err)
+		return nil, fmt.Errorf("claim from %s: %w", from, err)
 	}
 	defer rows.Close()
 
@@ -57,14 +75,14 @@ func (c *Client) claim(ctx context.Context, queue string, limit int, owner strin
 			waited float64
 		)
 		if err := rows.Scan(&job.ID, &job.Queue, &job.Kind, &job.Payload, &job.Attempt, &job.MaxAttempts, &job.CorrelationID, &job.Metadata, &job.LeaseToken, &job.EnqueuedAt, &waited, &job.Key); err != nil {
-			return nil, fmt.Errorf("claim from %s: %w", queue, err)
+			return nil, fmt.Errorf("claim from %s: %w", from, err)
 		}
 		job.Waited = time.Duration(waited * float64(time.Second))
 		job.claimedAt = claimedAt
 		jobs = append(jobs, &job)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("claim from %s: %w", queue, err)
+		return nil, fmt.Errorf("claim from %s: %w", from, err)
 	}
 	return jobs, nil
 }

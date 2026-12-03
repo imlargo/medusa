@@ -4,6 +4,10 @@ All notable changes to `github.com/imlargo/medusa/mail`. The format follows [Kee
 
 ## [Unreleased]
 
+### Added
+
+- `mailtest.Sender`: a `Sender` for tests whose zero value keeps every message. `Sent()` returns them, narrowed with `To(address)` (To, Cc or Bcc, ignoring display name and case) and `Subject(subject)`. It refuses what a real sender refuses, with `ErrInvalidMessage`, and `FailWith(err)` makes every send fail.
+
 ## [0.1.0] - 2026-11-30
 
 ### Added

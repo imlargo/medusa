@@ -29,6 +29,7 @@ Requires Go 1.27. Each module has its own `CHANGELOG.md` and releases (`v0.1.0` 
 | `flags` | Feature flags by a stable percentage or a list of keys, read from a loader and kept in memory | no |
 | `webhook` | Signs and verifies webhooks and service callbacks (Standard Webhooks), and plain HMAC header schemes | no |
 | `httpclient` | Calls to other services: timeout, capped bodies, retries only for idempotent requests, the request ID sent along, failures as application errors | no |
+| `httpclient/httpclienttest` | A transport for tests: answers by method and path, keeps the requests, fails the test on a call nothing was set for | no |
 
 ## Batteries
 
@@ -38,6 +39,7 @@ Each is its own module, with its own dependencies and versions. Choosing one is 
 |---|---|---|
 | `postgres` | `Open` (pool, ping, slow query log), `Migrate` (goose over any `fs.FS`), `Conn` (pool or transaction), `IsNoRows`, `IsUniqueViolation` | pgx v5, goose |
 | `postgres/pgtest` | `New(t, migrations)`: a fresh migrated database per test on `TEST_DATABASE_URL` | (same module) |
+| `postgres/queue/queuetest`, `postgres/events/eventstest` | For tests: read what was enqueued or published, and run one job at a time in the test's goroutine | (same module) |
 | `postgres/events` | Events to several consumers through the queue: published in the writer's transaction, one retried delivery per subscriber | (same module) |
 | `postgres/flagstore` | Feature flags in a table, changed without a deploy | (same module) |
 | `postgres/idempotency` | Stored answers for requests sent with an `Idempotency-Key` | (same module) |
@@ -48,6 +50,7 @@ Each is its own module, with its own dependencies and versions. Choosing one is 
 | `tracing` | OpenTelemetry traces across requests, statements, jobs and outbound calls, exported over OTLP | OpenTelemetry |
 | `redis` | A client opened from a URL and checked, a typed cache with single-flight loading, and messages between replicas | go-redis v9 |
 | `mail` | Email as a `Message` and a `Sender`: SMTP for production, the log for development, and whether a failure is worth a retry | go-mail |
+| `mail/mailtest` | A `Sender` for tests that keeps the messages and refuses what a real one refuses | (same module) |
 | `env` | Typed environment variables with a `.env` fallback, reporting every problem at once | godotenv |
 
 ## Example

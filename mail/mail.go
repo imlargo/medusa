@@ -5,13 +5,13 @@
 // answer and fails for reasons a retry fixes. A Message is plain data, so it
 // is the job's payload as it is:
 //
-//	const KindSendMail = "mail.send"
+//	var KindSendMail = queue.Kind[mail.Message]{Name: "mail.send"}
 //
 //	// where the cause is written, in its transaction
-//	tx.Enqueue(ctx, KindSendMail, mail.Message{To: []string{u.Email}, Subject: "Welcome", Text: body})
+//	KindSendMail.EnqueueTx(ctx, jobs, tx, mail.Message{To: []string{u.Email}, Subject: "Welcome", Text: body})
 //
 //	// in the worker
-//	queue.Register(worker, KindSendMail, func(ctx context.Context, msg mail.Message) error {
+//	KindSendMail.Register(worker, func(ctx context.Context, msg mail.Message) error {
 //	    err := sender.Send(ctx, msg)
 //	    if mail.IsPermanent(err) {
 //	        return queue.Permanent(err)
@@ -21,6 +21,8 @@
 //
 // A job can run twice, so a message can be sent twice: when the server accepts
 // it and the worker dies before the job is recorded as done.
+//
+// In tests, package mailtest is a Sender that keeps the messages.
 package mail
 
 import (
