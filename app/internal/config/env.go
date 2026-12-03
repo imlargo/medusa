@@ -43,6 +43,7 @@ const (
 	envDrainDelay      = "SHUTDOWN_DRAIN_DELAY"
 	envScheduleZone    = "SCHEDULE_TIME_ZONE"
 	envSocketBackplane = "SOCKET_BACKPLANE"
+	envTicketStore     = "TICKET_STORE"
 	envReadinessGrace  = "READINESS_GRACE"
 	envRequestTimeout  = "REQUEST_TIMEOUT"
 	envMaxRequestBody  = "MAX_REQUEST_BODY_BYTES"

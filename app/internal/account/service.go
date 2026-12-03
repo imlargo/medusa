@@ -71,7 +71,28 @@ const (
 type Session struct {
 	User   user.User `json:"user"`
 	Tokens Tokens    `json:"tokens"`
+
+	// DeviceToken makes this client known to the account: sent with the
+	// next password sign-in, it has the sign-in counted apart from the
+	// failed ones of everyone else. Empty when sign-ins are not counted,
+	// and after a sign-in at an identity provider.
+	DeviceToken string `json:"device_token,omitempty" doc:"Keep it on this device and send it with the next password sign-in to this account. It is not a credential: it only keeps the failed sign-ins of others from slowing this device down."`
 }
+
+// SignInResult is how a password sign-in ended.
+type SignInResult string
+
+const (
+	// SignInAccepted: the password was right.
+	SignInAccepted SignInResult = "accepted"
+	// SignInRefused: the email or the password was wrong.
+	SignInRefused SignInResult = "refused"
+	// SignInSlowed: no password was tried, because the account, or the
+	// client for a known one, is waiting after too many failures.
+	SignInSlowed SignInResult = "slowed"
+	// SignInFailed: the sign-in ended with an error that is the server's.
+	SignInFailed SignInResult = "failed"
+)
 
 // Tokens are the signed credentials of a session.
 type Tokens struct {
@@ -100,6 +121,9 @@ type Service struct {
 	// counts nothing.
 	logins *throttle.Throttle
 
+	// onSignIn hears how each password sign-in ended. nil hears nothing.
+	onSignIn func(result SignInResult, knownClient bool)
+
 	// now is the clock that spaces what an account may ask for again.
 	now func() time.Time
 }
@@ -120,6 +144,14 @@ func WithUserCache(cache *redis.Cache[user.User]) Option {
 // under.
 func WithLoginThrottle(logins *throttle.Throttle) Option {
 	return func(s *Service) { s.logins = logins }
+}
+
+// WithOnSignIn calls fn with how each password sign-in ended, and whether
+// it came from a client the account knew: what a metric of refused and
+// slowed sign-ins counts. fn gets no address and runs in the request, so
+// it returns at once.
+func WithOnSignIn(fn func(result SignInResult, knownClient bool)) Option {
+	return func(s *Service) { s.onSignIn = fn }
 }
 
 // WithClock replaces the clock that spaces the mails an account or an
@@ -175,11 +207,25 @@ func (s *Service) Register(ctx context.Context, email, plain string) (*Session, 
 	// the same email cannot both succeed. The event is part of the same
 	// transaction: whoever reacts to a new account hears of every one that
 	// exists and of none that does not.
-	var created *user.User
+	var (
+		created *user.User
+		device  string
+	)
 	err = s.store.WithTx(ctx, func(ctx context.Context) error {
 		var txErr error
 		if created, txErr = s.users.Create(ctx, email, hash); txErr != nil {
 			return txErr
+		}
+		if s.logins != nil {
+			// The address may have been another account's, which changed
+			// it or was deleted: the clients that one knew are not this
+			// one's. The client that chose the password is the first.
+			if txErr = s.logins.Forget(ctx, created.Email); txErr != nil {
+				return txErr
+			}
+			if device, txErr = s.logins.Remember(ctx, created.Email); txErr != nil {
+				return txErr
+			}
 		}
 		return s.store.Publish(ctx, EventRegistered, Registered{UserID: created.ID})
 	})
@@ -187,7 +233,12 @@ func (s *Service) Register(ctx context.Context, email, plain string) (*Session, 
 		return nil, err
 	}
 
-	return s.sessionFor(ctx, created)
+	registered, err := s.sessionFor(ctx, created)
+	if err != nil {
+		return nil, err
+	}
+	registered.DeviceToken = device
+	return registered, nil
 }
 
 // Login signs in the account with email and password, or answers
@@ -197,21 +248,47 @@ func (s *Service) Register(ctx context.Context, email, plain string) (*Session, 
 // one, longer after each failure. A sign-in made during the wait gets the
 // same ErrInvalidCredentials, right password or not: the answer does not
 // say that the account is slowed, and no password is tried.
-func (s *Service) Login(ctx context.Context, email, plain string) (*Session, error) {
+//
+// device is the Session.DeviceToken the client kept from an earlier sign-in
+// to the account, or empty. With it the sign-in is counted with that client
+// alone, so someone who guesses at the account without pause slows the
+// strangers down and not its owner. A token that is not the account's
+// counts as none.
+func (s *Service) Login(ctx context.Context, email, plain, device string) (*Session, error) {
+	signedIn, turn, err := s.login(ctx, email, plain, device)
+	if s.onSignIn != nil {
+		result := SignInFailed
+		switch {
+		case err == nil:
+			result = SignInAccepted
+		case errors.Is(err, errSlowed):
+			result = SignInSlowed
+		case errors.Is(err, ErrInvalidCredentials):
+			result = SignInRefused
+		}
+		s.onSignIn(result, turn.Known)
+	}
+	return signedIn, err
+}
+
+// login is Login, with the turn the sign-in was counted in.
+func (s *Service) login(ctx context.Context, email, plain, device string) (*Session, throttle.Turn, error) {
 	// Counted before the password is looked at, and under the email as it
 	// was typed whether it has an account or not.
 	counted := user.NormalizeEmail(email)
+	var turn throttle.Turn
 	if s.logins != nil {
-		allowed, err := s.logins.Attempt(ctx, counted)
+		var err error
+		turn, err = s.logins.Attempt(ctx, counted, device)
 		if err != nil {
-			return nil, err
+			return nil, turn, err
 		}
-		if !allowed {
+		if !turn.Allowed {
 			// The work of a comparison, as for an email with no account:
 			// the time the answer takes does not say that the account is
 			// waiting, or when the wait ends.
 			_, _, _ = s.passwords.Verify(plain, "")
-			return nil, ErrInvalidCredentials.WithCause(errSlowed)
+			return nil, turn, ErrInvalidCredentials.WithCause(errSlowed)
 		}
 	}
 
@@ -220,18 +297,18 @@ func (s *Service) Login(ctx context.Context, email, plain string) (*Session, err
 		// Does the work of a comparison, so the time a sign-in takes does
 		// not reveal which emails have accounts.
 		_, _, _ = s.passwords.Verify(plain, "")
-		return nil, ErrInvalidCredentials
+		return nil, turn, ErrInvalidCredentials
 	}
 	if err != nil {
-		return nil, err
+		return nil, turn, err
 	}
 
 	ok, rehash, err := s.passwords.Verify(plain, found.Password)
 	if err != nil {
-		return nil, ErrPasswordHashFailed.WithCause(err)
+		return nil, turn, ErrPasswordHashFailed.WithCause(err)
 	}
 	if !ok {
-		return nil, ErrInvalidCredentials
+		return nil, turn, ErrInvalidCredentials
 	}
 
 	// proven is the hash the caller proved to know the password of.
@@ -254,7 +331,8 @@ func (s *Service) Login(ctx context.Context, email, plain string) (*Session, err
 	// reset that signs every session out. So the hash is read again, behind
 	// any reset in progress, and the session is created in the transaction
 	// that holds that read's lock: a reset that starts now waits for the
-	// session to be committed, and then ends it with the others.
+	// session to be committed, and then ends it with the others. The client
+	// becomes known in the same transaction, so the reset forgets it too.
 	var signedIn *Session
 	err = s.store.WithTx(ctx, func(ctx context.Context) error {
 		current, err := s.users.PasswordIs(ctx, found.ID, proven)
@@ -266,20 +344,30 @@ func (s *Service) Login(ctx context.Context, email, plain string) (*Session, err
 		if err != nil {
 			return err
 		}
-		signedIn, err = s.sessionFor(ctx, found)
+		if signedIn, err = s.sessionFor(ctx, found); err != nil {
+			return err
+		}
+		if s.logins == nil {
+			return nil
+		}
+		if err := s.logins.Succeeded(ctx, turn); err != nil {
+			return err
+		}
+		if turn.Known {
+			signedIn.DeviceToken = device
+			return nil
+		}
+		// Under the address that was typed. A sign-in that waited here for
+		// a change of address to commit leaves its client under the old
+		// one: a stranger at the new address once, and forgotten when
+		// someone registers the old.
+		signedIn.DeviceToken, err = s.logins.Remember(ctx, counted)
 		return err
 	})
 	if err != nil {
-		return nil, err
+		return nil, turn, err
 	}
-
-	if s.logins != nil {
-		// A count that is not forgotten slows the owner's next sign-in by
-		// mistake, and nothing else: it does not fail this one. The session
-		// exists by now, so a client that hung up does not stop it.
-		_ = s.logins.Succeeded(context.WithoutCancel(ctx), counted)
-	}
-	return signedIn, nil
+	return signedIn, turn, nil
 }
 
 // errSlowed is the cause, for the log, of a sign-in refused because its
@@ -421,7 +509,12 @@ func (s *Service) ResetPassword(ctx context.Context, resetToken, plain string) e
 		if s.logins != nil {
 			// The owner proved the address is theirs: the wait someone's
 			// guesses left on the account is not theirs to sit through.
-			if err := s.logins.Succeeded(ctx, owner.Email); err != nil {
+			// The guesses may still be coming and take the free attempts
+			// within seconds, so the token of the link becomes the device
+			// token of the client that used it: its sign-in with the new
+			// password is counted apart. Clients the account knew before
+			// are forgotten with the old password.
+			if err := s.logins.Recovered(ctx, owner.Email, resetToken); err != nil {
 				return err
 			}
 		}
@@ -434,20 +527,24 @@ func (s *Service) ResetPassword(ctx context.Context, resetToken, plain string) e
 // its password, or ErrWrongPassword. An access token alone does not change
 // what takes the account over: it may have been stolen.
 //
-// The guesses count with the failed sign-ins of the account, so a stolen
-// token does not try passwords faster than a stranger.
+// The guesses are counted and slowed as failed sign-ins are, in a count of
+// their own per account: a stolen token does not try passwords faster than
+// a stranger, and the strangers' guesses do not slow the owner here.
 func (s *Service) reauthenticate(ctx context.Context, userID int64, plain string) (*user.User, error) {
 	found, err := s.users.Get(ctx, userID)
 	if err != nil {
 		return nil, err
 	}
 
+	var turn throttle.Turn
 	if s.logins != nil {
-		allowed, err := s.logins.Attempt(ctx, found.Email)
+		// A count of its own, apart from the sign-ins: the guesses of
+		// strangers at the account do not stop its owner here.
+		turn, err = s.logins.Reauth(ctx, found.Email)
 		if err != nil {
 			return nil, err
 		}
-		if !allowed {
+		if !turn.Allowed {
 			// As long as a comparison, like a refused sign-in.
 			_, _, _ = s.passwords.Verify(plain, "")
 			return nil, ErrWrongPassword.WithCause(errSlowed)
@@ -464,7 +561,7 @@ func (s *Service) reauthenticate(ctx context.Context, userID int64, plain string
 
 	if s.logins != nil {
 		// Like a sign-in: a request that ends here still clears the count.
-		_ = s.logins.Succeeded(context.WithoutCancel(ctx), found.Email)
+		_ = s.logins.Succeeded(context.WithoutCancel(ctx), turn)
 	}
 	return found, nil
 }
@@ -507,6 +604,13 @@ func (s *Service) ChangePassword(ctx context.Context, userID int64, current, cur
 		}
 		if err := s.users.SetPendingEmail(ctx, userID, ""); err != nil {
 			return err
+		}
+		if s.logins != nil {
+			// Whoever had the old password may hold a device token. This
+			// client is a stranger at its next sign-in, once.
+			if err := s.logins.Forget(ctx, found.Email); err != nil {
+				return err
+			}
 		}
 		s.forgetUser(ctx, userID)
 		return s.store.Publish(ctx, EventPasswordChanged, PasswordChanged{UserID: userID, Email: found.Email, SignedIn: true})
@@ -640,6 +744,14 @@ func (s *Service) ConfirmEmailChange(ctx context.Context, userID int64, change s
 		if !applied {
 			// The account asked for another address since it was read above.
 			return auth.ErrInvalidOneTimeToken
+		}
+		if s.logins != nil {
+			// The clients the account knew are kept under its address.
+			// They follow it, and none stays under the old one, which
+			// someone else may register.
+			if err := s.logins.Moved(ctx, before.Email, before.PendingEmail); err != nil {
+				return err
+			}
 		}
 		s.forgetUser(ctx, userID)
 		return s.store.Publish(ctx, EventEmailChanged, EmailChanged{UserID: userID, OldEmail: before.Email, NewEmail: before.PendingEmail})
@@ -797,8 +909,8 @@ type purge struct {
 }
 
 // purges are what the daily job deletes: the refresh tokens and the
-// one-time tokens whose time has passed, and the counts of failed sign-ins
-// nobody added to for a day.
+// one-time tokens whose time has passed, the counts of failed sign-ins
+// nobody added to for a day, and the device tokens that ran out.
 func (s *Service) purges() []purge {
 	purges := []purge{
 		{name: "refresh_tokens", run: func(ctx context.Context) error {

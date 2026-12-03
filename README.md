@@ -45,6 +45,7 @@ Each is its own module, with its own dependencies and versions. Choosing one is 
 | `postgres/flagstore` | Feature flags in a table, changed without a deploy | (same module) |
 | `postgres/backplane` | The backplane of the websocket hubs for a deployment without Redis: claims in a table, messages by `LISTEN/NOTIFY` | (same module) |
 | `postgres/idempotency` | Stored answers for requests sent with an `Idempotency-Key` | (same module) |
+| `postgres/onetime` | Values read once (stream and socket tickets, sign-ins in progress), shared by the replicas of a deployment without Redis | (same module) |
 | `postgres/queue` | A job queue: enqueued in the caller's transaction, claimed with leases, retried, periodic jobs once per cluster | (same module) |
 | `auth` | The caller as a `Principal` in the context: bearer tokens (`JWT[S]`, signed with a secret or with Ed25519 key pairs that rotate and are published as a JWKS), tokens of another issuer (`Verifier[S]`) and API keys per client tried in order, scopes with `Require`, the tenant per request with `Enrich` | golang-jwt v5 |
 | `auth/oidc` | Sign-in at an identity provider: Google, Microsoft, GitHub or any OpenID Connect issuer, with PKCE, state, nonce and the ID token verified. Returns who signed in; the application decides which account that is | go-oidc v3, x/oauth2 |
