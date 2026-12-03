@@ -155,12 +155,12 @@ func TestSignInAtAProvider(t *testing.T) {
 		t.Helper()
 		return send("/v1/auth/providers/exchange", `{"code":"`+code+`"}`, "")
 	}
-	userID := func(session map[string]any) float64 {
+	userID := func(answer map[string]any) float64 {
 		t.Helper()
-		account, _ := session["user"].(map[string]any)
-		id, _ := account["id"].(float64)
+		owner, _ := answer["user"].(map[string]any)
+		id, _ := owner["id"].(float64)
 		if id == 0 {
-			t.Fatalf("the session %v names no user", session)
+			t.Fatalf("the session %v names no user", answer)
 		}
 		return id
 	}
@@ -213,9 +213,9 @@ func TestSignInAtAProvider(t *testing.T) {
 		if tokens["access_token"] == "" || tokens["refresh_token"] == "" {
 			t.Errorf("exchange = %v, want an access token and a refresh token", signedIn)
 		}
-		account, _ := signedIn["user"].(map[string]any)
-		if account["email"] != "grace@example.com" || account["email_verified_at"] == nil {
-			t.Errorf("exchange signed in %v, want a new account for grace@example.com, verified", account)
+		owner, _ := signedIn["user"].(map[string]any)
+		if owner["email"] != "grace@example.com" || owner["email_verified_at"] == nil {
+			t.Errorf("exchange signed in %v, want a new account for grace@example.com, verified", owner)
 		}
 
 		if status, body := exchange(code); status != http.StatusBadRequest || body["code"] != "account.invalid_sign_in_code" {

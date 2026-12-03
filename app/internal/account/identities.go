@@ -26,11 +26,11 @@ import (
 // else, who knows its password and would share the account from then on.
 // In both cases the owner signs in with the password and calls Link.
 func (s *Service) SignInWith(ctx context.Context, who oidc.Identity) (*Session, error) {
-	var signedIn *user.User
+	var account *user.User
 	err := s.store.WithTx(ctx, func(ctx context.Context) error {
 		linked, err := s.identities.Get(ctx, who.Provider, who.Subject)
 		if err == nil {
-			signedIn, err = s.users.Get(ctx, linked.UserID)
+			account, err = s.users.Get(ctx, linked.UserID)
 			return err
 		}
 		if !errors.Is(err, identity.ErrNotFound) {
@@ -59,7 +59,7 @@ func (s *Service) SignInWith(ctx context.Context, who oidc.Identity) (*Session, 
 		if err := s.link(ctx, owner.ID, who); err != nil {
 			return err
 		}
-		signedIn = owner
+		account = owner
 		return nil
 	})
 	if errors.Is(err, user.ErrEmailTaken) {
@@ -70,7 +70,7 @@ func (s *Service) SignInWith(ctx context.Context, who oidc.Identity) (*Session, 
 	if err != nil {
 		return nil, err
 	}
-	return s.sessionFor(ctx, signedIn)
+	return s.sessionFor(ctx, account)
 }
 
 // LinkIdentity makes an account at an identity provider sign in to the
