@@ -1,0 +1,47 @@
+# What the app needs to run on a developer's machine: `make up`, `make down`.
+# The values match .env.example. Every port is bound to localhost only, and
+# none of this is for production.
+name: medusa
+
+services:
+  # The version CI tests against (.github/workflows/ci.yml).
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: medusa
+      POSTGRES_PASSWORD: medusa
+      POSTGRES_DB: medusa
+    ports: ["127.0.0.1:5432:5432"]
+    volumes:
+      - postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U medusa -d medusa"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  redis:
+    image: redis:8-alpine
+    ports: ["127.0.0.1:6379:6379"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  # Catches every message the app sends. Read them at http://localhost:8025.
+  mailpit:
+    image: axllent/mailpit:v1.34
+    ports:
+      - "127.0.0.1:1025:1025" # SMTP
+      - "127.0.0.1:8025:8025" # web
+
+  # Receives traces over OTLP/HTTP. Read them at http://localhost:16686.
+  jaeger:
+    image: jaegertracing/jaeger:2.23.0
+    ports:
+      - "127.0.0.1:4318:4318"   # OTLP/HTTP
+      - "127.0.0.1:16686:16686" # web
+
+volumes:
+  postgres:

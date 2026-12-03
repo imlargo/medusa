@@ -19,6 +19,7 @@ research_notes
 # Docker and CI
 **/Dockerfile*
 docker-compose*
+**/compose*.yaml
 .dockerignore
 .github
 
