@@ -199,7 +199,10 @@ func registerRoutes(router *gin.Engine, c *Container) *api.API {
 	// After the authentication, so a key belongs to the user who sent it.
 	// The verified group checks the address before the idempotency store,
 	// so a key is not spent on a request that is refused.
-	// So does the tenant group with the membership.
+	// So does the tenant group with the membership: a stored answer is
+	// replayed only to someone who is still a member. A client that repeats
+	// a request that took it out of the organization (a leave, a delete)
+	// gets 404 and not its first answer.
 	guards := []gin.HandlerFunc{auth.Middleware(c.JWT)}
 	verifiedGuards := []gin.HandlerFunc{auth.Middleware(c.JWT), c.Handlers.RequireVerifiedEmail}
 	tenantGuards := []gin.HandlerFunc{auth.Middleware(c.JWT), auth.Enrich(c.Handlers.Org.Enter)}
@@ -428,50 +431,50 @@ func registerOrgRoutes(g apiGroups, c *Container) {
 		api.Description("The caller becomes its owner."),
 		api.Status(http.StatusCreated),
 		api.Idempotent(),
-		api.Errors(org.ErrNameRequired),
+		api.Errors(auth.ErrInvalidToken, org.ErrNameRequired, org.ErrNameTooLong),
 	)
 	api.Get(g.protected, "/organizations", h.List,
 		api.Summary("List the caller's organizations"),
 		api.Description("Every organization the caller is a member of, with the role in each. A request acts in the organization its path names: a client switches by calling the routes of another one."),
-		api.Errors(api.ErrInvalidCursor),
+		api.Errors(auth.ErrInvalidToken, api.ErrInvalidCursor),
 	)
 
 	const one = "/organizations/{" + org.PathParam + "}"
 	api.Get(g.tenant, one, h.Get,
 		api.Summary("Get an organization"),
-		api.Errors(org.ErrNotFound),
+		api.Errors(auth.ErrInvalidToken, org.ErrNotFound),
 	)
 	api.Patch(g.tenant, one, h.Rename,
 		api.Summary("Rename an organization"),
-		api.Scopes(auth.Require, org.ScopeManage),
-		api.Errors(org.ErrNotFound, org.ErrNameRequired, auth.ErrInsufficientScope),
+		api.Scopes(auth.Require, org.ScopeWrite),
+		api.Errors(auth.ErrInvalidToken, org.ErrNotFound, org.ErrNameRequired, org.ErrNameTooLong, auth.ErrInsufficientScope),
 	)
 	api.Delete(g.tenant, one, h.Delete,
 		api.Summary("Delete an organization"),
 		api.Description("Its memberships go with it. Only an owner may."),
 		api.Scopes(auth.Require, org.ScopeDelete),
-		api.Errors(org.ErrNotFound, auth.ErrInsufficientScope),
+		api.Errors(auth.ErrInvalidToken, org.ErrNotFound, auth.ErrInsufficientScope),
 	)
 	api.Post(g.tenant, one+"/leave", h.Leave,
 		api.Summary("Leave an organization"),
 		api.Description("Ends the caller's own membership. The only owner makes another member an owner first, or deletes the organization."),
-		api.Errors(org.ErrNotFound, org.ErrLastOwner),
+		api.Errors(auth.ErrInvalidToken, org.ErrNotFound, org.ErrLastOwner),
 	)
 
 	api.Get(g.tenant, one+"/members", h.Members,
 		api.Summary("List the members of an organization"),
-		api.Errors(org.ErrNotFound, api.ErrInvalidCursor),
+		api.Errors(auth.ErrInvalidToken, org.ErrNotFound, api.ErrInvalidCursor),
 	)
 	api.Patch(g.tenant, one+"/members/{user_id}", h.SetRole,
 		api.Summary("Change the role of a member"),
 		api.Description("An admin manages members and admins. Only an owner makes an owner, or changes one."),
-		api.Scopes(auth.Require, org.ScopeManageMembers),
-		api.Errors(org.ErrNotFound, org.ErrMemberNotFound, org.ErrRoleNotAllowed, org.ErrLastOwner, auth.ErrInsufficientScope),
+		api.Scopes(auth.Require, org.ScopeWriteMembers),
+		api.Errors(auth.ErrInvalidToken, org.ErrNotFound, org.ErrMemberNotFound, org.ErrRoleNotAllowed, org.ErrLastOwner, auth.ErrInsufficientScope),
 	)
 	api.Delete(g.tenant, one+"/members/{user_id}", h.RemoveMember,
 		api.Summary("Remove a member"),
-		api.Scopes(auth.Require, org.ScopeManageMembers),
-		api.Errors(org.ErrNotFound, org.ErrMemberNotFound, org.ErrRoleNotAllowed, org.ErrLastOwner, auth.ErrInsufficientScope),
+		api.Scopes(auth.Require, org.ScopeWriteMembers),
+		api.Errors(auth.ErrInvalidToken, org.ErrNotFound, org.ErrMemberNotFound, org.ErrRoleNotAllowed, org.ErrLastOwner, auth.ErrInsufficientScope),
 	)
 }
 

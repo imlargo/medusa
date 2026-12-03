@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/imlargo/medusa"
 	"github.com/imlargo/medusa/auth"
 	"github.com/imlargo/medusa/postgres/pgtest"
 
@@ -47,7 +48,9 @@ func TestARequestActsInTheOrganizationOfItsPath(t *testing.T) {
 		t.Helper()
 		req := httptest.NewRequest(method, path, strings.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("Authorization", "Bearer "+access)
+		if access != "" {
+			req.Header.Set("Authorization", "Bearer "+access)
+		}
 		rec := httptest.NewRecorder()
 		router.ServeHTTP(rec, req)
 
@@ -68,6 +71,12 @@ func TestARequestActsInTheOrganizationOfItsPath(t *testing.T) {
 		}
 	}
 
+	// items is how many items a list answered with.
+	items := func(list map[string]any) int {
+		got, _ := list["items"].([]any)
+		return len(got)
+	}
+
 	adaID, ada := signedIn("ada@example.com")
 	graceID, grace := signedIn("grace@example.com")
 
@@ -86,6 +95,11 @@ func TestARequestActsInTheOrganizationOfItsPath(t *testing.T) {
 	status, body := send(http.MethodDelete, one, "", grace)
 	refused("delete as a stranger", status, body, http.StatusNotFound, org.ErrNotFound.Code())
 
+	status, body = send(http.MethodGet, one, "", "")
+	refused("get without a token", status, body, http.StatusUnauthorized, medusa.ErrMissingCredentials.Code())
+	status, body = send(http.MethodPost, "/v1/organizations", `{"name":"`+strings.Repeat("é", org.MaxNameLength+1)+`"}`, ada)
+	refused("a name that is too long", status, body, http.StatusBadRequest, medusa.ErrValidation.Code())
+
 	// A member reads it and manages nothing.
 	if err := orgs.AddMember(t.Context(), id, graceID, org.RoleMember); err != nil {
 		t.Fatalf("AddMember() = %v", err)
@@ -100,9 +114,12 @@ func TestARequestActsInTheOrganizationOfItsPath(t *testing.T) {
 	status, body = send(http.MethodPatch, fmt.Sprintf("%s/members/%d", one, graceID), `{"role":"admin"}`, grace)
 	refused("promote oneself as a member", status, body, http.StatusForbidden, auth.ErrInsufficientScope.Code())
 
-	if status, body := send(http.MethodGet, one+"/members?limit=1", "", grace); status != http.StatusOK || len(body["items"].([]any)) != 1 || body["next_cursor"] == nil {
-		t.Errorf("members, one per page = %d %v, want one member and a cursor", status, body)
-	} else if status, rest := send(http.MethodGet, one+"/members?limit=1&cursor="+body["next_cursor"].(string), "", grace); status != http.StatusOK || len(rest["items"].([]any)) != 1 || rest["next_cursor"] != nil {
+	status, page := send(http.MethodGet, one+"/members?limit=1", "", grace)
+	cursor, _ := page["next_cursor"].(string)
+	if status != http.StatusOK || items(page) != 1 || cursor == "" {
+		t.Fatalf("members, one per page = %d %v, want one member and a cursor", status, page)
+	}
+	if status, rest := send(http.MethodGet, one+"/members?limit=1&cursor="+cursor, "", grace); status != http.StatusOK || items(rest) != 1 || rest["next_cursor"] != nil {
 		t.Errorf("members, the second page = %d %v, want the other member and no cursor", status, rest)
 	}
 
@@ -114,7 +131,7 @@ func TestARequestActsInTheOrganizationOfItsPath(t *testing.T) {
 		t.Errorf("promote a member as the owner = %d %v, want 200 with the role admin", status, body)
 	}
 	status, body = send(http.MethodPatch, fmt.Sprintf("%s/members/%d", one, graceID), `{"role":"guest"}`, ada)
-	refused("a role that does not exist", status, body, http.StatusBadRequest, "request.validation_failed")
+	refused("a role that does not exist", status, body, http.StatusBadRequest, medusa.ErrValidation.Code())
 
 	// The role is read at each request: the same token is now an admin's,
 	// who manages members and reaches no owner.
@@ -126,7 +143,7 @@ func TestARequestActsInTheOrganizationOfItsPath(t *testing.T) {
 	status, body = send(http.MethodPost, one+"/leave", "", ada)
 	refused("leave as the only owner", status, body, http.StatusUnprocessableEntity, org.ErrLastOwner.Code())
 
-	if status, body := send(http.MethodGet, "/v1/organizations", "", grace); status != http.StatusOK || len(body["items"].([]any)) != 1 {
+	if status, body := send(http.MethodGet, "/v1/organizations", "", grace); status != http.StatusOK || items(body) != 1 {
 		t.Errorf("list as a member = %d %v, want the one organization", status, body)
 	}
 	if status, _ := send(http.MethodPost, one+"/leave", "", grace); status != http.StatusNoContent {
@@ -134,7 +151,7 @@ func TestARequestActsInTheOrganizationOfItsPath(t *testing.T) {
 	}
 	status, body = send(http.MethodGet, one, "", grace)
 	refused("get after leaving", status, body, http.StatusNotFound, org.ErrNotFound.Code())
-	if status, body := send(http.MethodGet, "/v1/organizations", "", grace); status != http.StatusOK || len(body["items"].([]any)) != 0 {
+	if status, body := send(http.MethodGet, "/v1/organizations", "", grace); status != http.StatusOK || items(body) != 0 {
 		t.Errorf("list after leaving = %d %v, want none", status, body)
 	}
 

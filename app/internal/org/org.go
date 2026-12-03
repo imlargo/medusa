@@ -11,6 +11,7 @@ package org
 import (
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // Role is what a member is in an organization.
@@ -33,15 +34,20 @@ const (
 // What a role allows on the organization itself, as scopes of the caller's
 // principal for the request.
 const (
-	// ScopeManage: change the organization.
-	ScopeManage = "organization:manage"
+	// ScopeWrite: change the organization.
+	ScopeWrite = "organizations:write"
 
 	// ScopeDelete: delete the organization.
-	ScopeDelete = "organization:delete"
+	ScopeDelete = "organizations:delete"
 
-	// ScopeManageMembers: change the role of a member, or remove one.
-	ScopeManageMembers = "members:manage"
+	// ScopeWriteMembers: change the role of a member, or remove one.
+	ScopeWriteMembers = "members:write"
 )
+
+// roleScopes are the scopes only a role gives. A caller has them in an
+// organization because of what they are in it, never because a token says
+// so.
+var roleScopes = []string{ScopeWrite, ScopeDelete, ScopeWriteMembers}
 
 // rank orders the roles: a higher one may do what a lower one may. Zero is
 // not a role.
@@ -66,9 +72,9 @@ func (r Role) Valid() bool {
 func (r Role) Scopes() []string {
 	switch r {
 	case RoleOwner:
-		return []string{ScopeManage, ScopeManageMembers, ScopeDelete}
+		return []string{ScopeWrite, ScopeWriteMembers, ScopeDelete}
 	case RoleAdmin:
-		return []string{ScopeManage, ScopeManageMembers}
+		return []string{ScopeWrite, ScopeWriteMembers}
 	}
 	return nil
 }
@@ -100,15 +106,19 @@ type Member struct {
 	JoinedAt time.Time `json:"joined_at"`
 }
 
-// MaxNameLength is the longest name of an organization, in bytes.
+// MaxNameLength is the longest name of an organization, in characters.
 const MaxNameLength = 80
 
 // NormalizeName is the name as it is stored: without the space around it.
-// A name that is then empty is ErrNameRequired.
+// A name that is then empty is ErrNameRequired, and one longer than
+// MaxNameLength is ErrNameTooLong.
 func NormalizeName(name string) (string, error) {
 	name = strings.TrimSpace(name)
 	if name == "" {
 		return "", ErrNameRequired
+	}
+	if utf8.RuneCountInString(name) > MaxNameLength {
+		return "", ErrNameTooLong
 	}
 	return name, nil
 }

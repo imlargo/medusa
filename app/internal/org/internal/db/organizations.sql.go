@@ -183,13 +183,13 @@ FROM memberships m
 JOIN users u ON u.id = m.user_id
 WHERE m.organization_id = $1 AND m.user_id > $2
 ORDER BY m.user_id
-LIMIT $3
+LIMIT $3::bigint
 `
 
 type ListMembersParams struct {
 	OrganizationID int64
 	After          int64
-	PageSize       int32
+	PageSize       int64
 }
 
 type ListMembersRow struct {
@@ -230,13 +230,13 @@ FROM memberships m
 JOIN organizations o ON o.id = m.organization_id
 WHERE m.user_id = $1 AND m.organization_id > $2
 ORDER BY m.organization_id
-LIMIT $3
+LIMIT $3::bigint
 `
 
 type ListOrganizationsOfUserParams struct {
 	UserID   int64
 	After    int64
-	PageSize int32
+	PageSize int64
 }
 
 type ListOrganizationsOfUserRow struct {
@@ -277,11 +277,12 @@ const lockOrganization = `-- name: LockOrganization :one
 SELECT id
 FROM organizations
 WHERE id = $1
-FOR UPDATE
+FOR NO KEY UPDATE
 `
 
 // Held until the transaction ends, so two changes to the members of one
-// organization take turns: each sees the owners the other left.
+// organization take turns: each sees the owners the other left. NO KEY: a
+// row that references the organization is inserted without waiting for it.
 func (q *Queries) LockOrganization(ctx context.Context, id int64) (int64, error) {
 	row := q.db.QueryRow(ctx, lockOrganization, id)
 	err := row.Scan(&id)

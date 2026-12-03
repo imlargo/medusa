@@ -24,4 +24,7 @@ var (
 
 	// ErrNameRequired: the name is empty once the space around it is gone.
 	ErrNameRequired = apperr.Invalid("org.name_required", "the organization needs a name")
+
+	// ErrNameTooLong: the name has more than MaxNameLength characters.
+	ErrNameTooLong = apperr.Invalid("org.name_too_long", "the name of the organization is too long: 80 characters at most")
 )

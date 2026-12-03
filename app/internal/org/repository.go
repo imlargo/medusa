@@ -48,7 +48,7 @@ func (r *Repository) Get(ctx context.Context, id, userID int64) (*Organization, 
 // ListOfUser returns up to limit organizations the user belongs to, by ID,
 // starting after the one with the ID after.
 func (r *Repository) ListOfUser(ctx context.Context, userID, after int64, limit int) ([]Organization, error) {
-	rows, err := r.queries(ctx).ListOrganizationsOfUser(ctx, db.ListOrganizationsOfUserParams{UserID: userID, After: after, PageSize: int32(limit)})
+	rows, err := r.queries(ctx).ListOrganizationsOfUser(ctx, db.ListOrganizationsOfUserParams{UserID: userID, After: after, PageSize: int64(limit)})
 	if err != nil {
 		return nil, classify("list the organizations of a user", err, ErrNotFound)
 	}
@@ -101,6 +101,9 @@ func (r *Repository) AddMember(ctx context.Context, id, userID int64, role Role)
 		return fmt.Errorf("add member: %q is not a role", role)
 	}
 	err := r.queries(ctx).CreateMembership(ctx, db.CreateMembershipParams{OrganizationID: id, UserID: userID, Role: string(role)})
+	if postgres.IsUniqueViolation(err) {
+		return ErrAlreadyMember.WithCause(fmt.Errorf("add member: %w", err))
+	}
 	if err != nil {
 		return classify("add member", err, ErrNotFound)
 	}
@@ -129,7 +132,7 @@ func (r *Repository) Member(ctx context.Context, id, userID int64) (*Member, err
 // Members returns up to limit members of the organization, by user ID,
 // starting after the user with the ID after.
 func (r *Repository) Members(ctx context.Context, id, after int64, limit int) ([]Member, error) {
-	rows, err := r.queries(ctx).ListMembers(ctx, db.ListMembersParams{OrganizationID: id, After: after, PageSize: int32(limit)})
+	rows, err := r.queries(ctx).ListMembers(ctx, db.ListMembersParams{OrganizationID: id, After: after, PageSize: int64(limit)})
 	if err != nil {
 		return nil, classify("list members", err, ErrMemberNotFound)
 	}
@@ -177,15 +180,11 @@ func (r *Repository) CountWithRole(ctx context.Context, id int64, role Role) (in
 	return count, nil
 }
 
-// classify maps the driver errors callers act on to this package's errors,
-// and wraps everything else with the operation that failed. notFound is
-// what a missing row means to op.
+// classify maps a missing row to what it means to op, notFound, and wraps
+// everything else with the operation that failed.
 func classify(op string, err error, notFound *apperr.Error) error {
 	if postgres.IsNoRows(err) {
 		return notFound.WithCause(fmt.Errorf("%s: %w", op, err))
-	}
-	if postgres.IsUniqueViolation(err) {
-		return ErrAlreadyMember.WithCause(fmt.Errorf("%s: %w", op, err))
 	}
 	return fmt.Errorf("%s: %w", op, err)
 }

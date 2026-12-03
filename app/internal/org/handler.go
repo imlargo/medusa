@@ -47,31 +47,40 @@ func (h *Handler) Enter(c *medusa.Context, p auth.Principal) (auth.Principal, er
 		return auth.Principal{}, err
 	}
 
+	// Entered reads this and not the principal: a tenant can also come from
+	// a token or from a job, with no membership behind it.
+	c.Request = c.Request.WithContext(context.WithValue(c.Ctx(), enteredKey{}, entry{organization: id, user: userID}))
+
 	p.Tenant = strconv.FormatInt(id, 10)
-	p.Scopes = append(slices.Clone(p.Scopes), role.Scopes()...)
+	// What a role allows comes from the membership alone: a token that
+	// carries one of these scopes would have it in every organization.
+	scopes := slices.DeleteFunc(slices.Clone(p.Scopes), func(scope string) bool { return slices.Contains(roleScopes, scope) })
+	p.Scopes = append(scopes, role.Scopes()...)
 	return p, nil
 }
+
+// entry is what Enter leaves in the context of a request it let in.
+type entry struct {
+	organization, user int64
+}
+
+type enteredKey struct{}
 
 // errNotEntered is a route that reads the organization of the request and
 // is not registered behind Enter. It answers 500: the route is wired wrong.
 var errNotEntered = errors.New("org: the route is not behind Handler.Enter")
 
 // Entered returns the organization the request acts in and its caller, as
-// Enter left them. Handlers, of this feature and of every feature with data
+// Enter checked them. Handlers, of this feature and of every feature with data
 // of an organization, read the organization from here and never from their
 // input: this one was checked against the caller's memberships. On a route
 // that is not behind Enter it returns an error that answers 500.
 func Entered(ctx context.Context) (id, userID int64, err error) {
-	caller, _ := auth.PrincipalFrom(ctx)
-	id, err = strconv.ParseInt(caller.Tenant, 10, 64)
-	if err != nil {
-		return 0, 0, errNotEntered
-	}
-	userID, ok := auth.SubjectFrom[int64](ctx)
+	let, ok := ctx.Value(enteredKey{}).(entry)
 	if !ok {
 		return 0, 0, errNotEntered
 	}
-	return id, userID, nil
+	return let.organization, let.user, nil
 }
 
 // CreateInput is the body of POST /organizations.

@@ -82,7 +82,9 @@ func (s *Service) Rename(ctx context.Context, id, userID int64, name string) (*O
 	return renamed, err
 }
 
-// Delete removes the organization and the memberships in it.
+// Delete removes the organization and the memberships in it. Who may is
+// the route's to say, from the role read when the request came in: unlike
+// a change of members, nothing here depends on a role staying what it was.
 func (s *Service) Delete(ctx context.Context, id int64) error {
 	return s.orgs.Delete(ctx, id)
 }
@@ -100,8 +102,11 @@ func (s *Service) Members(ctx context.Context, id, after int64, limit int) ([]Me
 func (s *Service) SetRole(ctx context.Context, id, actorID, userID int64, role Role) (*Member, error) {
 	var changed *Member
 	err := s.changeMembers(ctx, id, func(ctx context.Context) error {
-		current, err := s.reach(ctx, id, actorID, userID, role)
+		current, err := s.orgs.Role(ctx, id, userID)
 		if err != nil {
+			return err
+		}
+		if err := s.reach(ctx, id, actorID, current, role); err != nil {
 			return err
 		}
 		if role != RoleOwner {
@@ -126,7 +131,7 @@ func (s *Service) RemoveMember(ctx context.Context, id, actorID, userID int64) e
 		if err != nil {
 			return err
 		}
-		if _, err := s.reach(ctx, id, actorID, userID, current); err != nil {
+		if err := s.reach(ctx, id, actorID, current, current); err != nil {
 			return err
 		}
 		if err := s.keepsAnOwner(ctx, id, current); err != nil {
@@ -163,23 +168,18 @@ func (s *Service) changeMembers(ctx context.Context, id int64, fn func(ctx conte
 	})
 }
 
-// reach checks that the actor may turn the member userID into role, and
-// returns what that member is now. The actor's role is read here, in the
-// transaction of the change, and not taken from the request: it may have
-// changed since the request was let in.
-func (s *Service) reach(ctx context.Context, id, actorID, userID int64, role Role) (Role, error) {
+// reach checks that the actor may turn a member who is current into role.
+// The actor's role is read here, in the transaction of the change, and not
+// taken from the request: it may have changed since the request was let in.
+func (s *Service) reach(ctx context.Context, id, actorID int64, current, role Role) error {
 	actor, err := s.RoleOf(ctx, id, actorID)
 	if err != nil {
-		return "", err
-	}
-	current, err := s.orgs.Role(ctx, id, userID)
-	if err != nil {
-		return "", err
+		return err
 	}
 	if !actor.mayChange(current, role) {
-		return "", ErrRoleNotAllowed
+		return ErrRoleNotAllowed
 	}
-	return current, nil
+	return nil
 }
 
 // keepsAnOwner refuses a change that takes the owner role from the only

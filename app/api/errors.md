@@ -45,6 +45,7 @@ Every error the API answers with, as the `code` of its RFC 9457 problem. Generat
 | `org.last_owner` | 422 | failed_precondition | the organization needs an owner: make another member an owner first, or delete the organization |
 | `org.member_not_found` | 404 | not_found | this user is not a member of the organization |
 | `org.name_required` | 400 | invalid | the organization needs a name |
+| `org.name_too_long` | 400 | invalid | the name of the organization is too long: 80 characters at most |
 | `org.not_found` | 404 | not_found | the organization does not exist, or you are not a member of it |
 | `org.role_not_allowed` | 403 | permission_denied | your role in the organization does not allow this change |
 | `password.breached` | 400 | invalid | this password has appeared in a data breach: choose another one |
