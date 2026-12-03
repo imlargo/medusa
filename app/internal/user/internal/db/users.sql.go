@@ -108,6 +108,27 @@ func (q *Queries) MarkUserEmailVerified(ctx context.Context, id int64) error {
 	return err
 }
 
+const replaceUserPassword = `-- name: ReplaceUserPassword :execrows
+UPDATE users
+SET password = $1, updated_at = now()
+WHERE id = $2 AND password = $3
+`
+
+type ReplaceUserPasswordParams struct {
+	NewPassword string
+	ID          int64
+	OldPassword string
+}
+
+// Only while the stored hash is still the one the caller proved to know.
+func (q *Queries) ReplaceUserPassword(ctx context.Context, arg ReplaceUserPasswordParams) (int64, error) {
+	result, err := q.db.Exec(ctx, replaceUserPassword, arg.NewPassword, arg.ID, arg.OldPassword)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const updateUserPassword = `-- name: UpdateUserPassword :exec
 UPDATE users
 SET password = $2, updated_at = now()
