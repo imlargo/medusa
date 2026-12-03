@@ -469,15 +469,19 @@ func TestAPasswordResetEndsTheWait(t *testing.T) {
 	if err := queue.Install(t.Context(), pool); err != nil {
 		t.Fatalf("install the job queue: %v", err)
 	}
-	svc := account.NewService(store.New(pool), user.NewRepository(pool), session.NewRepository(pool), token.NewRepository(pool), auth.MustNewJWT[int64](strings.Repeat("s", 32)), time.Minute, time.Hour, 0, account.WithLoginThrottle(throttle.New(pool)))
+	// A clock that stands still: the wait never ends by itself.
+	started := time.Now()
+	svc := account.NewService(store.New(pool), user.NewRepository(pool), session.NewRepository(pool), token.NewRepository(pool), auth.MustNewJWT[int64](strings.Repeat("s", 32)), time.Minute, time.Hour, 0, account.WithLoginThrottle(throttle.New(pool, throttle.WithClock(func() time.Time { return started }))))
 	ctx := t.Context()
 
 	if _, err := svc.Register(ctx, "ada@example.com", "correct horse"); err != nil {
 		t.Fatalf("Register() = %v", err)
 	}
-	// Enough failures for a wait of minutes.
-	for range throttle.FreeAttempts + 8 {
+	for range throttle.FreeAttempts {
 		_, _ = svc.Login(ctx, "ada@example.com", "a wrong guess")
+	}
+	if _, err := svc.Login(ctx, "ada@example.com", "correct horse"); !errors.Is(err, account.ErrInvalidCredentials) {
+		t.Fatalf("Login() during the wait = %v, want ErrInvalidCredentials", err)
 	}
 
 	_, reset, err := svc.IssuePasswordReset(ctx, "ada@example.com")

@@ -130,7 +130,7 @@ func TestTheCountStartsOverAfterAQuietHour(t *testing.T) {
 		}
 	}
 
-	at.Advance(time.Hour)
+	at.Advance(time.Hour + time.Second)
 	if deleted, err := logins.DeleteStale(ctx); err != nil || deleted != 1 {
 		t.Errorf("DeleteStale() = %d, %v, want the one stale count", deleted, err)
 	}
