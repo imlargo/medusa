@@ -1,9 +1,12 @@
 package postgres_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"log/slog"
+	"slices"
+	"strings"
 	"testing"
 	"testing/fstest"
 
@@ -115,6 +118,203 @@ func TestTransactRollsBackOnAPanic(t *testing.T) {
 
 	if n, _ := repo.count(ctx); n != 0 {
 		t.Errorf("notes after a panic = %d, want 0", n)
+	}
+}
+
+// A cache entry dropped inside the transaction could be filled again with the
+// old value before the commit. Work given to AfterCommit runs when the write
+// is visible to everyone, and not at all when it never happened.
+func TestAfterCommitRunsOnceTheWriteIsCommitted(t *testing.T) {
+	t.Parallel()
+	pool := pgtest.New(t, notes)
+	ctx := t.Context()
+	repo := repository{pool}
+
+	var order []string
+	err := postgres.Transact(ctx, pool, func(ctx context.Context) error {
+		if err := repo.add(ctx, "kept"); err != nil {
+			return err
+		}
+		postgres.AfterCommit(ctx, func(ctx context.Context) error {
+			// On the pool, not the transaction: another connection sees the row.
+			if postgres.ConnFrom(ctx, nil) != nil {
+				t.Error("the context AfterCommit hands out still carries the transaction")
+			}
+			if n, _ := repo.count(ctx); n != 1 {
+				t.Errorf("notes seen after the commit = %d, want 1", n)
+			}
+			order = append(order, "first")
+			return nil
+		})
+		postgres.AfterCommit(ctx, func(context.Context) error {
+			order = append(order, "second")
+			return nil
+		})
+		if len(order) != 0 {
+			t.Errorf("ran %v before the commit", order)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("Transact() = %v", err)
+	}
+	if !slices.Equal(order, []string{"first", "second"}) {
+		t.Errorf("ran %v, want first then second", order)
+	}
+}
+
+func TestAfterCommitNeverRunsForARollback(t *testing.T) {
+	t.Parallel()
+	pool := pgtest.New(t, notes)
+	ctx := t.Context()
+
+	ran := false
+	register := func(ctx context.Context) {
+		postgres.AfterCommit(ctx, func(context.Context) error {
+			ran = true
+			return nil
+		})
+	}
+
+	_ = postgres.Transact(ctx, pool, func(ctx context.Context) error {
+		register(ctx)
+		return errors.New("refused")
+	})
+	if ran {
+		t.Error("ran after fn returned an error")
+	}
+
+	func() {
+		defer func() { _ = recover() }()
+		_ = postgres.Transact(ctx, pool, func(ctx context.Context) error {
+			register(ctx)
+			panic("boom")
+		})
+	}()
+	if ran {
+		t.Error("ran after fn panicked")
+	}
+}
+
+// Work registered inside a savepoint has the fate of its writes: it waits
+// for the outermost commit, and goes when the savepoint, or anything around
+// it, is rolled back.
+func TestAfterCommitInsideASavepoint(t *testing.T) {
+	t.Parallel()
+	pool := pgtest.New(t, notes)
+	ctx := t.Context()
+
+	var ran []string
+	register := func(ctx context.Context, name string) {
+		postgres.AfterCommit(ctx, func(context.Context) error {
+			ran = append(ran, name)
+			return nil
+		})
+	}
+
+	err := postgres.Transact(ctx, pool, func(ctx context.Context) error {
+		register(ctx, "outer")
+		if err := postgres.Transact(ctx, pool, func(ctx context.Context) error {
+			register(ctx, "held")
+			return postgres.Transact(ctx, pool, func(ctx context.Context) error {
+				register(ctx, "held twice")
+				return nil
+			})
+		}); err != nil {
+			return err
+		}
+		if len(ran) != 0 {
+			t.Errorf("ran %v when the savepoint was released, before the commit", ran)
+		}
+		_ = postgres.Transact(ctx, pool, func(ctx context.Context) error {
+			register(ctx, "rolled back")
+			return errors.New("the inner step fails")
+		})
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("Transact() = %v", err)
+	}
+	if want := []string{"outer", "held", "held twice"}; !slices.Equal(ran, want) {
+		t.Errorf("ran %v, want %v", ran, want)
+	}
+
+	ran = nil
+	_ = postgres.Transact(ctx, pool, func(ctx context.Context) error {
+		if err := postgres.Transact(ctx, pool, func(ctx context.Context) error {
+			register(ctx, "held")
+			return nil
+		}); err != nil {
+			return err
+		}
+		return errors.New("the outer step fails")
+	})
+	if len(ran) != 0 {
+		t.Errorf("ran %v, but the transaction around the savepoint rolled back", ran)
+	}
+}
+
+// A repository method does not know whether its caller opened a
+// transaction. Without one its write is already committed.
+func TestAfterCommitOutsideATransactionRunsAtOnce(t *testing.T) {
+	t.Parallel()
+
+	ran := false
+	postgres.AfterCommit(t.Context(), func(context.Context) error {
+		ran = true
+		return nil
+	})
+	if !ran {
+		t.Error("did not run")
+	}
+}
+
+// The commit happened: failing work after it must not make the caller
+// believe otherwise, or stop the work registered next to it.
+//
+// Not parallel: it replaces slog's default logger.
+func TestAfterCommitFailuresAreLoggedAndDoNotFailTheTransaction(t *testing.T) {
+	var logs bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+
+	pool := pgtest.New(t, notes)
+	ctx := t.Context()
+	repo := repository{pool}
+
+	ranLast := false
+	err := postgres.Transact(ctx, pool, func(ctx context.Context) error {
+		if err := repo.add(ctx, "kept"); err != nil {
+			return err
+		}
+		postgres.AfterCommit(ctx, func(context.Context) error { return errors.New("the cache is down") })
+		postgres.AfterCommit(ctx, func(context.Context) error { panic("a bug in the hook") })
+		postgres.AfterCommit(ctx, func(context.Context) error {
+			ranLast = true
+			return nil
+		})
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("Transact() = %v, want nil: the transaction committed", err)
+	}
+	if n, _ := repo.count(ctx); n != 1 {
+		t.Errorf("notes = %d, want the committed 1", n)
+	}
+	if !ranLast {
+		t.Error("the work registered after the failing ones did not run")
+	}
+	for _, want := range []string{"the cache is down", "a bug in the hook"} {
+		if !strings.Contains(logs.String(), want) {
+			t.Errorf("the log has no line with %q:\n%s", want, logs.String())
+		}
+	}
+
+	logs.Reset()
+	postgres.AfterCommit(ctx, func(context.Context) error { panic("outside a transaction") })
+	if !strings.Contains(logs.String(), "outside a transaction") {
+		t.Errorf("a panic outside a transaction was not logged:\n%s", logs.String())
 	}
 }
 
