@@ -44,6 +44,11 @@ type Principal struct {
 	// ("orders:read"). Checked by [Require] and [Principal.Has].
 	Scopes []string
 
+	// Session is the session the request belongs to, when its token names
+	// one ([WithSession]). Empty for a token without it, an API key or a
+	// ticket.
+	Session string
+
 	// Method is how it authenticated: [MethodJWT], [MethodAPIKey], or a name
 	// of the application's own.
 	Method string

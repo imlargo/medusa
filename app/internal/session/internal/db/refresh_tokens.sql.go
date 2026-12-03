@@ -62,28 +62,63 @@ func (q *Queries) ConsumeRefreshToken(ctx context.Context, hash string) (Consume
 	return i, err
 }
 
-const createRefreshToken = `-- name: CreateRefreshToken :exec
-INSERT INTO refresh_tokens (hash, family, parent, user_id, expires_at)
-VALUES ($1, $2, $3, $4, $5)
+const createFirstRefreshToken = `-- name: CreateFirstRefreshToken :exec
+INSERT INTO refresh_tokens (hash, family, user_id, expires_at, session_started_at, user_agent)
+VALUES ($1, $2, $3, $4, now(), $5)
 `
 
-type CreateRefreshTokenParams struct {
+type CreateFirstRefreshTokenParams struct {
 	Hash      string
 	Family    string
-	Parent    pgtype.Text
 	UserID    int64
 	ExpiresAt pgtype.Timestamptz
+	UserAgent pgtype.Text
 }
 
-func (q *Queries) CreateRefreshToken(ctx context.Context, arg CreateRefreshTokenParams) error {
-	_, err := q.db.Exec(ctx, createRefreshToken,
+// The first token of a sign-in: it starts the session.
+func (q *Queries) CreateFirstRefreshToken(ctx context.Context, arg CreateFirstRefreshTokenParams) error {
+	_, err := q.db.Exec(ctx, createFirstRefreshToken,
 		arg.Hash,
 		arg.Family,
-		arg.Parent,
 		arg.UserID,
 		arg.ExpiresAt,
+		arg.UserAgent,
 	)
 	return err
+}
+
+const createNextRefreshToken = `-- name: CreateNextRefreshToken :execrows
+INSERT INTO refresh_tokens (hash, family, parent, user_id, expires_at, session_started_at, user_agent)
+SELECT $1::text, p.family, p.hash, p.user_id, $2::timestamptz,
+       COALESCE(p.session_started_at, p.created_at),
+       COALESCE($3::text, p.user_agent)
+FROM refresh_tokens p
+WHERE p.hash = $4::text
+FOR KEY SHARE
+`
+
+type CreateNextRefreshTokenParams struct {
+	Hash      string
+	ExpiresAt pgtype.Timestamptz
+	UserAgent pgtype.Text
+	Parent    string
+}
+
+// The token that replaces its parent. It is inserted only while the parent
+// is still there, and the lock makes it wait for a revocation in progress:
+// a session that was revoked after its token was consumed gets no new one.
+// What describes the session is carried forward from the parent.
+func (q *Queries) CreateNextRefreshToken(ctx context.Context, arg CreateNextRefreshTokenParams) (int64, error) {
+	result, err := q.db.Exec(ctx, createNextRefreshToken,
+		arg.Hash,
+		arg.ExpiresAt,
+		arg.UserAgent,
+		arg.Parent,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const deleteExpiredRefreshTokens = `-- name: DeleteExpiredRefreshTokens :execrows
@@ -93,6 +128,24 @@ WHERE expires_at < now()
 
 func (q *Queries) DeleteExpiredRefreshTokens(ctx context.Context) (int64, error) {
 	result, err := q.db.Exec(ctx, deleteExpiredRefreshTokens)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const deleteOtherSessionsOfUser = `-- name: DeleteOtherSessionsOfUser :execrows
+DELETE FROM refresh_tokens
+WHERE user_id = $1 AND family <> $2
+`
+
+type DeleteOtherSessionsOfUserParams struct {
+	UserID int64
+	Family string
+}
+
+func (q *Queries) DeleteOtherSessionsOfUser(ctx context.Context, arg DeleteOtherSessionsOfUserParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteOtherSessionsOfUser, arg.UserID, arg.Family)
 	if err != nil {
 		return 0, err
 	}
@@ -117,4 +170,66 @@ WHERE user_id = $1
 func (q *Queries) DeleteRefreshTokensOfUser(ctx context.Context, userID int64) error {
 	_, err := q.db.Exec(ctx, deleteRefreshTokensOfUser, userID)
 	return err
+}
+
+const deleteSessionOfUser = `-- name: DeleteSessionOfUser :execrows
+DELETE FROM refresh_tokens
+WHERE family = $1 AND user_id = $2
+`
+
+type DeleteSessionOfUserParams struct {
+	Family string
+	UserID int64
+}
+
+func (q *Queries) DeleteSessionOfUser(ctx context.Context, arg DeleteSessionOfUserParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteSessionOfUser, arg.Family, arg.UserID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const listSessionsOfUser = `-- name: ListSessionsOfUser :many
+SELECT DISTINCT ON (family)
+       family,
+       COALESCE(session_started_at, created_at)::timestamptz AS started_at,
+       created_at AS last_used_at,
+       COALESCE(user_agent, '')::text AS user_agent
+FROM refresh_tokens
+WHERE user_id = $1 AND expires_at > now()
+ORDER BY family, created_at DESC
+`
+
+type ListSessionsOfUserRow struct {
+	Family     string
+	StartedAt  pgtype.Timestamptz
+	LastUsedAt pgtype.Timestamptz
+	UserAgent  string
+}
+
+// One row per session that can still be refreshed: its latest token.
+func (q *Queries) ListSessionsOfUser(ctx context.Context, userID int64) ([]ListSessionsOfUserRow, error) {
+	rows, err := q.db.Query(ctx, listSessionsOfUser, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListSessionsOfUserRow
+	for rows.Next() {
+		var i ListSessionsOfUserRow
+		if err := rows.Scan(
+			&i.Family,
+			&i.StartedAt,
+			&i.LastUsedAt,
+			&i.UserAgent,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }

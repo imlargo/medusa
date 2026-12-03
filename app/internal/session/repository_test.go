@@ -1,12 +1,15 @@
 package session_test
 
 import (
+	"context"
 	"errors"
 	"strconv"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/imlargo/medusa/auth"
+	"github.com/imlargo/medusa/postgres"
 	"github.com/imlargo/medusa/postgres/pgtest"
 
 	"github.com/imlargo/medusa/app/internal/database/migrations"
@@ -167,5 +170,173 @@ func TestRevokeUserRemovesEveryTokenOfTheUserOnly(t *testing.T) {
 	}
 	if _, err := repo.Consume(ctx, "other"); err != nil {
 		t.Errorf("Consume() of another user's token = %v, want it untouched", err)
+	}
+}
+
+// What a user sees of a session: started at the sign-in, used at each
+// refresh, and named by the client that last used it.
+func TestASessionIsListedWithWhatDescribesIt(t *testing.T) {
+	t.Parallel()
+	repo, subject := newRepository(t)
+	userID, _ := strconv.ParseInt(subject, 10, 64)
+	ctx := t.Context()
+	expires := time.Now().Add(time.Hour)
+
+	phone := session.WithUserAgent(ctx, "phone")
+	if err := repo.Create(phone, auth.RefreshToken{Hash: "p1", Family: "phone-session", Subject: subject, ExpiresAt: expires}); err != nil {
+		t.Fatalf("Create() = %v", err)
+	}
+	if err := repo.Create(session.WithUserAgent(ctx, "laptop"), auth.RefreshToken{Hash: "l1", Family: "laptop-session", Subject: subject, ExpiresAt: expires}); err != nil {
+		t.Fatalf("Create() = %v", err)
+	}
+
+	before, err := repo.List(ctx, userID)
+	if err != nil || len(before) != 2 {
+		t.Fatalf("List() = %+v, %v, want two sessions", before, err)
+	}
+
+	// The phone refreshes: a rotation with no client named keeps the name,
+	// keeps the start and moves the last use.
+	if _, err := repo.Consume(ctx, "p1"); err != nil {
+		t.Fatalf("Consume() = %v", err)
+	}
+	if err := repo.Create(ctx, auth.RefreshToken{Hash: "p2", Family: "phone-session", Parent: "p1", Subject: subject, ExpiresAt: expires}); err != nil {
+		t.Fatalf("Create() of the next token = %v", err)
+	}
+
+	sessions, err := repo.List(ctx, userID)
+	if err != nil || len(sessions) != 2 {
+		t.Fatalf("List() after a refresh = %+v, %v, want the same two sessions", sessions, err)
+	}
+	// The most recently used first.
+	if sessions[0].ID != "phone-session" || sessions[0].UserAgent != "phone" || sessions[1].ID != "laptop-session" || sessions[1].UserAgent != "laptop" {
+		t.Errorf("List() = %+v, want the phone, just used, before the laptop", sessions)
+	}
+	var started time.Time
+	for _, one := range before {
+		if one.ID == "phone-session" {
+			started = one.StartedAt
+		}
+	}
+	if !sessions[0].StartedAt.Equal(started) || sessions[0].LastUsedAt.Before(sessions[0].StartedAt) {
+		t.Errorf("the phone's session = %+v, want it started at %v and used since", sessions[0], started)
+	}
+
+	// The next refresh comes from an updated client.
+	if _, err := repo.Consume(ctx, "p2"); err != nil {
+		t.Fatalf("Consume() = %v", err)
+	}
+	if err := repo.Create(session.WithUserAgent(ctx, "phone 2.0"), auth.RefreshToken{Hash: "p3", Family: "phone-session", Parent: "p2", Subject: subject, ExpiresAt: expires}); err != nil {
+		t.Fatalf("Create() = %v", err)
+	}
+	if sessions, err = repo.List(ctx, userID); err != nil || sessions[0].UserAgent != "phone 2.0" {
+		t.Errorf("List() = %+v, %v, want the phone under its new name", sessions, err)
+	}
+}
+
+// One session ends, or every one but the caller's, and never someone
+// else's.
+func TestRevokeEndsTheSessionsOfTheUserOnly(t *testing.T) {
+	t.Parallel()
+	pool := pgtest.New(t, migrations.FS)
+	users := user.NewRepository(pool)
+	repo := session.NewRepository(pool)
+	ctx := t.Context()
+
+	ada, err := users.Create(ctx, "ada@example.com", "hash")
+	if err != nil {
+		t.Fatal(err)
+	}
+	grace, err := users.Create(ctx, "grace@example.com", "hash")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for hash, owner := range map[string]int64{"a1": ada.ID, "a2": ada.ID, "a3": ada.ID, "g1": grace.ID} {
+		token := auth.RefreshToken{Hash: hash, Family: "session-" + hash, Subject: strconv.FormatInt(owner, 10), ExpiresAt: time.Now().Add(time.Hour)}
+		if err := repo.Create(ctx, token); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if err := repo.Revoke(ctx, ada.ID, "session-g1"); !errors.Is(err, session.ErrNotFound) {
+		t.Errorf("Revoke() of someone else's session = %v, want ErrNotFound", err)
+	}
+	if err := repo.Revoke(ctx, ada.ID, "session-a1"); err != nil {
+		t.Errorf("Revoke() = %v", err)
+	}
+	if err := repo.Revoke(ctx, ada.ID, "session-a1"); !errors.Is(err, session.ErrNotFound) {
+		t.Errorf("Revoke() of a session that ended = %v, want ErrNotFound", err)
+	}
+
+	if err := repo.RevokeOthers(ctx, ada.ID, "session-a2"); err != nil {
+		t.Fatalf("RevokeOthers() = %v", err)
+	}
+	left, err := repo.List(ctx, ada.ID)
+	if err != nil || len(left) != 1 || left[0].ID != "session-a2" {
+		t.Errorf("List() = %+v, %v, want only the session that was kept", left, err)
+	}
+	if others, err := repo.List(ctx, grace.ID); err != nil || len(others) != 1 {
+		t.Errorf("List() of the other user = %+v, %v, want her session untouched", others, err)
+	}
+}
+
+// A refresh in flight must not outlive a revocation. The next token is not
+// stored once its parent is gone, and it waits for a revocation that has
+// not committed yet instead of slipping in beside it.
+func TestTheNextTokenIsNotStoredOnceItsSessionWasRevoked(t *testing.T) {
+	t.Parallel()
+	pool := pgtest.New(t, migrations.FS)
+	owner, err := user.NewRepository(pool).Create(t.Context(), "ada@example.com", "hash")
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo := session.NewRepository(pool)
+	subject := strconv.FormatInt(owner.ID, 10)
+	ctx := t.Context()
+	expires := time.Now().Add(time.Hour)
+
+	if err := repo.Create(ctx, auth.RefreshToken{Hash: "h1", Family: "f", Subject: subject, ExpiresAt: expires}); err != nil {
+		t.Fatalf("Create() = %v", err)
+	}
+	if _, err := repo.Consume(ctx, "h1"); err != nil {
+		t.Fatalf("Consume() = %v", err)
+	}
+
+	// The revocation deletes inside a transaction that stays open while the
+	// rotation tries to store the next token.
+	deleted, commit, created := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+	// Also when the test fails early: the transaction must not stay open.
+	release := sync.OnceFunc(func() { close(commit) })
+	defer release()
+	revoked := make(chan error, 1)
+	go func() {
+		revoked <- postgres.Transact(ctx, pool, func(ctx context.Context) error {
+			if err := repo.RevokeUser(ctx, owner.ID); err != nil {
+				return err
+			}
+			close(deleted)
+			<-commit
+			return nil
+		})
+	}()
+	<-deleted
+	go func() {
+		created <- repo.Create(ctx, auth.RefreshToken{Hash: "h2", Family: "f", Parent: "h1", Subject: subject, ExpiresAt: expires})
+	}()
+
+	select {
+	case err := <-created:
+		t.Fatalf("Create() returned %v while the revocation was open, want it to wait", err)
+	case <-time.After(300 * time.Millisecond):
+	}
+	release()
+	if err := <-revoked; err != nil {
+		t.Fatalf("the revocation = %v", err)
+	}
+	if err := <-created; !errors.Is(err, auth.ErrRefreshTokenNotFound) {
+		t.Errorf("Create() after the revocation = %v, want ErrRefreshTokenNotFound", err)
+	}
+	if left, err := repo.List(ctx, owner.ID); err != nil || len(left) != 0 {
+		t.Errorf("List() = %+v, %v, want no session left", left, err)
 	}
 }

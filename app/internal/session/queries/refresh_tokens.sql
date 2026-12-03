@@ -1,6 +1,20 @@
--- name: CreateRefreshToken :exec
-INSERT INTO refresh_tokens (hash, family, parent, user_id, expires_at)
-VALUES ($1, $2, $3, $4, $5);
+-- name: CreateFirstRefreshToken :exec
+-- The first token of a sign-in: it starts the session.
+INSERT INTO refresh_tokens (hash, family, user_id, expires_at, session_started_at, user_agent)
+VALUES ($1, $2, $3, $4, now(), $5);
+
+-- name: CreateNextRefreshToken :execrows
+-- The token that replaces its parent. It is inserted only while the parent
+-- is still there, and the lock makes it wait for a revocation in progress:
+-- a session that was revoked after its token was consumed gets no new one.
+-- What describes the session is carried forward from the parent.
+INSERT INTO refresh_tokens (hash, family, parent, user_id, expires_at, session_started_at, user_agent)
+SELECT sqlc.arg(hash)::text, p.family, p.hash, p.user_id, sqlc.arg(expires_at)::timestamptz,
+       COALESCE(p.session_started_at, p.created_at),
+       COALESCE(sqlc.narg(user_agent)::text, p.user_agent)
+FROM refresh_tokens p
+WHERE p.hash = sqlc.arg(parent)::text
+FOR KEY SHARE;
 
 -- name: ConsumeRefreshToken :one
 -- Marks the token as used and says whether it already was, and how long ago,
@@ -38,3 +52,22 @@ WHERE expires_at < now();
 -- name: DeleteRefreshTokensOfUser :exec
 DELETE FROM refresh_tokens
 WHERE user_id = $1;
+
+-- name: ListSessionsOfUser :many
+-- One row per session that can still be refreshed: its latest token.
+SELECT DISTINCT ON (family)
+       family,
+       COALESCE(session_started_at, created_at)::timestamptz AS started_at,
+       created_at AS last_used_at,
+       COALESCE(user_agent, '')::text AS user_agent
+FROM refresh_tokens
+WHERE user_id = $1 AND expires_at > now()
+ORDER BY family, created_at DESC;
+
+-- name: DeleteSessionOfUser :execrows
+DELETE FROM refresh_tokens
+WHERE family = $1 AND user_id = $2;
+
+-- name: DeleteOtherSessionsOfUser :execrows
+DELETE FROM refresh_tokens
+WHERE user_id = $1 AND family <> $2;

@@ -195,7 +195,7 @@ The auth flow a SaaS needs before real users, and the rest of 2.3. D11 and D16 a
 | 8.3 | **Password reset**: hashed single-use token, every session revoked on use, the same answer whether the email exists or not. Done, unreleased: `auth.OneTimeTokens`, and the app's `POST /v1/auth/password/forgot` and `/reset` | M | P0 | 8.1 | #99 |
 | 8.4 | **Email verification**, and routes that can require it | M | P0 | 8.1 | #100 |
 | 8.5 | **Change password or email** with re-authentication (ASVS 7.5.1) | S | P1 | 8.4 | #101 |
-| 8.6 | **Sessions**: list them, sign out one, sign out all others | S | P1 | | #102 |
+| 8.6 | **Sessions**: list them, sign out one, sign out all others. Done, unreleased: `auth.Refresher.Start`/`Renew`, `auth.WithSession`, `Principal.Session`, and the app's `/v1/auth/sessions` | S | P1 | | #102 |
 | 8.7 | **Login limited per account**, not only per IP | S | P1 | | #103 |
 | 8.8 | **OIDC login** (`auth/oidc` of 2.3): PKCE, state and nonce; links only verified emails; the callback hands the frontend a single-use code it exchanges for tokens | L | P0 | | #104 |
 | 8.9 | **`medusa gen auth`**: the auth tables, queries and stores written into the app | M | P1 | 8.3-8.8 | #105 |

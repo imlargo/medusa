@@ -181,6 +181,8 @@ Signing in returns two tokens with different jobs.
 - **Bursts can be allowed.** With `JWT_REFRESH_REUSE_GRACE` (off by default), a token presented again within that window is the client's own burst: each request gets a token, and when one of them is rotated the others are retired. Without it, two refreshes racing with the same token count as a reuse. The window trades detection for convenience: a thief replaying inside it is not told apart.
 - **Logout** deletes the session's tokens. The access token already issued works until it expires, which is why it is short-lived.
 - **Cleanup.** The worker deletes expired refresh tokens and one-time tokens daily (`account.purge_sessions`).
+- **Sessions.** A sign-in and every token rotated from it are one session. Its ID is the `sid` claim of its access tokens, so a request says which session it comes from. `GET /v1/auth/sessions` lists the user's sessions with when each started, when it last got new tokens and the `User-Agent` of the client that last used it, and marks the caller's. `DELETE /v1/auth/sessions/{id}` ends one, `DELETE /v1/auth/sessions` every other one. An access token signed before sessions had IDs names none: it is listed with no session marked, and ending the others answers 422 `account.current_session_unknown` until it is refreshed.
+- **A revocation is final.** A refresh consumes its token and then stores the next one, as two statements. The second stores nothing once the first token is gone, and waits for a revocation that has not committed, so a refresh in flight does not outlive a sign-out or a password reset. A sign-in that proved the old password while a reset was committing reads the password again, behind the reset, and undoes its own session.
 
 ### A forgotten password
 
@@ -192,7 +194,6 @@ Signing in returns two tokens with different jobs.
 The link works once, for 30 minutes. Known limits:
 
 - Access tokens issued before the reset work until they expire.
-- A session created while the reset commits can survive it: a sign-in that verified the old password, or a refresh in flight, a few milliseconds before. Closing it needs a per-user counter that a new session is checked against (#154).
 - The address of a request is in the job's payload for as long as the queue keeps the job: 7 days by default for one that finished, and until someone removes it for one that failed. That is also true of an address with no account.
 - `POST /v1/auth/register` still says when an email is taken, so the reset not saying it only protects an API whose registration does not.
 

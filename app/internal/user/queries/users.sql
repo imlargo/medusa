@@ -19,3 +19,10 @@ WHERE id = $1;
 UPDATE users
 SET password = $2, updated_at = now()
 WHERE id = $1;
+
+-- name: LockUserPassword :one
+-- The stored hash, read behind any write of it that is in progress: the
+-- lock waits for a transaction that is replacing the password.
+SELECT password FROM users
+WHERE id = $1
+FOR SHARE;

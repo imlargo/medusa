@@ -1,6 +1,8 @@
 package auth_test
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -136,5 +138,35 @@ func TestWithIssuerStampsTheIssuer(t *testing.T) {
 func TestNewJWTRejectsAnEmptySecret(t *testing.T) {
 	if _, err := auth.NewJWT[int64](""); err == nil {
 		t.Error("NewJWT(\"\") = nil error, want one")
+	}
+}
+
+// A token signed for a session says so to whoever reads it, and the
+// principal of its request carries it.
+func TestWithSessionNamesTheSession(t *testing.T) {
+	tokens := auth.MustNewJWT[int64](secret)
+
+	token, err := tokens.Sign(7, time.Now().Add(time.Minute), auth.WithSession("session-1"))
+	if err != nil {
+		t.Fatalf("Sign() = %v", err)
+	}
+	claims, err := tokens.Parse(token)
+	if err != nil || claims.Session != "session-1" {
+		t.Fatalf("Parse() = %+v, %v, want the session", claims, err)
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	principal, err := tokens.Authenticate(req)
+	if err != nil || principal.Session != "session-1" {
+		t.Errorf("Authenticate() = %+v, %v, want the principal to carry the session", principal, err)
+	}
+
+	plain, err := tokens.Sign(7, time.Now().Add(time.Minute))
+	if err != nil {
+		t.Fatalf("Sign() = %v", err)
+	}
+	if claims, err := tokens.Parse(plain); err != nil || claims.Session != "" {
+		t.Errorf("Parse() of a token without a session = %+v, %v, want none", claims, err)
 	}
 }

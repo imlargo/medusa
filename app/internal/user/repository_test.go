@@ -1,9 +1,13 @@
 package user_test
 
 import (
+	"context"
 	"errors"
+	"sync"
 	"testing"
+	"time"
 
+	"github.com/imlargo/medusa/postgres"
 	"github.com/imlargo/medusa/postgres/pgtest"
 
 	"github.com/imlargo/medusa/app/internal/database/migrations"
@@ -91,5 +95,64 @@ func TestRepositoryNormalizesEmails(t *testing.T) {
 	}
 	if _, err := users.Create(ctx, "grace@EXAMPLE.com", "hash"); !errors.Is(err, user.ErrEmailTaken) {
 		t.Errorf("Create(other case) = %v, want ErrEmailTaken", err)
+	}
+}
+
+// PasswordIs answers about the password that stays: it waits for a
+// transaction that is replacing it.
+func TestPasswordIsWaitsForAPasswordBeingReplaced(t *testing.T) {
+	t.Parallel()
+	pool := pgtest.New(t, migrations.FS)
+	users := user.NewRepository(pool)
+	ctx := t.Context()
+
+	created, err := users.Create(ctx, "ada@example.com", "old-hash")
+	if err != nil {
+		t.Fatalf("Create() = %v", err)
+	}
+	if same, err := users.PasswordIs(ctx, created.ID, "old-hash"); err != nil || !same {
+		t.Fatalf("PasswordIs() = %v, %v, want true", same, err)
+	}
+
+	written, commit, replaced := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+	// Also when the test fails early: the transaction must not stay open.
+	release := sync.OnceFunc(func() { close(commit) })
+	defer release()
+	go func() {
+		replaced <- postgres.Transact(ctx, pool, func(ctx context.Context) error {
+			if err := users.SetPassword(ctx, created.ID, "new-hash"); err != nil {
+				return err
+			}
+			close(written)
+			<-commit
+			return nil
+		})
+	}()
+	<-written
+
+	type answer struct {
+		same bool
+		err  error
+	}
+	asked := make(chan answer, 1)
+	go func() {
+		same, err := users.PasswordIs(ctx, created.ID, "old-hash")
+		asked <- answer{same, err}
+	}()
+	select {
+	case got := <-asked:
+		t.Fatalf("PasswordIs() = %+v while the password was being replaced, want it to wait", got)
+	case <-time.After(300 * time.Millisecond):
+	}
+
+	release()
+	if err := <-replaced; err != nil {
+		t.Fatalf("the replacement = %v", err)
+	}
+	if got := <-asked; got.err != nil || got.same {
+		t.Errorf("PasswordIs() after the replacement = %+v, want false", got)
+	}
+	if _, err := users.PasswordIs(ctx, created.ID+1000, "old-hash"); !errors.Is(err, user.ErrNotFound) {
+		t.Errorf("PasswordIs() of nobody = %v, want ErrNotFound", err)
 	}
 }

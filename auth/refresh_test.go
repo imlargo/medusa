@@ -190,3 +190,57 @@ func TestPastTheGraceAReuseStillRevokesTheSession(t *testing.T) {
 		t.Errorf("Rotate() of the current token after the reuse = %v, want the session revoked", err)
 	}
 }
+
+// A grant names the session its token belongs to: the same through every
+// rotation, and another for another sign-in.
+func TestAGrantNamesItsSession(t *testing.T) {
+	refresher := auth.NewRefresher(newMemoryStore(), time.Hour)
+	ctx := t.Context()
+
+	started, err := refresher.Start(ctx, "7")
+	if err != nil || started.Subject != "7" || started.Session == "" || started.RefreshToken == "" {
+		t.Fatalf("Start() = %+v, %v, want the subject, a session and a token", started, err)
+	}
+	if started.Session == started.RefreshToken {
+		t.Error("the session is the refresh token, want an identifier that is not the credential")
+	}
+
+	renewed, err := refresher.Renew(ctx, started.RefreshToken)
+	if err != nil || renewed.Subject != "7" || renewed.Session != started.Session {
+		t.Fatalf("Renew() = %+v, %v, want the same subject and session %q", renewed, err, started.Session)
+	}
+	if renewed.RefreshToken == "" || renewed.RefreshToken == started.RefreshToken {
+		t.Errorf("Renew() returned the token %q, want a new one", renewed.RefreshToken)
+	}
+
+	other, err := refresher.Start(ctx, "7")
+	if err != nil || other.Session == started.Session {
+		t.Errorf("a second Start() = %+v, %v, want a session of its own", other, err)
+	}
+}
+
+// endedStore is a store whose sessions end between the use of a token and
+// the creation of the next one.
+type endedStore struct{ *memoryStore }
+
+func (s endedStore) Create(ctx context.Context, token auth.RefreshToken) error {
+	if token.Parent != "" {
+		return auth.ErrRefreshTokenNotFound
+	}
+	return s.memoryStore.Create(ctx, token)
+}
+
+// A session revoked while its refresh is in flight gets no new token, and
+// the client is told what it would have been told a moment later.
+func TestARefreshWhoseSessionEndedMeanwhileIsRefused(t *testing.T) {
+	refresher := auth.NewRefresher(endedStore{newMemoryStore()}, time.Hour)
+	ctx := t.Context()
+
+	token, err := refresher.Issue(ctx, "7")
+	if err != nil {
+		t.Fatalf("Issue() = %v", err)
+	}
+	if _, _, err := refresher.Rotate(ctx, token); !errors.Is(err, auth.ErrInvalidRefreshToken) {
+		t.Errorf("Rotate() = %v, want ErrInvalidRefreshToken", err)
+	}
+}

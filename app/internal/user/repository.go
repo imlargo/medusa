@@ -61,6 +61,18 @@ func (r *Repository) SetPassword(ctx context.Context, id int64, passwordHash str
 	return nil
 }
 
+// PasswordIs reports whether passwordHash is still the stored hash of the
+// account. It waits for a transaction that is replacing the password, so
+// the answer is about the password that stays. A session created for a
+// caller who proved the old password is checked with it.
+func (r *Repository) PasswordIs(ctx context.Context, id int64, passwordHash string) (bool, error) {
+	stored, err := r.queries(ctx).LockUserPassword(ctx, id)
+	if err != nil {
+		return false, classify("read user password", err)
+	}
+	return stored == passwordHash, nil
+}
+
 // Delete removes the account with id.
 func (r *Repository) Delete(ctx context.Context, id int64) error {
 	if err := r.queries(ctx).DeleteUser(ctx, id); err != nil {

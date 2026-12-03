@@ -248,3 +248,81 @@ func TestNoResetLinkForAnAddressWithoutAnAccount(t *testing.T) {
 		t.Errorf("IssuePasswordReset() = %v, want user.ErrNotFound", err)
 	}
 }
+
+// Each sign-in is a session the user can see and end. The access token
+// says which one a request comes from.
+func TestSessionsAreListedAndEnded(t *testing.T) {
+	t.Parallel()
+	svc, tokens := newService(t)
+	ctx := t.Context()
+
+	phone, err := svc.Register(session.WithUserAgent(ctx, "phone"), "ada@example.com", "correct horse")
+	if err != nil {
+		t.Fatalf("Register() = %v", err)
+	}
+	laptop, err := svc.Login(session.WithUserAgent(ctx, "laptop"), "ada@example.com", "correct horse")
+	if err != nil {
+		t.Fatalf("Login() = %v", err)
+	}
+	userID := phone.User.ID
+
+	sessionOf := func(access string) string {
+		t.Helper()
+		claims, err := tokens.Parse(access)
+		if err != nil || claims.Session == "" {
+			t.Fatalf("Parse() = %+v, %v, want an access token that names its session", claims, err)
+		}
+		return claims.Session
+	}
+	onPhone, onLaptop := sessionOf(phone.Tokens.AccessToken), sessionOf(laptop.Tokens.AccessToken)
+	if onPhone == onLaptop {
+		t.Fatal("two sign-ins share a session, want one each")
+	}
+
+	sessions, err := svc.Sessions(ctx, userID, onLaptop)
+	if err != nil || len(sessions) != 2 {
+		t.Fatalf("Sessions() = %+v, %v, want two", sessions, err)
+	}
+	for _, one := range sessions {
+		wantAgent, wantCurrent := "phone", false
+		if one.ID == onLaptop {
+			wantAgent, wantCurrent = "laptop", true
+		}
+		if one.UserAgent != wantAgent || one.Current != wantCurrent || one.StartedAt.IsZero() {
+			t.Errorf("session = %+v, want the %s, current %v", one, wantAgent, wantCurrent)
+		}
+	}
+
+	// A refresh stays in its session.
+	refreshed, err := svc.Refresh(ctx, phone.Tokens.RefreshToken)
+	if err != nil || sessionOf(refreshed.AccessToken) != onPhone {
+		t.Fatalf("Refresh() = %v, want new tokens of the phone's session", err)
+	}
+
+	// Without a session in the token there is nothing to keep.
+	if err := svc.EndOtherSessions(ctx, userID, ""); !errors.Is(err, account.ErrCurrentSessionUnknown) {
+		t.Errorf("EndOtherSessions() with no current session = %v, want ErrCurrentSessionUnknown", err)
+	}
+	if err := svc.EndOtherSessions(ctx, userID, onLaptop); err != nil {
+		t.Fatalf("EndOtherSessions() = %v", err)
+	}
+	if _, err := svc.Refresh(ctx, refreshed.RefreshToken); !errors.Is(err, auth.ErrInvalidRefreshToken) {
+		t.Errorf("Refresh() of a session that was ended = %v, want auth.ErrInvalidRefreshToken", err)
+	}
+	if _, err := svc.Refresh(ctx, laptop.Tokens.RefreshToken); err != nil {
+		t.Errorf("Refresh() of the session that was kept = %v", err)
+	}
+
+	if err := svc.EndSession(ctx, userID, onPhone); !errors.Is(err, session.ErrNotFound) {
+		t.Errorf("EndSession() of a session already ended = %v, want session.ErrNotFound", err)
+	}
+	if err := svc.EndSession(ctx, userID+1000, onLaptop); !errors.Is(err, session.ErrNotFound) {
+		t.Errorf("EndSession() of someone else's session = %v, want session.ErrNotFound", err)
+	}
+	if err := svc.EndSession(ctx, userID, onLaptop); err != nil {
+		t.Errorf("EndSession() = %v", err)
+	}
+	if left, err := svc.Sessions(ctx, userID, ""); err != nil || len(left) != 0 {
+		t.Errorf("Sessions() = %+v, %v, want none left", left, err)
+	}
+}

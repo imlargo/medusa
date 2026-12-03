@@ -79,6 +79,21 @@ func (q *Queries) GetUserByEmail(ctx context.Context, email string) (User, error
 	return i, err
 }
 
+const lockUserPassword = `-- name: LockUserPassword :one
+SELECT password FROM users
+WHERE id = $1
+FOR SHARE
+`
+
+// The stored hash, read behind any write of it that is in progress: the
+// lock waits for a transaction that is replacing the password.
+func (q *Queries) LockUserPassword(ctx context.Context, id int64) (string, error) {
+	row := q.db.QueryRow(ctx, lockUserPassword, id)
+	var password string
+	err := row.Scan(&password)
+	return password, err
+}
+
 const updateUserPassword = `-- name: UpdateUserPassword :exec
 UPDATE users
 SET password = $2, updated_at = now()
