@@ -5,7 +5,9 @@ name: release
 # changelog section, and asks the Go proxy for it so pkg.go.dev lists it.
 on:
   push:
-    tags: ["v*", "*/v*"]
+    # "**" and not "*": a module can be nested, as auth/oidc is, and "*" stops
+    # at a slash.
+    tags: ["v*", "**/v*"]
 
 permissions:
   contents: write
