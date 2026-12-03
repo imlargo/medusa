@@ -34,3 +34,7 @@ WHERE family = $1;
 -- name: DeleteExpiredRefreshTokens :execrows
 DELETE FROM refresh_tokens
 WHERE expires_at < now();
+
+-- name: DeleteRefreshTokensOfUser :exec
+DELETE FROM refresh_tokens
+WHERE user_id = $1;

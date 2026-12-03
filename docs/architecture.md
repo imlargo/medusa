@@ -180,7 +180,23 @@ Signing in returns two tokens with different jobs.
 - **Reuse ends the session.** A retired token presented again was copied, so every token of that sign-in is deleted and both holders sign in again.
 - **Bursts can be allowed.** With `JWT_REFRESH_REUSE_GRACE` (off by default), a token presented again within that window is the client's own burst: each request gets a token, and when one of them is rotated the others are retired. Without it, two refreshes racing with the same token count as a reuse. The window trades detection for convenience: a thief replaying inside it is not told apart.
 - **Logout** deletes the session's tokens. The access token already issued works until it expires, which is why it is short-lived.
-- **Cleanup.** The worker deletes expired refresh tokens daily (`account.purge_sessions`).
+- **Cleanup.** The worker deletes expired refresh tokens and one-time tokens daily (`account.purge_sessions`).
+
+### A forgotten password
+
+1. `POST /v1/auth/password/forgot` takes an email and answers 204, whoever it belongs to. It only enqueues a job, so the answer and the time it takes are the same for an account and for nobody. An address gets one job every five minutes; the route is also under the auth rate limit, per client address. The jobs have a queue of their own (`public`), so a flood of requests does not delay the others.
+2. The job (`account.password_reset`) looks the account up. For an address with none it ends there. Otherwise it stores a one-time token (`auth.OneTimeTokens`, in the `one_time_tokens` table, by its hash) in place of the one the account had, and mails a link to `FRONTEND_URL/reset-password#token=...`. The token is in the fragment, which a browser sends to no server.
+3. The frontend's page reads the token and sends it with the new password to `POST /v1/auth/password/reset`. In one transaction the token is used up, the password replaced, every refresh token of the account deleted and `account.password_changed` published. A password the policy refuses leaves the link usable.
+4. The `account.password_notice` subscriber mails the owner that the password changed.
+
+The link works once, for 30 minutes. Known limits:
+
+- Access tokens issued before the reset work until they expire.
+- A session created while the reset commits can survive it: a sign-in that verified the old password, or a refresh in flight, a few milliseconds before. Closing it needs a per-user counter that a new session is checked against (#154).
+- The address of a request is in the job's payload for as long as the queue keeps the job: 7 days by default for one that finished, and until someone removes it for one that failed. That is also true of an address with no account.
+- `POST /v1/auth/register` still says when an email is taken, so the reset not saying it only protects an API whose registration does not.
+
+The page at `FRONTEND_URL/reset-password` has to keep the token to itself: take it out of the address bar once read (`history.replaceState`), answer with `Referrer-Policy: no-referrer`, and load no third-party script. Turn click tracking off for this mail at the mail provider: a rewritten link hands the token to the provider.
 
 ## Tracing
 
@@ -234,7 +250,7 @@ flowchart LR
 
 **Events** (`postgres/events`, ADR 0006) ride on the same queue. Publishing enqueues one job in the writer's transaction; a worker turns it into one job per subscriber, each retried on its own.
 
-The example app publishes one event, `account.registered`, which the `account.welcome` subscriber reacts to with a welcome email, and schedules one job, `account.purge_sessions`.
+The example app publishes two events: `account.registered`, which the `account.welcome` subscriber reacts to with a welcome email, and `account.password_changed`, which `account.password_notice` reacts to with a notice to the owner. It enqueues one kind of job from a request, `account.password_reset`, and schedules one, `account.purge_sessions`.
 
 **Mail** (`mail`) is sent from those jobs. With `MAIL_URL` the sender is an SMTP server, over STARTTLS or TLS; without it each message is written to the log and nothing is sent. A send that fails is retried by the queue, unless the server refused the message for good (an SMTP 5xx reply), which fails the job at once. A message can be sent twice when a job runs twice. What a message says is a template in `app/internal/mails`: a text file with the subject and the plain body, an optional HTML file, and a layout around both. `mail.LoadTemplates` renders each one with the sample of its declaration when the process starts, so a broken template stops the start and fails a test instead of a send. In development `/dev/mail` shows each message with its sample.
 
@@ -264,7 +280,8 @@ All configuration comes from environment variables, optionally loaded from a `.e
   - Gin release mode
   - docs off by default
   - a JWT secret of at least 32 characters, when there is one
-  - `MAIL_URL` required, because without it mail is written to the log
+  - `MAIL_URL` required, in staging too, because without it mail is written to the log, reset links included
+  - `FRONTEND_URL` required as an https URL, in staging too: the links in a mail carry tokens
   - no statement logging
 
 ## Deployment

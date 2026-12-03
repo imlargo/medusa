@@ -108,3 +108,13 @@ func (q *Queries) DeleteRefreshTokenFamily(ctx context.Context, family string) e
 	_, err := q.db.Exec(ctx, deleteRefreshTokenFamily, family)
 	return err
 }
+
+const deleteRefreshTokensOfUser = `-- name: DeleteRefreshTokensOfUser :exec
+DELETE FROM refresh_tokens
+WHERE user_id = $1
+`
+
+func (q *Queries) DeleteRefreshTokensOfUser(ctx context.Context, userID int64) error {
+	_, err := q.db.Exec(ctx, deleteRefreshTokensOfUser, userID)
+	return err
+}

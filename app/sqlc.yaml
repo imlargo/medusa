@@ -27,3 +27,13 @@ sql:
       go:
         <<: *go
         out: internal/session/internal/db
+
+  - engine: postgresql
+    schema:
+      - internal/token/migrations
+      - internal/user/migrations # one_time_tokens.user_id references users
+    queries: internal/token/queries
+    gen:
+      go:
+        <<: *go
+        out: internal/token/internal/db

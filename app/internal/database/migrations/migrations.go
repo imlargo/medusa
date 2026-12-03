@@ -9,6 +9,7 @@ import (
 	"github.com/imlargo/medusa/postgres"
 
 	"github.com/imlargo/medusa/app/internal/session"
+	"github.com/imlargo/medusa/app/internal/token"
 	"github.com/imlargo/medusa/app/internal/user"
 )
 
@@ -16,4 +17,5 @@ import (
 var FS = postgres.MustMergeMigrations(
 	user.Migrations,
 	session.Migrations,
+	token.Migrations,
 )

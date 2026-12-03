@@ -1,11 +1,13 @@
 package bootstrap
 
 import (
+	"errors"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/imlargo/medusa/auth"
+	"github.com/imlargo/medusa/auth/password"
 	"github.com/imlargo/medusa/mail/mailtest"
 	"github.com/imlargo/medusa/postgres/events/eventstest"
 	"github.com/imlargo/medusa/postgres/pgtest"
@@ -17,6 +19,7 @@ import (
 	"github.com/imlargo/medusa/app/internal/mails"
 	"github.com/imlargo/medusa/app/internal/session"
 	"github.com/imlargo/medusa/app/internal/store"
+	"github.com/imlargo/medusa/app/internal/token"
 	"github.com/imlargo/medusa/app/internal/user"
 )
 
@@ -36,7 +39,7 @@ func TestARegistrationIsWelcomedByMail(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load the mail templates: %v", err)
 	}
-	service := account.NewService(store.New(pool), user.NewRepository(pool), session.NewRepository(pool), auth.MustNewJWT[int64](strings.Repeat("s", 32)), time.Minute, time.Hour, 0)
+	service := account.NewService(store.New(pool), user.NewRepository(pool), session.NewRepository(pool), token.NewRepository(pool), auth.MustNewJWT[int64](strings.Repeat("s", 32)), time.Minute, time.Hour, 0)
 	container := newTestContainer(t, func(c *Container) {
 		c.DB = pool
 		c.Mail = outbox
@@ -68,5 +71,147 @@ func TestARegistrationIsWelcomedByMail(t *testing.T) {
 
 	if welcomes := outbox.Sent().To("ada@example.com").Subject("Welcome"); len(welcomes) != 1 {
 		t.Errorf("sent %+v, want one welcome to ada@example.com", outbox.Sent())
+	}
+}
+
+// A forgotten password, through the worker's own wiring: the request
+// becomes a job, the job mails a link, the link sets the password and ends
+// every session, and the owner of the account is told.
+func TestAForgottenPasswordIsResetByMail(t *testing.T) {
+	t.Parallel()
+	pool := pgtest.New(t, migrations.FS)
+	if err := queue.Install(t.Context(), pool); err != nil {
+		t.Fatalf("install the job queue: %v", err)
+	}
+
+	outbox := &mailtest.Sender{}
+	templates, err := mails.Load()
+	if err != nil {
+		t.Fatalf("load the mail templates: %v", err)
+	}
+	service := account.NewService(store.New(pool), user.NewRepository(pool), session.NewRepository(pool), token.NewRepository(pool), auth.MustNewJWT[int64](strings.Repeat("s", 32)), time.Minute, time.Hour, 0)
+	container := newTestContainer(t, func(c *Container) {
+		c.DB = pool
+		c.Mail = outbox
+		c.MailTemplates = templates
+		c.Services = &Services{Account: service}
+		c.Config.Mail.FrontendURL = "https://app.example.com"
+	})
+
+	jobs := store.NewJobs(pool)
+	worker := jobs.Worker(container.Logger, queue.Queues{queue.DefaultQueue: 1})
+	registerJobs(worker, jobs, container)
+	ctx := t.Context()
+
+	registered, err := service.Register(ctx, "ada@example.com", "correct horse")
+	if err != nil {
+		t.Fatalf("Register() = %v", err)
+	}
+	// The registration's own event, out of the way.
+	eventstest.Dispatch(t, worker)
+	if err := queuetest.RunNext(t, worker, account.SubscriberWelcome); err != nil {
+		t.Fatalf("the welcome subscriber = %v", err)
+	}
+
+	// Asked three times in a row, in any letter case: the address is mailed
+	// once per interval. Three calls in a row span two of them at most.
+	for range 3 {
+		if err := service.RequestPasswordReset(ctx, " ADA@example.com"); err != nil {
+			t.Fatalf("RequestPasswordReset() = %v", err)
+		}
+	}
+	asked := queuetest.Enqueued[account.PasswordResetJob](t, pool, account.KindPasswordReset.Name)
+	if len(asked) == 0 || len(asked) > 2 || asked[0].Email != "ada@example.com" {
+		t.Fatalf("enqueued %+v, want one job per interval for ada@example.com", asked)
+	}
+	if sent := outbox.Sent().Subject("Reset your password"); len(sent) != 0 {
+		t.Fatalf("sent %+v inside the request, want the mail to wait for the worker", sent)
+	}
+
+	if err := queuetest.RunNext(t, worker, account.KindPasswordReset.Name); err != nil {
+		t.Fatalf("the reset job = %v", err)
+	}
+	resets := outbox.Sent().To("ada@example.com").Subject("Reset your password")
+	if len(resets) != 1 {
+		t.Fatalf("sent %+v, want one reset link to ada@example.com", outbox.Sent())
+	}
+	const link = "https://app.example.com/reset-password#token="
+	_, after, found := strings.Cut(resets[0].Text, link)
+	resetToken, _, _ := strings.Cut(after, "\n")
+	if !found || resetToken == "" || !strings.Contains(resets[0].HTML, link+resetToken) {
+		t.Fatalf("the reset mail = %+v, want the link to the frontend in the text and the HTML", resets[0])
+	}
+
+	// A password the policy refuses leaves the link usable.
+	if err := service.ResetPassword(ctx, resetToken, "short"); !errors.Is(err, password.ErrTooShort) {
+		t.Fatalf("ResetPassword() with a short password = %v, want password.ErrTooShort", err)
+	}
+	if err := service.ResetPassword(ctx, resetToken, "a brand new passphrase"); err != nil {
+		t.Fatalf("ResetPassword() = %v", err)
+	}
+
+	if _, err := service.Login(ctx, "ada@example.com", "correct horse"); !errors.Is(err, account.ErrInvalidCredentials) {
+		t.Errorf("Login() with the old password = %v, want ErrInvalidCredentials", err)
+	}
+	if _, err := service.Login(ctx, "ada@example.com", "a brand new passphrase"); err != nil {
+		t.Errorf("Login() with the new password = %v", err)
+	}
+	// The session from before the reset is over.
+	if _, err := service.Refresh(ctx, registered.Tokens.RefreshToken); !errors.Is(err, auth.ErrInvalidRefreshToken) {
+		t.Errorf("Refresh() of a session from before the reset = %v, want auth.ErrInvalidRefreshToken", err)
+	}
+	// The link worked once.
+	if err := service.ResetPassword(ctx, resetToken, "yet another passphrase"); !errors.Is(err, auth.ErrInvalidOneTimeToken) {
+		t.Errorf("ResetPassword() with a used link = %v, want auth.ErrInvalidOneTimeToken", err)
+	}
+
+	// One reset, one notice: the refused attempts published nothing.
+	if changed := eventstest.Published[account.PasswordChanged](t, pool, account.EventPasswordChanged); len(changed) != 1 || changed[0].Data.UserID != registered.User.ID {
+		t.Fatalf("published %+v, want one %s event for user %d", changed, account.EventPasswordChanged, registered.User.ID)
+	}
+	eventstest.Dispatch(t, worker)
+	if err := queuetest.RunNext(t, worker, account.SubscriberPasswordNotice); err != nil {
+		t.Fatalf("the password notice subscriber = %v", err)
+	}
+	if notices := outbox.Sent().To("ada@example.com").Subject("Your password was changed"); len(notices) != 1 {
+		t.Errorf("sent %+v, want one notice to ada@example.com", outbox.Sent())
+	}
+}
+
+// The job of an address nobody has ends without a mail and without an
+// error: there is nothing to retry and nobody to tell.
+func TestAResetForNobodyMailsNothing(t *testing.T) {
+	t.Parallel()
+	pool := pgtest.New(t, migrations.FS)
+	if err := queue.Install(t.Context(), pool); err != nil {
+		t.Fatalf("install the job queue: %v", err)
+	}
+
+	outbox := &mailtest.Sender{}
+	templates, err := mails.Load()
+	if err != nil {
+		t.Fatalf("load the mail templates: %v", err)
+	}
+	service := account.NewService(store.New(pool), user.NewRepository(pool), session.NewRepository(pool), token.NewRepository(pool), auth.MustNewJWT[int64](strings.Repeat("s", 32)), time.Minute, time.Hour, 0)
+	container := newTestContainer(t, func(c *Container) {
+		c.DB = pool
+		c.Mail = outbox
+		c.MailTemplates = templates
+		c.Services = &Services{Account: service}
+		c.Config.Mail.FrontendURL = "https://app.example.com"
+	})
+
+	jobs := store.NewJobs(pool)
+	worker := jobs.Worker(container.Logger, queue.Queues{queue.DefaultQueue: 1})
+	registerJobs(worker, jobs, container)
+
+	if err := service.RequestPasswordReset(t.Context(), "nobody@example.com"); err != nil {
+		t.Fatalf("RequestPasswordReset() = %v", err)
+	}
+	if err := queuetest.RunNext(t, worker, account.KindPasswordReset.Name); err != nil {
+		t.Fatalf("the reset job of an address nobody has = %v, want nil", err)
+	}
+	if sent := outbox.Sent(); len(sent) != 0 {
+		t.Errorf("sent %+v, want nothing", sent)
 	}
 }

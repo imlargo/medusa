@@ -42,3 +42,25 @@ func TestTheWelcomeMessageNamesTheAccount(t *testing.T) {
 		t.Errorf("Text = %q, want it to end with the layout's signature", msg.Text)
 	}
 }
+
+// The reset link is data in an href: html/template lets an http or https
+// link through as it is, fragment included.
+func TestTheResetMessageCarriesItsLink(t *testing.T) {
+	t.Parallel()
+	templates, err := mails.Load()
+	if err != nil {
+		t.Fatalf("Load() = %v", err)
+	}
+
+	const link = "https://app.example.com/reset-password#token=ABCDEFGHIJKLMNOPQRSTUVWX23"
+	msg, err := mails.PasswordReset.Render(templates, mails.PasswordResetData{Link: link, Minutes: 30})
+	if err != nil {
+		t.Fatalf("Render() = %v", err)
+	}
+	if !strings.Contains(msg.Text, "\n"+link+"\n") || !strings.Contains(msg.Text, "for 30 minutes") {
+		t.Errorf("Text = %q, want the link on a line of its own and how long it works", msg.Text)
+	}
+	if !strings.Contains(msg.HTML, `href="`+link+`"`) {
+		t.Errorf("HTML = %q, want the link in an href", msg.HTML)
+	}
+}

@@ -12,6 +12,8 @@ All notable changes to `github.com/imlargo/medusa/auth`. The format follows [Kee
 - The verifier's key set is fetched at the first token, kept for `DefaultKeySetTTL` (`WithKeySetTTL`), and fetched again for a `kid` it does not have at most once per `DefaultKeySetRefetchInterval` (`WithKeySetRefetchInterval`). A fetch that fails or returns no key leaves the keys held in use. `WithKeySetClient` takes any `HTTPClient`, such as the core's `*httpclient.Client`. Until a first key set is held, tokens fail with `ErrKeySetUnavailable` (503 `auth.key_set_unavailable`), and not with `ErrInvalidToken`, which tells a client to sign in again.
 - `ForAudience(audiences...)`: a `SignOption` that names who a token is for, which a `Verifier` built with `WithAudience` requires.
 - `SecretKey(secret)`: the shared secret of `NewJWT` as a `SigningKey`, for the move below.
+- `OneTimeTokens`: the tokens that travel in a link mailed to someone, such as a password reset, the verification of an address or an invitation. `NewOneTimeTokens(store, purpose, ttl)`, `Issue(ctx, subject)` returns the token to mail, and `Redeem(ctx, token)` returns the subject it was issued to, once. A token is random (130 bits) and stored by a hash that includes its purpose, so a token of one purpose does nothing for another. A subject has one token per purpose: issuing a new one voids the one before. A token that is unknown, expired, used or replaced is `ErrInvalidOneTimeToken` (400 `auth.invalid_one_time_token`).
+- `OneTimeTokenStore`, the two methods an application implements on its own database (`Replace`, `Take`), so that issuing and redeeming join the transaction of the writes around them. `Take` answers `ErrOneTimeTokenNotFound` for a hash it does not hold.
 
 ### Changed
 

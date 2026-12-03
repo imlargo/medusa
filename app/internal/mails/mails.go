@@ -28,10 +28,41 @@ var Welcome = mail.Template[WelcomeData]{
 	Sample: WelcomeData{Email: "ada@example.com"},
 }
 
+// PasswordResetData is what the password reset message says.
+type PasswordResetData struct {
+	// Link opens the page where the new password is chosen. It carries the
+	// token.
+	Link string
+	// Minutes is how long the link works.
+	Minutes int
+}
+
+// PasswordReset is sent when someone asks to reset the password of an
+// account.
+var PasswordReset = mail.Template[PasswordResetData]{
+	Name:   "password_reset",
+	Sample: PasswordResetData{Link: "https://app.example.com/reset-password#token=EXAMPLETOKENEXAMPLETOKEN23", Minutes: 30},
+}
+
+// PasswordChangedData is what the notice of a changed password says.
+type PasswordChangedData struct {
+	// Email is the address of the account.
+	Email string
+}
+
+// PasswordChanged is sent to the owner of an account after its password
+// was changed.
+var PasswordChanged = mail.Template[PasswordChangedData]{
+	Name:   "password_changed",
+	Sample: PasswordChangedData{Email: "ada@example.com"},
+}
+
 // declared lists every message. A template file that none of them names
 // keeps the app from starting.
 var declared = []mail.Declaration{
 	Welcome,
+	PasswordReset,
+	PasswordChanged,
 }
 
 // Load parses every template and renders each with its sample, so a

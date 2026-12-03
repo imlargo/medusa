@@ -34,6 +34,10 @@ var kindPurgeIdempotencyKeys = queue.Kind[struct{}]{Name: "idempotency.purge", T
 // runs at once.
 const workerConcurrency = 10
 
+// publicConcurrency is how many jobs of account.QueuePublic it runs at a
+// time. They are short: a lookup and a mail.
+const publicConcurrency = 2
+
 // NewWorker builds the process that runs queued jobs (cmd/worker): the same
 // dependencies as the API, with the queue's worker where the HTTP API is.
 // Any number of them can run; a job is claimed by one.
@@ -63,7 +67,7 @@ func NewWorker(ctx context.Context, name string) (*App, error) {
 	}
 
 	worker := jobs.Worker(container.Logger,
-		queue.Queues{queue.DefaultQueue: workerConcurrency},
+		queue.Queues{queue.DefaultQueue: workerConcurrency, account.QueuePublic: publicConcurrency},
 		queue.WithStopTimeout(cfg.Runtime.ShutdownTimeout),
 		// A job runs as the request that enqueued it: its logs carry that
 		// request's ID, and its handler sees that caller.
@@ -104,12 +108,19 @@ func NewWorker(ctx context.Context, name string) (*App, error) {
 	}, nil
 }
 
+// passwordResetPath is the page of the frontend that takes the token of a
+// reset link, from the fragment of its URL, and asks for the new password.
+const passwordResetPath = "/reset-password"
+
 // registerJobs installs every subscriber and the handler of every kind of
 // job, the way registerRoutes installs every route.
 func registerJobs(worker *queue.Worker, jobs *queue.Client, c *Container) {
 	subscribers := events.NewSubscribers(jobs)
 	events.Subscribe(subscribers, account.EventRegistered, account.SubscriberWelcome, account.Welcome(user.NewRepository(c.DB), c.Mail, c.MailTemplates))
+	events.Subscribe(subscribers, account.EventPasswordChanged, account.SubscriberPasswordNotice, account.PasswordNotice(user.NewRepository(c.DB), c.Mail, c.MailTemplates))
 	subscribers.Attach(worker)
+
+	account.KindPasswordReset.Register(worker, account.SendPasswordReset(c.Services.Account, c.Mail, c.MailTemplates, c.Config.Mail.FrontendURL+passwordResetPath))
 
 	// Daily, at a quiet hour. With CatchUp a deploy at that minute delays the
 	// run instead of skipping it; Coalesce keeps a backlog from repeating it.

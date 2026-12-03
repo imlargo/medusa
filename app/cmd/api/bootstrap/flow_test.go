@@ -13,11 +13,13 @@ import (
 	"github.com/imlargo/medusa/postgres/events/eventstest"
 	"github.com/imlargo/medusa/postgres/pgtest"
 	"github.com/imlargo/medusa/postgres/queue"
+	"github.com/imlargo/medusa/postgres/queue/queuetest"
 
 	"github.com/imlargo/medusa/app/internal/account"
 	"github.com/imlargo/medusa/app/internal/database/migrations"
 	"github.com/imlargo/medusa/app/internal/session"
 	"github.com/imlargo/medusa/app/internal/store"
+	"github.com/imlargo/medusa/app/internal/token"
 	"github.com/imlargo/medusa/app/internal/user"
 )
 
@@ -33,7 +35,7 @@ func TestAccountFlow(t *testing.T) {
 
 	router := newRouter(newTestContainer(t, func(c *Container) {
 		// No reuse grace: a second use of a refresh token is a stolen one.
-		service := account.NewService(store.New(pool), user.NewRepository(pool), session.NewRepository(pool), c.JWT, time.Minute, time.Hour, 0)
+		service := account.NewService(store.New(pool), user.NewRepository(pool), session.NewRepository(pool), token.NewRepository(pool), c.JWT, time.Minute, time.Hour, 0)
 		c.Handlers.Account = account.NewHandler(service)
 	}))
 
@@ -143,5 +145,26 @@ func TestAccountFlow(t *testing.T) {
 	}
 	if status, _ = send(http.MethodPost, "/v1/auth/refresh", `{"refresh_token":"`+refresh+`"}`, ""); status != http.StatusUnauthorized {
 		t.Errorf("refresh after logout = %d, want 401", status)
+	}
+
+	// Asking for a reset answers the same for an account and for nobody,
+	// and each becomes one job: the lookup is the job's.
+	for _, email := range []string{"ada@example.com", "nobody@example.com"} {
+		if status := sendNoBody(http.MethodPost, "/v1/auth/password/forgot", `{"email":"`+email+`"}`); status != http.StatusNoContent {
+			t.Errorf("forgot the password of %s = %d, want 204", email, status)
+		}
+	}
+	if asked := queuetest.Enqueued[account.PasswordResetJob](t, pool, account.KindPasswordReset.Name); len(asked) != 2 {
+		t.Errorf("enqueued %+v, want one reset job per address", asked)
+	}
+
+	// The policy is the client's to fix first; then the token decides.
+	status, body = send(http.MethodPost, "/v1/auth/password/reset", `{"token":"not-a-token","password":"short"}`, "")
+	if status != http.StatusBadRequest || body["code"] != password.ErrTooShort.Code() {
+		t.Errorf("reset with a short password = %d %v, want 400 %s", status, body, password.ErrTooShort.Code())
+	}
+	status, body = send(http.MethodPost, "/v1/auth/password/reset", `{"token":"not-a-token","password":"a brand new passphrase"}`, "")
+	if status != http.StatusBadRequest || body["code"] != auth.ErrInvalidOneTimeToken.Code() {
+		t.Errorf("reset with an unknown token = %d %v, want 400 %s", status, body, auth.ErrInvalidOneTimeToken.Code())
 	}
 }

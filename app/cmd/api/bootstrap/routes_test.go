@@ -266,7 +266,7 @@ func TestTheContractDocumentsTheRoutesAndTheirSecurity(t *testing.T) {
 	}
 	document := rec.Body.String()
 
-	for _, path := range []string{"/v1/auth/register", "/v1/auth/login", "/v1/auth/refresh", "/v1/auth/logout", "/v1/auth/user", "/v1/events", "/v1/events/publish"} {
+	for _, path := range []string{"/v1/auth/register", "/v1/auth/login", "/v1/auth/refresh", "/v1/auth/logout", "/v1/auth/password/forgot", "/v1/auth/password/reset", "/v1/auth/user", "/v1/events", "/v1/events/publish"} {
 		if !strings.Contains(document, `"`+path+`"`) {
 			t.Errorf("the document does not list %s", path)
 		}

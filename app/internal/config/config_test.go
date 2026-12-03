@@ -15,9 +15,11 @@ func validEnv(t *testing.T) {
 	t.Helper()
 	t.Setenv(envDatabaseURL, "postgres://user:pass@localhost:5432/medusa")
 	t.Setenv(envJWTSecret, strings.Repeat("s", minJWTSecretLength))
-	// Production does not start without a mail server.
+	// Only development starts without a mail server.
 	t.Setenv(envMailURL, "smtp://localhost:1025")
 	t.Setenv(envMailFrom, "no-reply@example.com")
+	// Nor with links that would carry a token over plain http.
+	t.Setenv(envFrontendURL, "https://app.example.com")
 }
 
 // The secret the config refuses outside development is the one .env.example
@@ -183,6 +185,31 @@ func TestLoadErrors(t *testing.T) {
 			name:    "mail in the clear in staging",
 			env:     map[string]string{envAppEnv: "staging", envMailWithoutTLS: "true"},
 			wantErr: envMailWithoutTLS + ": mail cannot be sent in the clear",
+		},
+		{
+			name:    "a frontend that is not a URL",
+			env:     map[string]string{envFrontendURL: "app.example.com"},
+			wantErr: envFrontendURL + ": must be an http or https URL",
+		},
+		{
+			name:    "staging without a mail server",
+			env:     map[string]string{envAppEnv: "staging", envMailURL: ""},
+			wantErr: envMailURL + ": required in staging",
+		},
+		{
+			name:    "a frontend with an empty query",
+			env:     map[string]string{envFrontendURL: "https://app.example.com?"},
+			wantErr: envFrontendURL + ": must have no credentials, no query",
+		},
+		{
+			name:    "a frontend with a query",
+			env:     map[string]string{envFrontendURL: "https://app.example.com/?next=x"},
+			wantErr: envFrontendURL + ": must have no credentials, no query",
+		},
+		{
+			name:    "a frontend over plain http in production",
+			env:     map[string]string{envAppEnv: "production", envFrontendURL: "http://app.example.com"},
+			wantErr: envFrontendURL + ": must be an https URL",
 		},
 		{
 			name:    "mail server without a sender",

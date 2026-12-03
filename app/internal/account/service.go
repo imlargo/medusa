@@ -5,6 +5,7 @@ package account
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strconv"
 	"time"
 
@@ -12,11 +13,28 @@ import (
 	"github.com/imlargo/medusa/auth"
 	"github.com/imlargo/medusa/auth/password"
 	"github.com/imlargo/medusa/postgres"
+	"github.com/imlargo/medusa/postgres/queue"
 	"github.com/imlargo/medusa/redis"
 
 	"github.com/imlargo/medusa/app/internal/session"
 	"github.com/imlargo/medusa/app/internal/store"
+	"github.com/imlargo/medusa/app/internal/token"
 	"github.com/imlargo/medusa/app/internal/user"
+)
+
+const (
+	// PasswordResetTTL is how long the link of a password reset works.
+	PasswordResetTTL = 30 * time.Minute
+
+	// passwordResetInterval is how often one address can be sent a reset.
+	// Asking again inside it sends nothing, so the endpoint cannot be used
+	// to fill someone's inbox, or to keep voiding the link its owner was
+	// just sent.
+	passwordResetInterval = 5 * time.Minute
+
+	// purposePasswordReset is what a reset token is for. A token of another
+	// purpose in the same table resets no password.
+	purposePasswordReset = "password.reset"
 )
 
 // Session is what a successful registration or login returns.
@@ -36,6 +54,8 @@ type Service struct {
 	store     *store.Store
 	users     *user.Repository
 	sessions  *session.Repository
+	oneTime   *token.Repository
+	resets    *auth.OneTimeTokens
 	passwords *password.Hasher
 	tokens    *auth.JWT[int64]
 	refresher *auth.Refresher
@@ -63,11 +83,16 @@ func WithUserCache(cache *redis.Cache[user.User]) Option {
 // reuseGrace is how long after its first use a refresh token is still
 // accepted, for clients that refresh from several requests at once. Zero
 // treats every second use as a stolen token.
-func NewService(store *store.Store, users *user.Repository, sessions *session.Repository, tokens *auth.JWT[int64], accessTTL, refreshTTL, reuseGrace time.Duration, opts ...Option) *Service {
+//
+// oneTime keeps the tokens of the links the account mails, such as a
+// password reset.
+func NewService(store *store.Store, users *user.Repository, sessions *session.Repository, oneTime *token.Repository, tokens *auth.JWT[int64], accessTTL, refreshTTL, reuseGrace time.Duration, opts ...Option) *Service {
 	s := &Service{
 		store:     store,
 		users:     users,
 		sessions:  sessions,
+		oneTime:   oneTime,
+		resets:    auth.NewOneTimeTokens(oneTime, purposePasswordReset, PasswordResetTTL),
 		passwords: password.New(),
 		tokens:    tokens,
 		refresher: auth.NewRefresher(sessions, refreshTTL, auth.WithReuseGrace(reuseGrace)),
@@ -83,13 +108,9 @@ func NewService(store *store.Store, users *user.Repository, sessions *session.Re
 // user.ErrEmailTaken; a password the policy rejects is password.ErrTooShort
 // or password.ErrTooLong.
 func (s *Service) Register(ctx context.Context, email, plain string) (*Session, error) {
-	hash, err := s.passwords.Hash(ctx, plain)
+	hash, err := s.hash(ctx, plain)
 	if err != nil {
-		// The policy's own errors go to the client as they are.
-		if _, declared := errors.AsType[*apperr.Error](err); declared {
-			return nil, err
-		}
-		return nil, ErrPasswordHashFailed.WithCause(err)
+		return nil, err
 	}
 
 	// The unique email constraint decides, so two concurrent registrations of
@@ -175,9 +196,94 @@ func (s *Service) Logout(ctx context.Context, refreshToken string) error {
 	return s.refresher.Revoke(ctx, refreshToken)
 }
 
-// PurgeExpiredSessions deletes refresh tokens whose time has passed.
+// RequestPasswordReset has a reset link mailed to email, if it is the
+// address of an account. It answers the same either way and does the same
+// work, so neither the answer nor the time it takes says which addresses
+// have accounts: the lookup happens in the job, away from the request.
+//
+// An address is sent one link every five minutes; asking again sooner does
+// nothing.
+func (s *Service) RequestPasswordReset(ctx context.Context, email string) error {
+	email = user.NormalizeEmail(email)
+	slot := time.Now().Truncate(passwordResetInterval).Unix()
+	key := fmt.Sprintf("%s:%s:%d", KindPasswordReset.Name, email, slot)
+	return s.store.Enqueue(ctx, KindPasswordReset, PasswordResetJob{Email: email}, queue.Unique(key))
+}
+
+// IssuePasswordReset returns the account with email and the token of a new
+// reset link for it, and voids the link it was sent before. An address with
+// no account is user.ErrNotFound.
+func (s *Service) IssuePasswordReset(ctx context.Context, email string) (*user.User, string, error) {
+	found, err := s.users.GetByEmail(ctx, email)
+	if err != nil {
+		return nil, "", err
+	}
+	resetToken, err := s.resets.Issue(ctx, strconv.FormatInt(found.ID, 10))
+	if err != nil {
+		return nil, "", err
+	}
+	return found, resetToken, nil
+}
+
+// ResetPassword sets the password of the account a reset link was mailed
+// to, and signs it out everywhere: whoever knew the old password, or held a
+// session of the account, is out. A token that is unknown, expired, used or
+// replaced by a newer link is auth.ErrInvalidOneTimeToken; a password the
+// policy rejects is the policy's error, and leaves the link usable.
+//
+// Access tokens already issued keep working until they expire, which is why
+// they are short-lived.
+func (s *Service) ResetPassword(ctx context.Context, resetToken, plain string) error {
+	// Before the transaction: hashing takes long on purpose.
+	hash, err := s.hash(ctx, plain)
+	if err != nil {
+		return err
+	}
+
+	// One transaction: the link is used up exactly when the password
+	// changed, and the notice is published exactly when it did.
+	return s.store.WithTx(ctx, func(ctx context.Context) error {
+		subject, err := s.resets.Redeem(ctx, resetToken)
+		if err != nil {
+			return err
+		}
+		userID, err := strconv.ParseInt(subject, 10, 64)
+		if err != nil {
+			return fmt.Errorf("reset password: the token's subject is not a user ID: %w", err)
+		}
+
+		if err := s.users.SetPassword(ctx, userID, hash); err != nil {
+			return err
+		}
+		if err := s.sessions.RevokeUser(ctx, userID); err != nil {
+			return err
+		}
+		s.forgetUser(ctx, userID)
+		return s.store.Publish(ctx, EventPasswordChanged, PasswordChanged{UserID: userID})
+	})
+}
+
+// hash applies the password policy to plain and hashes it. The policy's
+// errors go to the client as they are.
+func (s *Service) hash(ctx context.Context, plain string) (string, error) {
+	hash, err := s.passwords.Hash(ctx, plain)
+	if err != nil {
+		if _, declared := errors.AsType[*apperr.Error](err); declared {
+			return "", err
+		}
+		return "", ErrPasswordHashFailed.WithCause(err)
+	}
+	return hash, nil
+}
+
+// PurgeExpiredSessions deletes the refresh tokens and the one-time tokens
+// whose time has passed. Both are already refused; this gives their space
+// back.
 func (s *Service) PurgeExpiredSessions(ctx context.Context) error {
-	_, err := s.sessions.DeleteExpired(ctx)
+	if _, err := s.sessions.DeleteExpired(ctx); err != nil {
+		return err
+	}
+	_, err := s.oneTime.DeleteExpired(ctx)
 	return err
 }
 
