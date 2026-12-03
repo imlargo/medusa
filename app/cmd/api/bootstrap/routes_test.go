@@ -46,7 +46,7 @@ func newTestContainer(t *testing.T, mutate func(*Container)) *Container {
 
 	c.Handlers = &Handlers{
 		Health: health.NewHandler(c.HealthService),
-		Events: events.NewHandler(c.Events, c.EventsLifecycle, c.JWT),
+		Events: events.NewHandler(c.Events, c.EventsLifecycle, c.JWT, c.streamTickets(), time.Minute),
 	}
 
 	if mutate != nil {

@@ -7,6 +7,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 
+	"github.com/imlargo/medusa"
 	"github.com/imlargo/medusa/api"
 	"github.com/imlargo/medusa/auth"
 	"github.com/imlargo/medusa/auth/password"
@@ -193,13 +194,21 @@ func registerEventRoutes(g apiGroups, c *Container) {
 	h := c.Handlers.Events
 
 	// The stream is a plain Gin handler: it never finishes, and it
-	// authenticates itself, because the sse Authorizer reads the token off
-	// the raw request to both identify the caller and scope their topics.
-	// Hence public here, not unauthenticated. Document lists it.
+	// authenticates itself, because it takes a ticket as well as the access
+	// token and ends when the credential does. Hence public here, not
+	// unauthenticated. Document lists it.
 	g.public.Router().GET("/events", h.Stream())
 	api.Document(g.public, http.MethodGet, "/events",
 		api.Summary("Stream of the signed-in user's events"),
-		api.Description("Server-sent events. Send the access token as a Bearer header, or as the access_token query parameter where headers cannot be set."),
+		api.Description("Server-sent events. Send the access token as a Bearer header, or, where headers cannot be set (a browser's EventSource), a ticket from POST /v1/events/ticket as the ticket query parameter. A ticket opens one stream: to reconnect, get a new ticket and send the id of the last event received as the last_event_id query parameter. An access token in the URL is not accepted."),
+		api.Errors(medusa.ErrMissingCredentials, medusa.ErrMalformedCredentials, auth.ErrInvalidToken, auth.ErrInvalidTicket),
+	)
+
+	api.Post(g.protected, "/events/ticket", h.Ticket,
+		api.Summary("Get a ticket that opens one stream"),
+		api.Description("For clients that cannot send the Authorization header when they open the stream. The ticket works once and for a few seconds. Do not send an Idempotency-Key: every request gets a new ticket."),
+		api.Status(http.StatusCreated),
+		api.Errors(auth.ErrInvalidToken, events.ErrUsersOnly, events.ErrTicketWithIdempotencyKey),
 	)
 
 	api.Post(g.protected, "/events/publish", h.Publish,
