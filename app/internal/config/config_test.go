@@ -716,8 +716,12 @@ func TestTheSocketBackplane(t *testing.T) {
 	}
 
 	t.Setenv(envSocketBackplane, SocketBackplanePostgres)
-	if cfg, err = Load(); err != nil || cfg.Runtime.SocketBackplane != SocketBackplanePostgres {
-		t.Errorf("Load() with postgres = %q, %v", cfg.Runtime.SocketBackplane, err)
+	cfg, err = Load()
+	if err != nil {
+		t.Fatalf("Load() with postgres = %v", err)
+	}
+	if cfg.Runtime.SocketBackplane != SocketBackplanePostgres {
+		t.Errorf("the socket backplane is %q, want %q", cfg.Runtime.SocketBackplane, SocketBackplanePostgres)
 	}
 
 	t.Setenv(envSocketBackplane, "kafka")

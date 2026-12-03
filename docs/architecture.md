@@ -69,7 +69,7 @@ flowchart TD
    - the JWT signer
    - Redis (optional, pinged)
    - the SSE broker, on a Redis stream when Redis is configured
-   - the websocket hub, with its backplane: Redis when it is configured, Postgres with `SOCKET_BACKPLANE=postgres`
+   - the websocket hub, with its backplane: Postgres with `SOCKET_BACKPLANE=postgres`, otherwise Redis when it is configured
    - object storage (optional, bucket checked)
    - Prometheus metrics
    - the rate limiter

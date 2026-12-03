@@ -447,10 +447,19 @@ func TestStopWaitsForTheHandlerThatIsRunning(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	free := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(func() {
+		free()
+		stop()
+	})
 	if err := plane.Publish(t.Context(), "one", []byte("slow")); err != nil {
 		t.Fatal(err)
 	}
-	<-running
+	select {
+	case <-running:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the handler never ran")
+	}
 
 	stopped := make(chan struct{})
 	go func() {
@@ -462,8 +471,12 @@ func TestStopWaitsForTheHandlerThatIsRunning(t *testing.T) {
 		t.Fatal("stop returned while the handler was running")
 	case <-time.After(100 * time.Millisecond):
 	}
-	close(release)
-	<-stopped
+	free()
+	select {
+	case <-stopped:
+	case <-time.After(10 * time.Second):
+		t.Fatal("stop did not return after the handler did")
+	}
 	if !finished.Load() {
 		t.Error("stop returned before the handler did")
 	}
