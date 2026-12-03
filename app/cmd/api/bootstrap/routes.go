@@ -35,6 +35,13 @@ type apiGroups struct {
 
 // newRouter builds the Gin engine: router mode, global middleware and routes.
 func newRouter(c *Container) *gin.Engine {
+	router, _ := newRouterAndContract(c)
+	return router
+}
+
+// newRouterAndContract is newRouter, and the contract the routes were
+// registered on: its OpenAPI document.
+func newRouterAndContract(c *Container) (*gin.Engine, *api.API) {
 	gin.SetMode(ginMode(c))
 
 	router := gin.New()
@@ -61,9 +68,7 @@ func newRouter(c *Container) *gin.Engine {
 	// access log line carries the trace.
 	router.Use(tracing.Middleware(c.serviceName), accessLogMiddleware(c.Logger))
 
-	registerRoutes(router, c)
-
-	return router
+	return router, registerRoutes(router, c)
 }
 
 // ginMode maps the deployment environment onto Gin's own mode. Release mode
@@ -75,14 +80,15 @@ func ginMode(c *Container) string {
 	return gin.DebugMode
 }
 
-// registerRoutes installs the global middleware and every route of the API.
+// registerRoutes installs the global middleware and every route of the API,
+// and returns the contract they are in.
 //
 // Middleware order matters: the request ID comes first so everything downstream
 // can log it, CORS runs before any middleware that may abort so preflight
 // responses keep their headers, and metrics wrap the rest to measure the real
 // end-to-end latency of a request. Recover comes last, so a panic still
 // reaches the access log and the metrics as a 500.
-func registerRoutes(router *gin.Engine, c *Container) {
+func registerRoutes(router *gin.Engine, c *Container) *api.API {
 	router.Use(
 		middleware.RequestID(),
 		middleware.SecureHeaders(),
@@ -142,6 +148,8 @@ func registerRoutes(router *gin.Engine, c *Container) {
 
 	registerAccountRoutes(groups, c)
 	registerEventRoutes(groups, c)
+
+	return contract
 }
 
 // idempotencyCaller scopes an Idempotency-Key to the signed-in user: two users

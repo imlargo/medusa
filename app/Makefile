@@ -1,4 +1,4 @@
-.PHONY: up down dev run worker migrate test vet build sqlc clean
+.PHONY: up down dev run worker migrate openapi test vet build sqlc clean
 
 # Code generators run from pinned images, so the generated code does not
 # depend on what is installed on the machine that ran them.
@@ -29,6 +29,12 @@ worker:
 # Applies pending migrations to DATABASE_URL.
 migrate:
 	go run ./cmd/migrate
+
+# Writes the OpenAPI document to openapi.json, built from the routes without
+# starting the API. The file is not committed: CI builds its own to compare a
+# pull request with its base.
+openapi:
+	go run ./cmd/openapi > openapi.json
 
 test:
 	go test ./...

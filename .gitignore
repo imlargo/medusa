@@ -42,3 +42,6 @@ logs
 
 # Generated binaries
 main
+
+# Written by `make openapi` in app/.
+/app/openapi.json
