@@ -4,6 +4,11 @@ All notable changes to `github.com/imlargo/medusa/postgres`. The format follows 
 
 ## [Unreleased]
 
+### Added
+
+- `queue.FailedJob.Steps` and `queue.ActiveJob.Steps`: the names of the steps a job finished (`queue.Step`), sorted. `queueadmin` lists them in `/failed` and `/jobs` as `steps`, and its page shows them.
+- `queueadmin`: `POST /jobs/{id}/retry?from=start` retries a failed job with `RetryFromStart`, which forgets its finished steps. The page offers it for a failed job that has steps, and its confirmation for a plain retry now says the job goes on after them.
+
 ## [0.9.0] - 2026-12-03
 
 ### Added
