@@ -411,6 +411,8 @@ func (s *Service) reauthenticate(ctx context.Context, userID int64, plain string
 			return nil, err
 		}
 		if !allowed {
+			// As long as a comparison, like a refused sign-in.
+			_, _, _ = s.passwords.Verify(plain, "")
 			return nil, ErrWrongPassword.WithCause(errSlowed)
 		}
 	}
