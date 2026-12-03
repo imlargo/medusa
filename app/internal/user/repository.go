@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/jackc/pgx/v5/pgtype"
+
 	"github.com/imlargo/medusa/postgres"
 
 	"github.com/imlargo/medusa/app/internal/user/internal/db"
@@ -72,6 +74,54 @@ func (r *Repository) ReplacePassword(ctx context.Context, id int64, oldHash, new
 	return replaced == 1, nil
 }
 
+// SetPendingEmail records the address the account asked to change to. An
+// empty one forgets the change that was waiting. It does not look for
+// another account with the address: ApplyPendingEmail is where that is
+// decided.
+func (r *Repository) SetPendingEmail(ctx context.Context, id int64, email string) error {
+	email = NormalizeEmail(email)
+	pending := pgtype.Text{String: email, Valid: email != ""}
+	if err := r.queries(ctx).SetUserPendingEmail(ctx, db.SetUserPendingEmailParams{ID: id, PendingEmail: pending}); err != nil {
+		return classify("set user pending email", err)
+	}
+	return nil
+}
+
+// RequestPendingEmail records the address the account asked to change to,
+// if passwordHash is still the stored hash of its password, and reports
+// whether it was: a caller who proved to know a password asks with that
+// one, not after a reset replaced it and dropped what was waiting.
+func (r *Repository) RequestPendingEmail(ctx context.Context, id int64, passwordHash, email string) (bool, error) {
+	pending := pgtype.Text{String: NormalizeEmail(email), Valid: true}
+	requested, err := r.queries(ctx).RequestUserPendingEmail(ctx, db.RequestUserPendingEmailParams{ID: id, Password: passwordHash, PendingEmail: pending})
+	if err != nil {
+		return false, classify("request user pending email", err)
+	}
+	return requested == 1, nil
+}
+
+// Settled returns the account with id as it is once every write of it that
+// is in progress has finished: it waits for them. For a decision that a
+// change being committed right now would make wrong.
+func (r *Repository) Settled(ctx context.Context, id int64) (*User, error) {
+	row, err := r.queries(ctx).GetSettledUser(ctx, id)
+	if err != nil {
+		return nil, classify("get settled user", err)
+	}
+	return toUser(row), nil
+}
+
+// ApplyPendingEmail makes email the account's address, verified, if it is
+// the one the account is waiting on, and reports whether it was. An address
+// another account took meanwhile is ErrEmailTaken.
+func (r *Repository) ApplyPendingEmail(ctx context.Context, id int64, email string) (bool, error) {
+	applied, err := r.queries(ctx).ApplyUserPendingEmail(ctx, db.ApplyUserPendingEmailParams{ID: id, PendingEmail: NormalizeEmail(email)})
+	if err != nil {
+		return false, classify("apply user pending email", err)
+	}
+	return applied == 1, nil
+}
+
 // PasswordIs reports whether passwordHash is still the stored hash of the
 // account. It waits for a transaction that is replacing the password, so
 // the answer is about the password that stays. A session created for a
@@ -108,6 +158,8 @@ func toUser(row db.User) *User {
 		UpdatedAt: row.UpdatedAt.Time,
 		Email:     row.Email,
 		Password:  row.Password,
+
+		PendingEmail: row.PendingEmail.String,
 	}
 	if row.EmailVerifiedAt.Valid {
 		u.EmailVerifiedAt = &row.EmailVerifiedAt.Time

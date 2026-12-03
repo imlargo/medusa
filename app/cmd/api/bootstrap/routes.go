@@ -37,6 +37,11 @@ type apiGroups struct {
 	// verified is protected, and also requires the account's email address
 	// to be verified: it answers 403 account.email_not_verified otherwise.
 	verified *api.Group
+	// sensitive is protected, for the routes whose body carries a password.
+	// It does not run the idempotency middleware, which keeps a hash of the
+	// body of every request sent with a key: a plain hash of a password
+	// would sit in a table for a day.
+	sensitive *api.Group
 }
 
 // requireVerifiedEmail lets a request through only if the signed-in account
@@ -198,6 +203,7 @@ func registerRoutes(router *gin.Engine, c *Container) *api.API {
 		// shows for it are one declaration.
 		protected: contract.Group(v1, api.Secured(api.BearerAuth, guards...)),
 		verified:  contract.Group(v1, api.Secured(api.BearerAuth, verifiedGuards...)),
+		sensitive: contract.Group(v1, api.Secured(api.BearerAuth, auth.Middleware(c.JWT))),
 	}
 
 	registerAccountRoutes(groups, c)
@@ -283,6 +289,25 @@ func registerAccountRoutes(g apiGroups, c *Container) {
 		api.Summary("Send the verification link again"),
 		api.Description("Mails a new link to the signed-in account's address, which voids the one before. At most one every five minutes; nothing is sent to an address that is already verified."),
 		api.Errors(auth.ErrInvalidToken),
+	)
+
+	api.Post(g.sensitive, "/auth/password/change", h.ChangePassword,
+		api.Summary("Change the password"),
+		api.Description("Replaces the password of the signed-in account, which has to send the current one, and signs it out on every other device. The owner is told by mail. Do not send an Idempotency-Key."),
+		api.Errors(auth.ErrInvalidToken, account.ErrWrongPassword, account.ErrCurrentSessionUnknown, account.ErrIdempotencyKeyWithPassword, password.ErrTooShort, password.ErrTooLong, user.ErrNotFound),
+	)
+	api.Post(g.sensitive, "/auth/email/change", h.ChangeEmail,
+		api.Summary("Ask to change the email address"),
+		api.Description("Mails a link to the new address. The account keeps its address until the link is followed. Asking again replaces the address that was waiting and voids its link; an account can ask once every five minutes. Do not send an Idempotency-Key."),
+		api.Errors(auth.ErrInvalidToken, account.ErrWrongPassword, account.ErrEmailChangeTooSoon, account.ErrIdempotencyKeyWithPassword, user.ErrEmailTaken, user.ErrNotFound),
+	)
+	// Not public, unlike the verification: the token says which address,
+	// the session says which account. Someone who only reads the new
+	// mailbox changes nothing.
+	api.Post(g.protected, "/auth/email/change/confirm", h.ConfirmEmailChange,
+		api.Summary("Confirm the new email address"),
+		api.Description("Gives the signed-in account the address the link was mailed to, verified, with the token of the link. The old address is told by mail. The token works once, and only while the account still waits on that address."),
+		api.Errors(auth.ErrInvalidToken, auth.ErrInvalidOneTimeToken, user.ErrEmailTaken, user.ErrNotFound),
 	)
 
 	api.Get(g.protected, "/auth/user", h.Me,

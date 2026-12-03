@@ -4,6 +4,8 @@ package account
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"strconv"
@@ -48,6 +50,20 @@ const (
 
 	// purposeEmailVerification is what a verification token is for.
 	purposeEmailVerification = "email.verify"
+
+	// EmailChangeTTL is how long the link that confirms a new address
+	// works. The link alone changes nothing: confirming also takes a
+	// session of the account.
+	EmailChangeTTL = time.Hour
+
+	// emailChangeInterval is the least time between two requests of an
+	// account to change its address. Each mails an address that is not the
+	// account's, so without it an account is a way to write to anyone.
+	emailChangeInterval = 5 * time.Minute
+
+	// purposeEmailChange starts what the token of a change of address is
+	// for. The address follows it: see emailChanges.
+	purposeEmailChange = "email.change"
 )
 
 // Session is what a successful registration or login returns.
@@ -81,6 +97,9 @@ type Service struct {
 	// logins slows the sign-ins of an account after several failed. nil
 	// counts nothing.
 	logins *throttle.Throttle
+
+	// now is the clock that spaces what an account may ask for again.
+	now func() time.Time
 }
 
 // Option configures a Service.
@@ -99,6 +118,13 @@ func WithUserCache(cache *redis.Cache[user.User]) Option {
 // under.
 func WithLoginThrottle(logins *throttle.Throttle) Option {
 	return func(s *Service) { s.logins = logins }
+}
+
+// WithClock replaces the clock that spaces the mails an account or an
+// address can ask for (a reset, a verification, a change of address), which
+// is time.Now. For tests that ask twice.
+func WithClock(now func() time.Time) Option {
+	return func(s *Service) { s.now = now }
 }
 
 // NewService signs access tokens with tokens, valid for accessTTL, and
@@ -121,6 +147,7 @@ func NewService(store *store.Store, users *user.Repository, sessions *session.Re
 		resets:    auth.NewOneTimeTokens(oneTime, purposePasswordReset, PasswordResetTTL),
 		verifies:  auth.NewOneTimeTokens(oneTime, purposeEmailVerification, EmailVerificationTTL),
 		passwords: password.New(),
+		now:       time.Now,
 		tokens:    tokens,
 		refresher: auth.NewRefresher(sessions, refreshTTL, auth.WithReuseGrace(reuseGrace)),
 		accessTTL: accessTTL,
@@ -292,7 +319,7 @@ func (s *Service) Logout(ctx context.Context, refreshToken string) error {
 // nothing.
 func (s *Service) RequestPasswordReset(ctx context.Context, email string) error {
 	email = user.NormalizeEmail(email)
-	slot := time.Now().Truncate(passwordResetInterval).Unix()
+	slot := s.now().Truncate(passwordResetInterval).Unix()
 	key := fmt.Sprintf("%s:%s:%d", KindPasswordReset.Name, email, slot)
 	return s.store.Enqueue(ctx, KindPasswordReset, PasswordResetJob{Email: email}, queue.Unique(key))
 }
@@ -305,9 +332,26 @@ func (s *Service) IssuePasswordReset(ctx context.Context, email string) (*user.U
 	if err != nil {
 		return nil, "", err
 	}
-	resetToken, err := s.resets.Issue(ctx, strconv.FormatInt(found.ID, 10))
+	subject := strconv.FormatInt(found.ID, 10)
+	resetToken, err := s.resets.Issue(ctx, subject)
 	if err != nil {
 		return nil, "", err
+	}
+
+	// The address may have stopped being the account's since it was read:
+	// a change of address voids the reset links of the account, and this
+	// one was stored after that. Read behind a change in progress, the
+	// account says whether the link may still go to this address.
+	current, err := s.users.Settled(ctx, found.ID)
+	if err != nil {
+		// Also an account deleted meanwhile: its tokens went with it.
+		return nil, "", err
+	}
+	if current.Email != found.Email {
+		if err := s.resets.Void(ctx, subject); err != nil {
+			return nil, "", err
+		}
+		return nil, "", user.ErrNotFound
 	}
 	return found, resetToken, nil
 }
@@ -345,19 +389,240 @@ func (s *Service) ResetPassword(ctx context.Context, resetToken, plain string) e
 		if err := s.sessions.RevokeUser(ctx, userID); err != nil {
 			return err
 		}
+		// A change of address asked for with the old password is not the
+		// owner's to confirm any more.
+		if err := s.users.SetPendingEmail(ctx, userID, ""); err != nil {
+			return err
+		}
+		owner, err := s.users.Get(ctx, userID)
+		if err != nil {
+			return err
+		}
 		if s.logins != nil {
 			// The owner proved the address is theirs: the wait someone's
 			// guesses left on the account is not theirs to sit through.
-			owner, err := s.users.Get(ctx, userID)
-			if err != nil {
-				return err
-			}
 			if err := s.logins.Succeeded(ctx, owner.Email); err != nil {
 				return err
 			}
 		}
 		s.forgetUser(ctx, userID)
-		return s.store.Publish(ctx, EventPasswordChanged, PasswordChanged{UserID: userID})
+		return s.store.Publish(ctx, EventPasswordChanged, PasswordChanged{UserID: userID, Email: owner.Email})
+	})
+}
+
+// reauthenticate returns the account of a signed-in caller who also knows
+// its password, or ErrWrongPassword. An access token alone does not change
+// what takes the account over: it may have been stolen.
+//
+// The guesses count with the failed sign-ins of the account, so a stolen
+// token does not try passwords faster than a stranger.
+func (s *Service) reauthenticate(ctx context.Context, userID int64, plain string) (*user.User, error) {
+	found, err := s.users.Get(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+
+	if s.logins != nil {
+		allowed, err := s.logins.Attempt(ctx, found.Email)
+		if err != nil {
+			return nil, err
+		}
+		if !allowed {
+			// As long as a comparison, like a refused sign-in.
+			_, _, _ = s.passwords.Verify(plain, "")
+			return nil, ErrWrongPassword.WithCause(errSlowed)
+		}
+	}
+
+	ok, _, err := s.passwords.Verify(plain, found.Password)
+	if err != nil {
+		return nil, ErrPasswordHashFailed.WithCause(err)
+	}
+	if !ok {
+		return nil, ErrWrongPassword
+	}
+
+	if s.logins != nil {
+		// Like a sign-in: a request that ends here still clears the count.
+		_ = s.logins.Succeeded(context.WithoutCancel(ctx), found.Email)
+	}
+	return found, nil
+}
+
+// ChangePassword replaces the password of a signed-in account that knows
+// the current one, and signs it out everywhere but in the session of the
+// request, current. A wrong current password is ErrWrongPassword; a new one
+// the policy rejects is password.ErrTooShort, ErrTooLong or ErrBreached.
+func (s *Service) ChangePassword(ctx context.Context, userID int64, current, currentPassword, newPassword string) error {
+	if current == "" {
+		// Without it the caller's own session would end with the others.
+		return ErrCurrentSessionUnknown
+	}
+	found, err := s.reauthenticate(ctx, userID, currentPassword)
+	if err != nil {
+		return err
+	}
+	// Before the transaction: hashing takes long on purpose.
+	hash, err := s.hash(ctx, newPassword)
+	if err != nil {
+		return err
+	}
+
+	return s.store.WithTx(ctx, func(ctx context.Context) error {
+		replaced, err := s.users.ReplacePassword(ctx, userID, found.Password, hash)
+		if err != nil {
+			return err
+		}
+		if !replaced {
+			// Replaced by someone else since it was checked above: what the
+			// caller proved to know is no longer the password.
+			return ErrWrongPassword
+		}
+		if err := s.sessions.RevokeOthers(ctx, userID, current); err != nil {
+			if errors.Is(err, session.ErrNotFound) {
+				// The session of the token ended since it was signed.
+				return ErrCurrentSessionUnknown.WithCause(err)
+			}
+			return err
+		}
+		if err := s.users.SetPendingEmail(ctx, userID, ""); err != nil {
+			return err
+		}
+		s.forgetUser(ctx, userID)
+		return s.store.Publish(ctx, EventPasswordChanged, PasswordChanged{UserID: userID, Email: found.Email, SignedIn: true})
+	})
+}
+
+// emailChanges are the tokens of a change to email. The address is part of
+// their purpose, so a token only confirms the address it was mailed to: the
+// link sent to one address is worth nothing once the account waits on
+// another.
+func (s *Service) emailChanges(email string) *auth.OneTimeTokens {
+	address := sha256.Sum256([]byte(user.NormalizeEmail(email)))
+	return auth.NewOneTimeTokens(s.oneTime, purposeEmailChange+":"+hex.EncodeToString(address[:]), EmailChangeTTL)
+}
+
+// RequestEmailChange starts the change of a signed-in account's address to
+// email, for a caller who knows the password: the address is kept as
+// pending and a link is mailed to it. The account keeps its address until
+// the link is followed (ConfirmEmailChange). Asking again replaces the
+// pending address, and the link sent to the one before confirms nothing.
+//
+// A wrong password is ErrWrongPassword. An address another account uses,
+// or the account's own, is user.ErrEmailTaken: the caller is signed in and
+// knows the password, and registration answers the same about an address.
+// A second request within emailChangeInterval is ErrEmailChangeTooSoon.
+func (s *Service) RequestEmailChange(ctx context.Context, userID int64, currentPassword, email string) error {
+	found, err := s.reauthenticate(ctx, userID, currentPassword)
+	if err != nil {
+		return err
+	}
+
+	switch _, err := s.users.GetByEmail(ctx, email); {
+	case err == nil:
+		return user.ErrEmailTaken
+	case !errors.Is(err, user.ErrNotFound):
+		return err
+	}
+
+	slot := s.now().Truncate(emailChangeInterval).Unix()
+	key := fmt.Sprintf("%s:%d:%d", KindEmailChange.Name, found.ID, slot)
+
+	return s.store.WithTx(ctx, func(ctx context.Context) error {
+		// The password proven above may have been replaced since, by a
+		// reset that also dropped the change that was waiting: this one
+		// must not put it back. The write is the check.
+		requested, err := s.users.RequestPendingEmail(ctx, found.ID, found.Password, email)
+		if err != nil {
+			return err
+		}
+		if !requested {
+			return ErrWrongPassword
+		}
+		enqueued, err := s.store.EnqueueOnce(ctx, KindEmailChange, EmailChangeJob{UserID: found.ID}, key)
+		if err != nil {
+			return err
+		}
+		if !enqueued {
+			// Returning it rolls the pending address back: the link that
+			// was mailed a moment ago still confirms the address it names.
+			return ErrEmailChangeTooSoon
+		}
+		s.forgetUser(ctx, found.ID)
+		return nil
+	})
+}
+
+// IssueEmailChange stores a new token for the change of address the
+// account is waiting on and returns it with the account, whose PendingEmail
+// is where the link goes. An account that is gone is user.ErrNotFound; one
+// with no change waiting is ErrNoEmailChange.
+//
+// It is the job's half of RequestEmailChange.
+func (s *Service) IssueEmailChange(ctx context.Context, userID int64) (*user.User, string, error) {
+	found, err := s.users.Get(ctx, userID)
+	if err != nil {
+		return nil, "", err
+	}
+	if found.PendingEmail == "" {
+		return nil, "", ErrNoEmailChange
+	}
+	change, err := s.emailChanges(found.PendingEmail).Issue(ctx, strconv.FormatInt(found.ID, 10))
+	if err != nil {
+		return nil, "", err
+	}
+	return found, change, nil
+}
+
+// ConfirmEmailChange makes the pending address the signed-in account's,
+// with the token of the link mailed to that address. The address is
+// verified by that: its reader followed the link. A token that is unknown,
+// expired, already used, of another account or of an address the account
+// no longer waits on is auth.ErrInvalidOneTimeToken; an address another
+// account took meanwhile is user.ErrEmailTaken.
+func (s *Service) ConfirmEmailChange(ctx context.Context, userID int64, change string) error {
+	return s.store.WithTx(ctx, func(ctx context.Context) error {
+		before, err := s.users.Get(ctx, userID)
+		if err != nil {
+			return err
+		}
+		if before.PendingEmail == "" {
+			// Never asked for, already confirmed, or dropped by a change of
+			// password.
+			return auth.ErrInvalidOneTimeToken
+		}
+
+		subject, err := s.emailChanges(before.PendingEmail).Redeem(ctx, change)
+		if err != nil {
+			return err
+		}
+		if subject != strconv.FormatInt(userID, 10) {
+			// The link of another account that waits on the same address.
+			// Returning the error rolls the redeem back: the token is still
+			// that account's to use.
+			return auth.ErrInvalidOneTimeToken
+		}
+
+		// A reset link mailed to the old address would give the account
+		// back to whoever reads that mailbox. Before the account is
+		// written: a reset takes its token first and the account second,
+		// and in the same order here neither waits for the other in a
+		// circle. A reset being mailed right now stores its token after
+		// this commits, and then sees the new address (IssuePasswordReset).
+		if err := s.resets.Void(ctx, subject); err != nil {
+			return err
+		}
+
+		applied, err := s.users.ApplyPendingEmail(ctx, userID, before.PendingEmail)
+		if err != nil {
+			return err
+		}
+		if !applied {
+			// The account asked for another address since it was read above.
+			return auth.ErrInvalidOneTimeToken
+		}
+		s.forgetUser(ctx, userID)
+		return s.store.Publish(ctx, EventEmailChanged, EmailChanged{UserID: userID, OldEmail: before.Email, NewEmail: before.PendingEmail})
 	})
 }
 
@@ -419,7 +684,7 @@ func (s *Service) EndOtherSessions(ctx context.Context, userID int64, current st
 // account's address. An account gets one every five minutes; asking again
 // sooner does nothing, and neither does asking for a verified account.
 func (s *Service) RequestEmailVerification(ctx context.Context, userID int64) error {
-	slot := time.Now().Truncate(emailVerificationInterval).Unix()
+	slot := s.now().Truncate(emailVerificationInterval).Unix()
 	key := fmt.Sprintf("%s:%d:%d", KindEmailVerification.Name, userID, slot)
 	return s.store.Enqueue(ctx, KindEmailVerification, EmailVerificationJob{UserID: userID}, queue.Unique(key))
 }

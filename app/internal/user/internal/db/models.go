@@ -15,4 +15,5 @@ type User struct {
 	Email           string
 	Password        string
 	EmailVerifiedAt pgtype.Timestamptz
+	PendingEmail    pgtype.Text
 }

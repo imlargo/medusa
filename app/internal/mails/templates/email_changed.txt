@@ -1,0 +1,4 @@
+{{define "subject"}}Your email address was changed{{end}}
+The address of your account was changed from {{.OldEmail}} to {{.NewEmail}}. Messages about the account now go to the new address, and a password reset is mailed there.
+
+If it was not you, someone knows your password. Write to support: this address can no longer reset it.

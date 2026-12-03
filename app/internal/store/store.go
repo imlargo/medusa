@@ -74,6 +74,14 @@ func (s *Store) Enqueue[T any](ctx context.Context, kind queue.Kind[T], payload 
 	return err
 }
 
+// EnqueueOnce is Enqueue for work that must exist once per key: it adds the
+// job unless one with key was already enqueued, and says which happened. A
+// key is taken for as long as its finished job is kept (queue.WithRetention).
+func (s *Store) EnqueueOnce[T any](ctx context.Context, kind queue.Kind[T], payload T, key string, opts ...queue.EnqueueOption) (enqueued bool, err error) {
+	_, enqueued, err = kind.EnqueueTx(ctx, s.jobs, postgres.ConnFrom(ctx, s.pool), payload, append(opts, queue.Unique(key))...)
+	return enqueued, err
+}
+
 // Publish announces a fact to whoever subscribes to it (see registerJobs in
 // bootstrap/worker.go), each of which reacts on its own. Like Enqueue, with
 // the context of a WithTx it is part of the transaction. Use it for a fact

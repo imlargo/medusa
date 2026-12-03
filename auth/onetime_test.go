@@ -224,3 +224,39 @@ func TestNewOneTimeTokensRefusesWiringMistakes(t *testing.T) {
 		})
 	}
 }
+
+// A voided link opens nothing, and the subject can be issued another.
+func TestVoidEndsTheTokenOfASubject(t *testing.T) {
+	tokens := auth.NewOneTimeTokens(&tokenTable{}, "password.reset", time.Hour)
+	ctx := t.Context()
+
+	token, err := tokens.Issue(ctx, "7")
+	if err != nil {
+		t.Fatalf("Issue() = %v", err)
+	}
+	other, err := tokens.Issue(ctx, "8")
+	if err != nil {
+		t.Fatalf("Issue() = %v", err)
+	}
+
+	if err := tokens.Void(ctx, "7"); err != nil {
+		t.Fatalf("Void() = %v", err)
+	}
+	if _, err := tokens.Redeem(ctx, token); !errors.Is(err, auth.ErrInvalidOneTimeToken) {
+		t.Errorf("Redeem() of a voided token = %v, want ErrInvalidOneTimeToken", err)
+	}
+	if subject, err := tokens.Redeem(ctx, other); err != nil || subject != "8" {
+		t.Errorf("Redeem() of another subject's token = %q, %v, want it to work", subject, err)
+	}
+
+	if err := tokens.Void(ctx, "9"); err != nil {
+		t.Errorf("Void() for a subject with no token = %v, want nil", err)
+	}
+	again, err := tokens.Issue(ctx, "7")
+	if err != nil {
+		t.Fatalf("Issue() after a void = %v", err)
+	}
+	if subject, err := tokens.Redeem(ctx, again); err != nil || subject != "7" {
+		t.Errorf("Redeem() of a token issued after a void = %q, %v, want it to work", subject, err)
+	}
+}

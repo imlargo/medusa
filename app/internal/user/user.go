@@ -20,6 +20,11 @@ type User struct {
 	// EmailVerifiedAt is when the owner proved the address is theirs, by
 	// following the link mailed to it. nil until then.
 	EmailVerifiedAt *time.Time `json:"email_verified_at"`
+
+	// PendingEmail is the address the account asked to change to. It
+	// replaces Email when the link mailed to it is followed. Empty when no
+	// change is waiting.
+	PendingEmail string `json:"pending_email,omitempty"`
 }
 
 // EmailVerified reports whether the owner proved the address is theirs.

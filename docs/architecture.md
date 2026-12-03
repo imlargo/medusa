@@ -218,6 +218,22 @@ Accounts that existed before the column have no date: they verify through the re
 
 Known limits: someone who registers an address that is not theirs can have the link mailed to it again every five minutes for as long as the account stays unverified, and the auth rate limit, which is per client address, does not stop that. A link opened a second time answers 400 although the address is verified: the frontend's page reads `email_verified_at` before it shows an error. Verifying an address does not sign out whoever registered it: sign-in with an identity provider (8.8) must not link to an account on the date alone.
 
+### A changed password or address
+
+A stolen access token must not be enough to take an account over, so both changes ask for the current password (OWASP ASVS 7.5.1). A wrong one answers 400 `account.wrong_password`, not 401: the caller is signed in, and a client that saw a 401 would sign it out. The guesses count with the failed sign-ins of the account, so a stolen token tries passwords no faster than a stranger.
+
+- `POST /v1/auth/password/change` replaces the password and ends every session but the caller's. The owner is told by mail (`account.password_notice`).
+- `POST /v1/auth/email/change` keeps the new address as `pending_email` and has a link mailed to it (`account.email_change`), to `FRONTEND_URL/change-email#token=...`. The account keeps its address, and signs in with it, until the link is followed. An account can ask once every five minutes (429 `account.email_change_too_soon`): each request mails an address that is not the account's yet.
+- `POST /v1/auth/email/change/confirm` takes the token from the signed-in account. The token says which address and the session says which account: the address is part of what the token is for, so the link mailed to one address confirms no other, and someone who only reads the new mailbox changes nothing. The address is then verified, since following the link proved it. The old address is told by mail (`account.email_notice`).
+
+The two routes that take a password are registered on a group without `middleware.Idempotency`, and refuse an `Idempotency-Key` with 400 `account.idempotency_key_with_password`. The middleware finds a stored answer by a SHA-256 of the body, kept for a day: over a body that holds a password, that is a hash of it that can be guessed far faster than the argon2id one in `users`.
+
+The notices carry their addresses in the event: the password notice goes to the address the account had when the password changed, also when the address changes before the mail is sent.
+
+What a change of credential voids: a new password, by change or by reset, drops a pending change of address, which was asked for with the old one. A new address voids the reset links of the account, which were mailed to the old one.
+
+Known limits: the link has to be opened where the account is signed in, or after a sign-in. A signed-in account can tell which addresses have an account, with `user.email_taken`, as registration already does. An account that is not verified can also ask, so anyone can have one confirmation link every five minutes mailed to an address of their choice. Confirming again with a link already used answers 400, though the address did change. Nothing ends the other sessions when the address changes. An account whose password someone else knows can have its address changed by them: the notice to the old address says so, and the way back is support, since that address no longer resets the password.
+
 ## Tracing
 
 With `OTEL_EXPORTER_OTLP_ENDPOINT` set, each process exports OpenTelemetry traces to it; without it, nothing is traced. One trace follows a piece of work across processes:

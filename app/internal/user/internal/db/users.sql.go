@@ -7,12 +7,34 @@ package db
 
 import (
 	"context"
+
+	"github.com/jackc/pgx/v5/pgtype"
 )
+
+const applyUserPendingEmail = `-- name: ApplyUserPendingEmail :execrows
+UPDATE users
+SET email = pending_email, pending_email = NULL, email_verified_at = now(), updated_at = now()
+WHERE id = $1 AND pending_email = $2::text
+`
+
+type ApplyUserPendingEmailParams struct {
+	ID           int64
+	PendingEmail string
+}
+
+// The address was proven by the link mailed to it, so it is verified.
+func (q *Queries) ApplyUserPendingEmail(ctx context.Context, arg ApplyUserPendingEmailParams) (int64, error) {
+	result, err := q.db.Exec(ctx, applyUserPendingEmail, arg.ID, arg.PendingEmail)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
 
 const createUser = `-- name: CreateUser :one
 INSERT INTO users (email, password, created_at, updated_at)
 VALUES ($1, $2, now(), now())
-RETURNING id, created_at, updated_at, email, password, email_verified_at
+RETURNING id, created_at, updated_at, email, password, email_verified_at, pending_email
 `
 
 type CreateUserParams struct {
@@ -30,6 +52,7 @@ func (q *Queries) CreateUser(ctx context.Context, arg CreateUserParams) (User, e
 		&i.Email,
 		&i.Password,
 		&i.EmailVerifiedAt,
+		&i.PendingEmail,
 	)
 	return i, err
 }
@@ -44,8 +67,30 @@ func (q *Queries) DeleteUser(ctx context.Context, id int64) error {
 	return err
 }
 
+const getSettledUser = `-- name: GetSettledUser :one
+SELECT id, created_at, updated_at, email, password, email_verified_at, pending_email FROM users
+WHERE id = $1
+FOR SHARE
+`
+
+// The account as it is once every write of it in progress has finished.
+func (q *Queries) GetSettledUser(ctx context.Context, id int64) (User, error) {
+	row := q.db.QueryRow(ctx, getSettledUser, id)
+	var i User
+	err := row.Scan(
+		&i.ID,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.Email,
+		&i.Password,
+		&i.EmailVerifiedAt,
+		&i.PendingEmail,
+	)
+	return i, err
+}
+
 const getUser = `-- name: GetUser :one
-SELECT id, created_at, updated_at, email, password, email_verified_at FROM users
+SELECT id, created_at, updated_at, email, password, email_verified_at, pending_email FROM users
 WHERE id = $1
 `
 
@@ -59,12 +104,13 @@ func (q *Queries) GetUser(ctx context.Context, id int64) (User, error) {
 		&i.Email,
 		&i.Password,
 		&i.EmailVerifiedAt,
+		&i.PendingEmail,
 	)
 	return i, err
 }
 
 const getUserByEmail = `-- name: GetUserByEmail :one
-SELECT id, created_at, updated_at, email, password, email_verified_at FROM users
+SELECT id, created_at, updated_at, email, password, email_verified_at, pending_email FROM users
 WHERE email = $1
 `
 
@@ -78,6 +124,7 @@ func (q *Queries) GetUserByEmail(ctx context.Context, email string) (User, error
 		&i.Email,
 		&i.Password,
 		&i.EmailVerifiedAt,
+		&i.PendingEmail,
 	)
 	return i, err
 }
@@ -127,6 +174,45 @@ func (q *Queries) ReplaceUserPassword(ctx context.Context, arg ReplaceUserPasswo
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const requestUserPendingEmail = `-- name: RequestUserPendingEmail :execrows
+UPDATE users
+SET pending_email = $1, updated_at = now()
+WHERE id = $2 AND password = $3
+`
+
+type RequestUserPendingEmailParams struct {
+	PendingEmail pgtype.Text
+	ID           int64
+	Password     string
+}
+
+// Only while the stored hash is still the one the caller proved to know. One
+// statement: a read that locked the row first would make two requests of
+// the same account wait for each other.
+func (q *Queries) RequestUserPendingEmail(ctx context.Context, arg RequestUserPendingEmailParams) (int64, error) {
+	result, err := q.db.Exec(ctx, requestUserPendingEmail, arg.PendingEmail, arg.ID, arg.Password)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const setUserPendingEmail = `-- name: SetUserPendingEmail :exec
+UPDATE users
+SET pending_email = $1, updated_at = now()
+WHERE id = $2
+`
+
+type SetUserPendingEmailParams struct {
+	PendingEmail pgtype.Text
+	ID           int64
+}
+
+func (q *Queries) SetUserPendingEmail(ctx context.Context, arg SetUserPendingEmailParams) error {
+	_, err := q.db.Exec(ctx, setUserPendingEmail, arg.PendingEmail, arg.ID)
+	return err
 }
 
 const updateUserPassword = `-- name: UpdateUserPassword :exec

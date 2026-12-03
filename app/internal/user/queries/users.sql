@@ -37,3 +37,28 @@ FOR SHARE;
 UPDATE users
 SET email_verified_at = now(), updated_at = now()
 WHERE id = $1 AND email_verified_at IS NULL;
+
+-- name: SetUserPendingEmail :exec
+UPDATE users
+SET pending_email = sqlc.narg(pending_email), updated_at = now()
+WHERE id = sqlc.arg(id);
+
+-- name: RequestUserPendingEmail :execrows
+-- Only while the stored hash is still the one the caller proved to know. One
+-- statement: a read that locked the row first would make two requests of
+-- the same account wait for each other.
+UPDATE users
+SET pending_email = sqlc.arg(pending_email), updated_at = now()
+WHERE id = sqlc.arg(id) AND password = sqlc.arg(password);
+
+-- name: ApplyUserPendingEmail :execrows
+-- The address was proven by the link mailed to it, so it is verified.
+UPDATE users
+SET email = pending_email, pending_email = NULL, email_verified_at = now(), updated_at = now()
+WHERE id = sqlc.arg(id) AND pending_email = sqlc.arg(pending_email)::text;
+
+-- name: GetSettledUser :one
+-- The account as it is once every write of it in progress has finished.
+SELECT * FROM users
+WHERE id = $1
+FOR SHARE;

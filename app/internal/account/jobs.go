@@ -39,13 +39,51 @@ type EmailVerificationJob struct {
 }
 
 // EventPasswordChanged is published when the password of an account is
-// replaced through a reset.
+// replaced, through a reset or by its signed-in owner.
 const EventPasswordChanged = "account.password_changed"
 
 // PasswordChanged is the data of an EventPasswordChanged event.
 type PasswordChanged struct {
 	UserID int64 `json:"user_id"`
+
+	// Email is the address the account had when the password changed,
+	// where the notice goes: not the one it has when the notice is sent,
+	// which whoever changed the password may have changed too. Empty in
+	// events published before it was added.
+	Email string `json:"email,omitempty"`
+
+	// SignedIn is true when the password was changed from a session of the
+	// account, which stays signed in, and false for a reset, which signs
+	// every session out.
+	SignedIn bool `json:"signed_in,omitempty"`
 }
+
+// KindEmailChange mails the link that confirms the address an account
+// asked to change to.
+var KindEmailChange = queue.Kind[EmailChangeJob]{Name: "account.email_change", Timeout: time.Minute}
+
+// EmailChangeJob is the payload of a KindEmailChange job. The address is
+// not in it: the handler mails the one that is pending when it runs.
+type EmailChangeJob struct {
+	UserID int64 `json:"user_id"`
+}
+
+// EventEmailChanged is published when the address of an account is
+// replaced.
+const EventEmailChanged = "account.email_changed"
+
+// EmailChanged is the data of an EventEmailChanged event.
+type EmailChanged struct {
+	UserID int64 `json:"user_id"`
+	// OldEmail is the address the account had until now, and NewEmail the
+	// one it got.
+	OldEmail string `json:"old_email"`
+	NewEmail string `json:"new_email,omitempty"`
+}
+
+// SubscriberEmailNotice is the name of the subscriber that tells the old
+// address of an account that it was replaced.
+const SubscriberEmailNotice = "account.email_notice"
 
 // SubscriberPasswordNotice is the name of the subscriber that tells the
 // owner of an account that its password changed.
@@ -160,19 +198,73 @@ func sendEmailVerification(ctx context.Context, service *Service, sender mail.Se
 }
 
 // PasswordNotice reacts to a changed password with a mail to the owner of
-// the account, who may not be the one who changed it.
+// the account, who may not be the one who changed it. It goes to the
+// address the account had at that moment.
 func PasswordNotice(users *user.Repository, sender mail.Sender, templates *mail.Templates) func(ctx context.Context, event events.Event[PasswordChanged]) error {
 	return func(ctx context.Context, event events.Event[PasswordChanged]) error {
-		account, err := users.Get(ctx, event.Data.UserID)
-		if errors.Is(err, user.ErrNotFound) {
+		address := event.Data.Email
+		if address == "" {
+			// An event from before it carried the address.
+			account, err := users.Get(ctx, event.Data.UserID)
+			if errors.Is(err, user.ErrNotFound) {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			address = account.Email
+		}
+
+		msg, err := mails.PasswordChanged.Render(templates, mails.PasswordChangedData{Email: address, SignedIn: event.Data.SignedIn})
+		return send(ctx, sender, address, msg, err)
+	}
+}
+
+// SendEmailChange handles KindEmailChange jobs: it mails a link to
+// changeURL with a new token to the address the account asked to change
+// to, and does nothing for an account that is gone or waits on no change. A
+// run that is repeated mails a new link and voids the one before.
+func SendEmailChange(service *Service, sender mail.Sender, templates *mail.Templates, changeURL string) func(ctx context.Context, job EmailChangeJob) error {
+	return func(ctx context.Context, job EmailChangeJob) error {
+		account, token, err := service.IssueEmailChange(ctx, job.UserID)
+		if errors.Is(err, user.ErrNotFound) || errors.Is(err, ErrNoEmailChange) {
 			return nil
 		}
 		if err != nil {
 			return err
 		}
 
-		msg, err := mails.PasswordChanged.Render(templates, mails.PasswordChangedData{Email: account.Email})
-		return send(ctx, sender, account.Email, msg, err)
+		msg, err := mails.EmailChange.Render(templates, mails.EmailChangeData{
+			OldEmail: account.Email,
+			NewEmail: account.PendingEmail,
+			// In the fragment, like the link of a reset.
+			Link:    changeURL + "#token=" + token,
+			Minutes: int(EmailChangeTTL.Minutes()),
+		})
+		return send(ctx, sender, account.PendingEmail, msg, err)
+	}
+}
+
+// EmailNotice reacts to a changed address with a mail to the old one,
+// whose reader may not be the one who changed it. It says what the event
+// says, whatever the account is by the time it is sent.
+func EmailNotice(users *user.Repository, sender mail.Sender, templates *mail.Templates) func(ctx context.Context, event events.Event[EmailChanged]) error {
+	return func(ctx context.Context, event events.Event[EmailChanged]) error {
+		changedTo := event.Data.NewEmail
+		if changedTo == "" {
+			// An event from before it carried the new address.
+			account, err := users.Get(ctx, event.Data.UserID)
+			if errors.Is(err, user.ErrNotFound) {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			changedTo = account.Email
+		}
+
+		msg, err := mails.EmailChanged.Render(templates, mails.EmailChangedData{OldEmail: event.Data.OldEmail, NewEmail: changedTo})
+		return send(ctx, sender, event.Data.OldEmail, msg, err)
 	}
 }
 

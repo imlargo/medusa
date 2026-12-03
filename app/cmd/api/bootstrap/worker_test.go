@@ -303,3 +303,87 @@ func TestANewAccountVerifiesItsAddressByMail(t *testing.T) {
 		t.Errorf("sent %+v, want no second verification link", outbox.Sent())
 	}
 }
+
+// A change of address through the worker's real wiring: the link goes to
+// the new address, the notice to the old one, and a change of password is
+// told to the address the account has when it changes.
+func TestAccountChangesAreMailed(t *testing.T) {
+	t.Parallel()
+	pool := pgtest.New(t, migrations.FS)
+	if err := queue.Install(t.Context(), pool); err != nil {
+		t.Fatalf("install the job queue: %v", err)
+	}
+
+	outbox := &mailtest.Sender{}
+	templates, err := mails.Load()
+	if err != nil {
+		t.Fatalf("load the mail templates: %v", err)
+	}
+	tokens := auth.MustNewJWT[int64](strings.Repeat("s", 32))
+	service := account.NewService(store.New(pool), user.NewRepository(pool), session.NewRepository(pool), token.NewRepository(pool), tokens, time.Minute, time.Hour, 0)
+	container := newTestContainer(t, func(c *Container) {
+		c.DB = pool
+		c.Mail = outbox
+		c.MailTemplates = templates
+		c.Services = &Services{Account: service}
+		c.Config.Mail.FrontendURL = "https://app.example.com"
+	})
+
+	jobs := store.NewJobs(pool)
+	worker := jobs.Worker(container.Logger, queue.Queues{queue.DefaultQueue: 1})
+	registerJobs(worker, jobs, container)
+	ctx := t.Context()
+
+	registered, err := service.Register(ctx, "ada@example.com", "correct horse")
+	if err != nil {
+		t.Fatalf("Register() = %v", err)
+	}
+	userID := registered.User.ID
+	claims, err := tokens.Parse(registered.Tokens.AccessToken)
+	if err != nil {
+		t.Fatalf("Parse() = %v", err)
+	}
+	// The registration's event, which this test does not follow.
+	eventstest.Dispatch(t, worker)
+
+	if err := service.RequestEmailChange(ctx, userID, "correct horse", "ada@new.example.com"); err != nil {
+		t.Fatalf("RequestEmailChange() = %v", err)
+	}
+	if err := queuetest.RunNext(t, worker, account.KindEmailChange.Name); err != nil {
+		t.Fatalf("the email change job = %v", err)
+	}
+	links := outbox.Sent().To("ada@new.example.com").Subject("Confirm your new email address")
+	if len(links) != 1 {
+		t.Fatalf("sent %+v, want one link to the new address", outbox.Sent())
+	}
+	const link = "https://app.example.com/change-email#token="
+	_, after, found := strings.Cut(links[0].Text, link)
+	change, _, _ := strings.Cut(after, "\n")
+	if !found || change == "" || !strings.Contains(links[0].HTML, link+change) {
+		t.Fatalf("the mail = %+v, want the link to the frontend in the text and the HTML", links[0])
+	}
+
+	if err := service.ConfirmEmailChange(ctx, userID, change); err != nil {
+		t.Fatalf("ConfirmEmailChange() = %v", err)
+	}
+	eventstest.Dispatch(t, worker)
+	if err := queuetest.RunNext(t, worker, account.SubscriberEmailNotice); err != nil {
+		t.Fatalf("the email notice subscriber = %v", err)
+	}
+	notices := outbox.Sent().To("ada@example.com").Subject("Your email address was changed")
+	if len(notices) != 1 || !strings.Contains(notices[0].Text, "ada@new.example.com") {
+		t.Errorf("sent %+v, want one notice to the old address that names the new one", outbox.Sent())
+	}
+
+	if err := service.ChangePassword(ctx, userID, claims.Session, "correct horse", "a new passphrase"); err != nil {
+		t.Fatalf("ChangePassword() = %v", err)
+	}
+	eventstest.Dispatch(t, worker)
+	if err := queuetest.RunNext(t, worker, account.SubscriberPasswordNotice); err != nil {
+		t.Fatalf("the password notice subscriber = %v", err)
+	}
+	told := outbox.Sent().To("ada@new.example.com").Subject("Your password was changed")
+	if len(told) != 1 || !strings.Contains(told[0].Text, "Every other device was signed out") {
+		t.Errorf("sent %+v, want one notice that says the other devices were signed out", outbox.Sent())
+	}
+}
