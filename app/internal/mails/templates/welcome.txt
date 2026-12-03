@@ -1,0 +1,4 @@
+{{define "subject"}}Welcome{{end}}
+Your account is ready.
+
+You signed up as {{.Email}}.

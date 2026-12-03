@@ -9,6 +9,7 @@ import (
 	"github.com/imlargo/medusa/postgres/events"
 	"github.com/imlargo/medusa/postgres/queue"
 
+	"github.com/imlargo/medusa/app/internal/mails"
 	"github.com/imlargo/medusa/app/internal/user"
 )
 
@@ -31,7 +32,7 @@ var KindPurgeSessions = queue.Kind[struct{}]{Name: "account.purge_sessions", Tim
 
 // Welcome reacts to a new account with a welcome email. A delivery that runs
 // twice sends two: the mail server has no way to tell.
-func Welcome(users *user.Repository, sender mail.Sender) func(ctx context.Context, event events.Event[Registered]) error {
+func Welcome(users *user.Repository, sender mail.Sender, templates *mail.Templates) func(ctx context.Context, event events.Event[Registered]) error {
 	return func(ctx context.Context, event events.Event[Registered]) error {
 		account, err := users.Get(ctx, event.Data.UserID)
 		if errors.Is(err, user.ErrNotFound) {
@@ -42,11 +43,17 @@ func Welcome(users *user.Repository, sender mail.Sender) func(ctx context.Contex
 			return err
 		}
 
-		err = sender.Send(ctx, mail.Message{
-			To:      []string{account.Email},
-			Subject: "Welcome",
-			Text:    "Your account is ready.\n",
-		})
+		// Rendered here and not where the account was created: a retry
+		// writes what the account says now.
+		msg, err := mails.Welcome.Render(templates, mails.WelcomeData{Email: account.Email})
+		if err != nil {
+			// The template was rendered with its sample when it was loaded,
+			// so this is data it cannot take: the same on every attempt.
+			return queue.Permanent(err)
+		}
+		msg.To = []string{account.Email}
+
+		err = sender.Send(ctx, msg)
 		if mail.IsPermanent(err) {
 			// The address does not exist or the message is malformed: the
 			// same send fails the same way.
