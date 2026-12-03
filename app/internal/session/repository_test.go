@@ -373,7 +373,7 @@ func TestARevocationWaitsForATokenBeingStoredAndDeletesIt(t *testing.T) {
 	stored, commit := make(chan struct{}), make(chan struct{})
 	release := sync.OnceFunc(func() { close(commit) })
 	defer release()
-	rotated, revoked := make(chan error, 1), make(chan error, 1)
+	rotated, revoked := make(chan error, 1), make(chan error, 3)
 	go func() {
 		rotated <- postgres.Transact(ctx, pool, func(ctx context.Context) error {
 			if err := repo.Create(ctx, auth.RefreshToken{Hash: "h2", Family: "f", Parent: "h1", Subject: subject, ExpiresAt: expires}); err != nil {

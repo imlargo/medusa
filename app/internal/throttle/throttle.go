@@ -32,8 +32,14 @@ const (
 	// it doubles the wait.
 	baseDelay = time.Second
 
-	// quiet is how long without an attempt until the count starts over.
-	quiet = time.Hour
+	// Quiet is how long without an attempt until the count starts over.
+	// It has to be long: with an hour, failing 14 times and then waiting
+	// the hour out gives about 290 guesses a day, three times what the
+	// longest wait allows. With a day the wait is always the cheaper way.
+	Quiet = 24 * time.Hour
+
+	// purgeBatch is how many stale counts one statement deletes.
+	purgeBatch = 5000
 )
 
 // Delay is how long an account waits for its next attempt after failures
@@ -77,7 +83,9 @@ func New(pool postgres.Conn, opts ...Option) *Throttle {
 }
 
 // keyOf is what an account is counted under: the hash of its normalized
-// email, so the table holds no address.
+// email. It gives every key one length and keeps the addresses that were
+// tried out of a casual read of the table; it hides none from someone with
+// a list of addresses to hash.
 func keyOf(email string) string {
 	sum := sha256.Sum256([]byte(email))
 	return hex.EncodeToString(sum[:])
@@ -109,10 +117,13 @@ func (t *Throttle) Attempt(ctx context.Context, email string) (bool, error) {
 		}
 
 		failures := row.Failures
-		if now.Sub(row.LastFailedAt.Time) >= quiet {
+		if now.Sub(row.LastFailedAt.Time) >= Quiet {
 			failures = 0
 		}
-		if now.Before(row.LastFailedAt.Time.Add(Delay(failures))) {
+		// Only an account that has a wait is compared with the clock: the
+		// last failure may carry the time of a replica whose clock is ahead
+		// of this one, and a free attempt must not be refused for that.
+		if wait := Delay(failures); wait > 0 && now.Before(row.LastFailedAt.Time.Add(wait)) {
 			return nil
 		}
 
@@ -139,12 +150,26 @@ func (t *Throttle) Succeeded(ctx context.Context, email string) error {
 }
 
 // DeleteStale removes the counts nobody added to for so long that they
-// start over anyway, and returns how many there were.
+// start over anyway, and returns how many there were. It deletes in
+// batches, each a statement of its own: emails made up by the thousand
+// leave a row each, and one statement over all of them could outlast the
+// job that runs it and delete nothing.
 func (t *Throttle) DeleteStale(ctx context.Context) (int64, error) {
-	before := pgtype.Timestamptz{Time: t.now().Add(-quiet), Valid: true}
-	deleted, err := db.New(postgres.ConnFrom(ctx, t.pool)).DeleteStaleLoginAttempts(ctx, before)
-	if err != nil {
-		return 0, fmt.Errorf("delete stale sign-in attempts: %w", err)
+	before := pgtype.Timestamptz{Time: t.now().Add(-Quiet), Valid: true}
+	queries := db.New(postgres.ConnFrom(ctx, t.pool))
+
+	var total int64
+	for {
+		deleted, err := queries.DeleteStaleLoginAttempts(ctx, db.DeleteStaleLoginAttemptsParams{
+			LastFailedAt: before,
+			Limit:        purgeBatch,
+		})
+		if err != nil {
+			return total, fmt.Errorf("delete stale sign-in attempts: %w", err)
+		}
+		total += deleted
+		if deleted < purgeBatch {
+			return total, nil
+		}
 	}
-	return deleted, nil
 }

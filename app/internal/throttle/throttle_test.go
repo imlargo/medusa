@@ -118,29 +118,79 @@ func TestASuccessStartsTheCountOver(t *testing.T) {
 	}
 }
 
-func TestTheCountStartsOverAfterAQuietHour(t *testing.T) {
+func TestTheCountStartsOverAfterAQuietDay(t *testing.T) {
 	t.Parallel()
 	logins, at := newThrottle(t)
 	ctx := t.Context()
 	const email = "ada@example.com"
 
+	// Past the free attempts, so the account has a wait to lose.
+	for range throttle.FreeAttempts + 3 {
+		if _, err := logins.Attempt(ctx, email); err != nil {
+			t.Fatal(err)
+		}
+		at.Advance(time.Minute)
+	}
+
+	at.Advance(throttle.Quiet - time.Hour)
+	if _, err := logins.Attempt(ctx, email); err != nil {
+		t.Fatal(err)
+	}
+	at.Advance(time.Second)
+	if got, err := logins.Attempt(ctx, email); err != nil || got {
+		t.Fatalf("Attempt() a second after a failure, short of a quiet day = %v, %v, want it to wait", got, err)
+	}
+
+	// Nothing deleted the count: it is the attempt that starts it over.
+	at.Advance(throttle.Quiet)
 	for range throttle.FreeAttempts {
+		if got, err := logins.Attempt(ctx, email); err != nil || !got {
+			t.Fatalf("Attempt() after a quiet day = %v, %v, want the free attempts back", got, err)
+		}
+	}
+}
+
+func TestStaleCountsAreDeleted(t *testing.T) {
+	t.Parallel()
+	logins, at := newThrottle(t)
+	ctx := t.Context()
+
+	for _, email := range []string{"ada@example.com", "grace@example.com"} {
 		if _, err := logins.Attempt(ctx, email); err != nil {
 			t.Fatal(err)
 		}
 	}
-
-	at.Advance(time.Hour + time.Second)
-	if deleted, err := logins.DeleteStale(ctx); err != nil || deleted != 1 {
-		t.Errorf("DeleteStale() = %d, %v, want the one stale count", deleted, err)
-	}
-	for range throttle.FreeAttempts {
-		if got, err := logins.Attempt(ctx, email); err != nil || !got {
-			t.Fatalf("Attempt() after a quiet hour = %v, %v, want the free attempts back", got, err)
-		}
+	at.Advance(throttle.Quiet - time.Second)
+	if _, err := logins.Attempt(ctx, "grace@example.com"); err != nil {
+		t.Fatal(err)
 	}
 	if deleted, err := logins.DeleteStale(ctx); err != nil || deleted != 0 {
-		t.Errorf("DeleteStale() = %d, %v, want a count in use left alone", deleted, err)
+		t.Errorf("DeleteStale() short of a quiet day = %d, %v, want nothing deleted", deleted, err)
+	}
+
+	at.Advance(2 * time.Second)
+	if deleted, err := logins.DeleteStale(ctx); err != nil || deleted != 1 {
+		t.Errorf("DeleteStale() = %d, %v, want the one stale count and not the one in use", deleted, err)
+	}
+	if deleted, err := logins.DeleteStale(ctx); err != nil || deleted != 0 {
+		t.Errorf("DeleteStale() again = %d, %v, want nothing left to delete", deleted, err)
+	}
+}
+
+// A failure stamped by a replica whose clock is ahead must not cost the
+// account one of its free attempts on a replica that is behind.
+func TestAFreeAttemptIsNotRefusedByASkewedClock(t *testing.T) {
+	t.Parallel()
+	logins, at := newThrottle(t)
+	ctx := t.Context()
+	const email = "ada@example.com"
+
+	if _, err := logins.Attempt(ctx, email); err != nil {
+		t.Fatal(err)
+	}
+	at.Advance(-30 * time.Second)
+	if got, err := logins.Attempt(ctx, email); err != nil || !got {
+		t.Errorf("Attempt() on a clock behind the last failure = %v, %v, want a free attempt allowed", got, err)
 	}
 }
 

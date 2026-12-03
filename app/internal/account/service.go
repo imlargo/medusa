@@ -190,6 +190,10 @@ func (s *Service) Login(ctx context.Context, email, plain string) (*Session, err
 			return nil, err
 		}
 		if !allowed {
+			// The work of a comparison, as for an email with no account:
+			// the time the answer takes does not say that the account is
+			// waiting, or when the wait ends.
+			_, _, _ = s.passwords.Verify(plain, "")
 			return nil, ErrInvalidCredentials.WithCause(errSlowed)
 		}
 	}
@@ -254,8 +258,9 @@ func (s *Service) Login(ctx context.Context, email, plain string) (*Session, err
 
 	if s.logins != nil {
 		// A count that is not forgotten slows the owner's next sign-in by
-		// mistake, and nothing else: it does not fail this one.
-		_ = s.logins.Succeeded(ctx, counted)
+		// mistake, and nothing else: it does not fail this one. The session
+		// exists by now, so a client that hung up does not stop it.
+		_ = s.logins.Succeeded(context.WithoutCancel(ctx), counted)
 	}
 	return signedIn, nil
 }
@@ -410,6 +415,8 @@ func (s *Service) reauthenticate(ctx context.Context, userID int64, plain string
 			return nil, err
 		}
 		if !allowed {
+			// As long as a comparison, like a refused sign-in.
+			_, _, _ = s.passwords.Verify(plain, "")
 			return nil, ErrWrongPassword.WithCause(errSlowed)
 		}
 	}
@@ -719,8 +726,8 @@ func (s *Service) hash(ctx context.Context, plain string) (string, error) {
 }
 
 // PurgeExpiredSessions deletes the refresh tokens and the one-time tokens
-// whose time has passed. Both are already refused; this gives their space
-// back.
+// whose time has passed, and the counts of failed sign-ins nobody added to
+// for a day. All are already ignored; this gives their space back.
 func (s *Service) PurgeExpiredSessions(ctx context.Context) error {
 	if _, err := s.sessions.DeleteExpired(ctx); err != nil {
 		return err
