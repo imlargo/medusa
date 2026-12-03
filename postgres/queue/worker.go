@@ -14,6 +14,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/imlargo/medusa/postgres/queue/internal/bridge"
 )
 
 // Worker defaults.
@@ -490,7 +492,7 @@ func (w *Worker) runQueue(loopCtx, jobsCtx context.Context, name string, concurr
 		for _, job := range claimed {
 			w.jobs.Go(func() {
 				defer func() { slots <- struct{}{} }()
-				w.run(jobsCtx, job)
+				_ = w.run(jobsCtx, job)
 			})
 		}
 
@@ -507,8 +509,9 @@ func (w *Worker) runQueue(loopCtx, jobsCtx context.Context, name string, concurr
 	}
 }
 
-// run executes one claimed job and records its outcome.
-func (w *Worker) run(jobsCtx context.Context, job *Job) {
+// run executes one claimed job, records its outcome and returns the
+// handler's error.
+func (w *Worker) run(jobsCtx context.Context, job *Job) error {
 	h, ok := w.handlers[job.Kind]
 	if !ok {
 		// Another build of the worker knows this kind: a deploy is rolling.
@@ -517,7 +520,7 @@ func (w *Worker) run(jobsCtx context.Context, job *Job) {
 		w.record(job, func(ctx context.Context) (bool, error) {
 			return w.client.release(ctx, job, 5*w.pollInterval)
 		})
-		return
+		return nil
 	}
 
 	ctx, cancel := context.WithCancelCause(w.jobContext(jobsCtx, job))
@@ -579,6 +582,31 @@ func (w *Worker) run(jobsCtx context.Context, job *Job) {
 			return w.client.fail(ctx, job, err, permanent, w.backoff(job.Attempt), w.onGiveUp)
 		})
 	}
+	return err
+}
+
+func init() {
+	bridge.RunNext = func(ctx context.Context, worker any, kind string) (bridge.Run, error) {
+		return worker.(*Worker).runNext(ctx, kind)
+	}
+}
+
+// runNext claims the next waiting job of kind, due or not, runs it in the
+// calling goroutine as a started worker would and reports the handler's
+// error. It is what queuetest.RunNext calls: a test runs one job when it
+// chooses to, without polling.
+func (w *Worker) runNext(ctx context.Context, kind string) (bridge.Run, error) {
+	if _, registered := w.handlers[kind]; !registered {
+		return bridge.Run{}, fmt.Errorf("queue: no handler is registered for %s", kind)
+	}
+	claimed, err := w.client.claimWith(ctx, claimOfKind, kind, 1, w.owner, w.lease)
+	if err != nil {
+		return bridge.Run{}, fmt.Errorf("queue: %w", err)
+	}
+	if len(claimed) == 0 {
+		return bridge.Run{}, nil
+	}
+	return bridge.Run{Ran: true, HandlerErr: w.run(ctx, claimed[0])}, nil
 }
 
 // PanicError is the error a handler's panic becomes. The run counts as a

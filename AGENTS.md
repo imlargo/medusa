@@ -53,6 +53,7 @@ Core:
 | `flags` | Feature flags: `New(loader)`, `Enabled(ctx, name, key)`, on for everyone, a stable percentage or a list of keys; refreshed in the background, last values kept if the loader fails |
 | `webhook` | Standard Webhooks: `NewSigner` (`Headers`, `NewRequest`), `NewVerifier` (`Verify`, secrets for rotation, tolerance); `HMAC` for a provider's own header scheme |
 | `httpclient` | `New(opts...)`, `Do`, `JSON`: outbound calls with a timeout, a body cap, safe retries, the request ID sent along; `StatusError`, `ErrUnavailable`; `WithSSRFGuard(AllowNetworks(...), DenyNetworks(...))` and `GuardedTransport` for URLs someone else chose (`ErrAddressNotAllowed`) |
+| `httpclient/httpclienttest` | `New(t)`: a transport for tests that answers by method and path (`Respond`) and keeps the requests (`Requests`); a call nothing was set for fails the test |
 
 Batteries:
 
@@ -61,9 +62,11 @@ Batteries:
 | `postgres` | `Open(ctx, url, logger, opts...)`, `Migrate(ctx, url, migrations, logger)`, `Conn`, `Transact`, `ConnFrom`, `AfterCommit`, `IsNoRows`, `IsUniqueViolation` |
 | `postgres/pgtest` | `New(t, migrations)`: a fresh database per test, cloned from a template migrated once per set of migrations |
 | `postgres/events` | A fact to several consumers, on the queue: `PublishTx`, `NewSubscribers`, `Subscribe` (one job per subscriber, retried on its own), `Attach(worker)` |
+| `postgres/events/eventstest` | `Published[T](t, conn, name)`: the events published and not yet delivered; `Dispatch(t, worker)`: hands the next one to its subscribers |
 | `postgres/flagstore` | Feature flags in a table: `Install`, `New(conn)`, `Load`, `Set`, `Delete`. The loader of the core's `flags` |
 | `postgres/idempotency` | The store of `middleware.Idempotency`: `Install`, `New(pool)`, `Purge` |
 | `postgres/queue` | Jobs on Postgres: `Install`, `New(conn)`, `Enqueue`/`EnqueueTx`, `Cancel`, `Worker(logger, queues)`, `Kind[T]` (a kind declared once: `Enqueue`, `EnqueueTx`, `Register`, `Handle`, `Schedule`, `Periodic`), `Register`, `Schedule` (cron), `Periodic`, `WithOnGiveUp`, `HoldsLease`, `Status`, `Stats`, `Failed`, `Retry` |
+| `postgres/queue/queuetest` | `Enqueued[T](t, conn, kind)`: the payloads of the waiting jobs of a kind; `RunNext(t, worker, kind)`: runs the next one through its handler, in the test's goroutine |
 | `auth` | `Principal` in the context: `Middleware(authenticators...)`, `Enrich`, `Require(scopes...)`, `PrincipalFrom(ctx)`, `SubjectFrom[S](ctx)`; authenticators `NewJWT[S]` (`Sign`, `Parse`, `WithScopes`, `WithTenant`) and `APIKeys(lookup)` (`X-API-Key`, and a bearer token with `AsBearer(prefix)`); `NewRefresher(store, ttl)` for opaque refresh tokens that rotate (`Issue`, `Rotate`, `Revoke`) over a `RefreshStore` the app implements |
 | `auth/password` | `New()`: `Hash` (argon2id, refuses what the policy rejects), `Verify` (also bcrypt, reports when to rehash), `Check`; errors `password.too_short`, `password.too_long`, `password.breached` |
 | `storage` | S3/R2 object storage: `NewFileStorage`, upload (sized, stream, presigned PUT), download, `Head`, `Copy`, `List`, bulk delete, key validation |
@@ -72,6 +75,7 @@ Batteries:
 | `redis` | `Open(ctx, url)` (a go-redis client), `Check` (health), `NewCache[T]` (`Get`, `Set`, `Delete`, `Remember`), `Publish`/`Subscribe` between replicas |
 | `redis/redistest` | `New(t)`, `Prefix(t)`: a client and a key prefix per test on `TEST_REDIS_URL` |
 | `mail` | `Message`, `Sender`, `NewSMTP(url)` (`smtp://`, `smtps://`), `NewLog(logger)` for development, `IsPermanent(err)` |
+| `mail/mailtest` | `Sender`: a `mail.Sender` for tests that keeps the messages (`Sent().To(addr).Subject(s)`), refuses what a real one refuses, and fails on demand (`FailWith`) |
 | `env` | `LoadDotEnv()`, `New()`: typed getters (`Required`, `Int`, `Duration`, `List`...) that collect every problem into `Err()` |
 
 ### App map
@@ -215,7 +219,7 @@ Work caused by a request (send the receipt, process the upload) or by the clock 
    ```
    The job gets the kind's queue and attempts, and a payload of another type does not compile. Options are for the enqueue that differs: `queue.After(time.Hour)`, `queue.Unique(key)` to enqueue an event once, `queue.In` and `queue.MaxAttempts` to override the kind.
 3. Register the handler in `registerJobs` in `bootstrap/worker.go`: `report.KindExport.Register(worker, ...)`, or `KindExport.Handle(worker, ...)` for a handler `func(ctx, job *queue.Job, payload T) error` that needs the job (see below). For the clock, also `kind.Schedule(worker, "35 6 * * *", payload)` (cron, UTC) or `kind.Periodic(worker, time.Hour, payload)`: either runs once per cluster. Give a schedule with few slots a day `queue.CatchUp(2*time.Hour)`, or a deploy that lands on its minute costs the run.
-4. A test that runs the write and finds the job in `medusa_jobs`, after `queue.Install(ctx, pool)` on the test database (see `flow_test.go`).
+4. A test that runs the write and finds the job with `queuetest.Enqueued[T](t, pool, kind.Name)`, after `queue.Install(ctx, pool)` on the test database (see `store/store_test.go`). To run it, register the handler on a worker that is never started and call `queuetest.RunNext(t, worker, kind.Name)`: it returns the handler's error, with nothing to wait for.
 
 A handler returns an error to be retried later, and `queue.Permanent(err)` when no retry can help. A panic is retried like an error, unless the handler is registered with `queue.PanicIsPermanent()`. A job out of attempts stays in `medusa_jobs` with `status = 'failed'` and its `last_error`; `queue.Client.Failed` lists them and `Retry(id)` puts one back.
 
@@ -237,6 +241,7 @@ A fact that several features react to (an account was created, a post was publis
 2. It publishes where the fact is written, in the same transaction: `s.store.Publish(ctx, EventRegistered, Registered{UserID: id})` inside `store.WithTx`, with its `ctx`.
 3. A reaction is a function `func(ctx context.Context, event events.Event[Registered]) error` in the feature that reacts, with a name of its own (`const SubscriberWelcome = "account.welcome"`).
 4. Subscribe it in `registerJobs` in `bootstrap/worker.go`: `events.Subscribe(subscribers, account.EventRegistered, account.SubscriberWelcome, ...)`.
+5. A test that runs the write and reads the event with `eventstest.Published[T](t, pool, name)`. To follow it to a reaction: `eventstest.Dispatch(t, worker)`, then `queuetest.RunNext(t, worker, subscriber)` (see `bootstrap/worker_test.go`, which does it on the worker's real wiring).
 
 A reaction runs at least once: make it safe to repeat, with `event.ID` to recognize a repeat. Release a new subscriber before the release that starts publishing its event, or deploy the workers first: a worker that does not know a subscriber does not deliver to it.
 
@@ -278,7 +283,7 @@ Mail is sent from a job or a subscriber, never from a request: an SMTP server ta
 1. Take a `mail.Sender` where the mail is sent (`c.Mail` in the container: SMTP when `MAIL_URL` is set, the log otherwise).
 2. In the handler of the job, build a `mail.Message` and send it: `sender.Send(ctx, mail.Message{To: []string{u.Email}, Subject: "...", Text: "..."})`. `From` defaults to `MAIL_FROM`.
 3. Return the error, wrapped with `queue.Permanent` when `mail.IsPermanent(err)` says no retry can help (see `account.Welcome`).
-4. Test the handler with a fake `mail.Sender` that keeps what it is given (see `account/jobs_test.go`).
+4. Test the handler with a `mailtest.Sender`: assert on `outbox.Sent().To(address).Subject(subject)`, and use `outbox.FailWith(err)` for a server that is down (see `account/jobs_test.go`).
 
 A job can run twice, so a message can be sent twice. Load what the message says inside the handler, from the ID in the payload, so a retry sends current data.
 
@@ -345,7 +350,7 @@ Every module (the core and each battery) is versioned and released on its own, w
 - Only a table's owner writes it. A feature never imports another feature's `internal/db`, which the compiler refuses, and never writes its tables in its own queries, which CI refuses.
 - Never send `err.Error()` to a client. Declare an error for the case, or let it become `server.internal`.
 - Features depend on each other in one direction (`account` imports `user`). When two features need each other, the shared part is a third feature, or one publishes an event the other subscribes to. Writes across features share a `store.WithTx`.
-- Calls to other services go through `httpclient`, one client per service, never `http.DefaultClient`: it has no timeout. A client that sends requests to URLs someone else chose (a presigned upload, a callback, a webhook endpoint) is built with `httpclient.WithSSRFGuard()`, and with `httpclient.WithNoRedirects()` unless it has to follow them (a file to fetch). The guard refuses any address that is not public, checked after the name is resolved; list an internal service or a local object store with `httpclient.AllowNetworks`, and the deployment's own public ranges with `httpclient.DenyNetworks`. Its `httpclient.ErrAddressNotAllowed` is handled where the request is made or becomes a 500; in a job, return it wrapped in `queue.Permanent`: no retry changes it. A dependency's rejection (`*httpclient.StatusError`) is handled where it is made or it becomes a 500; never forward a dependency's status or body to a client.
+- Calls to other services go through `httpclient`, one client per service, never `http.DefaultClient`: it has no timeout. A client that sends requests to URLs someone else chose (a presigned upload, a callback, a webhook endpoint) is built with `httpclient.WithSSRFGuard()`, and with `httpclient.WithNoRedirects()` unless it has to follow them (a file to fetch). The guard refuses any address that is not public, checked after the name is resolved; list an internal service or a local object store with `httpclient.AllowNetworks`, and the deployment's own public ranges with `httpclient.DenyNetworks`. Its `httpclient.ErrAddressNotAllowed` is handled where the request is made or becomes a 500; in a job, return it wrapped in `queue.Permanent`: no retry changes it. A dependency's rejection (`*httpclient.StatusError`) is handled where it is made or it becomes a 500; never forward a dependency's status or body to a client. In tests the client gets an `httpclienttest.New(t)` as its transport (`httpclient.WithTransport`), in place of the guard: no test calls a real service.
 - Every goroutine has an owner that stops and waits for it: a `job`, a `lifecycle.Server`, or a function that waits before returning.
 - A job is enqueued, and an event published, in the transaction of the write that causes it (`store.Enqueue` and `store.Publish` with the `ctx` of `store.WithTx`), never after the commit: a crash in between would lose it. Handlers and subscribers are safe to run twice.
 - Split a package by feature before it reaches about 50 files.
