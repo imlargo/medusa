@@ -1174,7 +1174,10 @@ func TestCancelStopsARunningJob(t *testing.T) {
 	causes := make(chan error, 1)
 	var runs, givenUp atomic.Int32
 	worker := fastWorker(c, Queues{DefaultQueue: 1},
-		WithLease(600*time.Millisecond), // renewed, and so told, every 200ms
+		// Renewed, and so told, every second. A shorter lease is lost on a
+		// slow runner before the cancel is seen: one renewal that takes
+		// longer than a third of it ends the run with ErrLeaseLost.
+		WithLease(3*time.Second),
 		WithOnGiveUp(func(context.Context, *Job, error) error { givenUp.Add(1); return nil }),
 	)
 	worker.Handle("render", func(ctx context.Context, _ *Job) error {
