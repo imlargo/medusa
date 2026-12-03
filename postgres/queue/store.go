@@ -5,9 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/imlargo/medusa/postgres"
 )
@@ -503,4 +505,33 @@ func (c *Client) deleteFinished(ctx context.Context, retention time.Duration) er
 		  AND finished_at < now() - make_interval(secs => $1::double precision)`,
 		retention.Seconds())
 	return err
+}
+
+// ErrSchemaOutdated is returned by [Worker.Start] when the table of the
+// jobs does not exist or lacks a column this version reads: [Install] did
+// not run, or ran from an older version.
+var ErrSchemaOutdated = errors.New("queue: the table medusa_jobs is missing or older than this version: run queue.Install, in the migration step, before starting its workers")
+
+// SQLSTATEs of a statement that names what the schema does not have.
+const (
+	undefinedTable  = "42P01"
+	undefinedColumn = "42703"
+)
+
+// addedColumns are the columns schema.sql adds to a table of an earlier
+// version. A test keeps the list equal to the file.
+var addedColumns = []string{"metadata", "cancel_requested_at", "steps", "concurrency_key", "concurrency_limit", "admitted"}
+
+// checkSchema reports ErrSchemaOutdated when the table lacks a column that
+// Install adds. Without it a worker of a new version on an old table would
+// fail every claim, and say so at every poll. Any other failure is left to
+// the loops, which retry: a database that is down is not a wrong schema.
+func (c *Client) checkSchema(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, writeTimeout)
+	defer cancel()
+	_, err := c.conn.Exec(ctx, "SELECT "+strings.Join(addedColumns, ", ")+" FROM medusa_jobs LIMIT 0")
+	if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok && (pgErr.Code == undefinedTable || pgErr.Code == undefinedColumn) {
+		return fmt.Errorf("%w (%s)", ErrSchemaOutdated, pgErr.Message)
+	}
+	return nil
 }
