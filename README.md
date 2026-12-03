@@ -7,6 +7,7 @@ go get github.com/imlargo/medusa            # core
 go get github.com/imlargo/medusa/postgres   # battery: pgx pool, goose migrations, test databases
 go get github.com/imlargo/medusa/api        # battery: typed routes and OpenAPI 3.1, on Huma
 go get github.com/imlargo/medusa/auth       # battery: JWT and its middleware
+go get github.com/imlargo/medusa/auth/oidc  # battery: sign-in at Google, Microsoft, GitHub or any OpenID Connect issuer
 go get github.com/imlargo/medusa/env        # battery: typed environment variables
 go get github.com/imlargo/medusa/storage    # battery: S3-compatible object storage
 ```
@@ -45,6 +46,8 @@ Each is its own module, with its own dependencies and versions. Choosing one is 
 | `postgres/idempotency` | Stored answers for requests sent with an `Idempotency-Key` | (same module) |
 | `postgres/queue` | A job queue: enqueued in the caller's transaction, claimed with leases, retried, periodic jobs once per cluster | (same module) |
 | `auth` | The caller as a `Principal` in the context: bearer tokens (`JWT[S]`, signed with a secret or with Ed25519 key pairs that rotate and are published as a JWKS), tokens of another issuer (`Verifier[S]`) and API keys per client tried in order, scopes with `Require`, the tenant per request with `Enrich` | golang-jwt v5 |
+| `auth/oidc` | Sign-in at an identity provider: Google, Microsoft, GitHub or any OpenID Connect issuer, with PKCE, state, nonce and the ID token verified. Returns who signed in; the application decides which account that is | go-oidc v3, x/oauth2 |
+| `auth/oidc/oidctest` | An OpenID Connect issuer on a local server, for tests | (same module) |
 | `api` | The API contract, FastAPI style: one typed input per route drives binding, validation, OpenAPI 3.1 and the documented errors; resources answered without an envelope | Huma v2 |
 | `storage` | S3-compatible object storage (Cloudflare R2): uploads (sized, streamed, presigned), downloads, head, copy, list, bulk delete, key validation | AWS SDK v2 |
 | `tracing` | OpenTelemetry traces across requests, statements, jobs and outbound calls, exported over OTLP | OpenTelemetry |
@@ -106,7 +109,7 @@ The repository holds several modules, tied together by a committed `go.work`:
 - `cmd/medusa/` is the `medusa` command, `github.com/imlargo/medusa/cmd/medusa`.
 - [`app/`](app/README.md) is an API built on them, `github.com/imlargo/medusa/app`. It is a working application and the starting point for new ones.
 
-From the root, `go test ./... ./api/... ./auth/... ./env/... ./mail/... ./postgres/... ./redis/... ./storage/... ./tracing/... ./app/...` checks every module against this checkout. `./...` alone stops at the nested modules.
+From the root, `go test ./... ./api/... ./auth/... ./auth/oidc/... ./env/... ./mail/... ./postgres/... ./redis/... ./storage/... ./tracing/... ./app/...` checks every module against this checkout. `./...` alone stops at the nested modules.
 
 Where new code goes, step-by-step recipes and the repo rules are in [AGENTS.md](AGENTS.md). Project status is in [context.md](context.md).
 

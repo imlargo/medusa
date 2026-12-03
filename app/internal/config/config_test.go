@@ -313,7 +313,14 @@ func TestSignInProvidersAreValidated(t *testing.T) {
 		{
 			name:    "a public URL with a query",
 			env:     map[string]string{envPublicURL: "https://api.example.com?x=1", envGoogleClientID: "id", envGoogleClientSecret: "secret"},
-			wantErr: envPublicURL + ": must have no credentials",
+			wantErr: envPublicURL + ": must be a scheme and a host only",
+		},
+		{
+			// The sign-in cookie is sent to /v1/auth/providers, which a
+			// path in front of the routes would not match.
+			name:    "a public URL with a path",
+			env:     map[string]string{envPublicURL: "https://example.com/api", envGoogleClientID: "id", envGoogleClientSecret: "secret"},
+			wantErr: envPublicURL + ": must be a scheme and a host only",
 		},
 		{
 			name:    "plain http outside development",

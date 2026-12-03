@@ -34,25 +34,44 @@ func Google(cfg Config, opts ...Option) (*Provider, error) {
 }
 
 // Microsoft signs users in with an account of one Microsoft Entra tenant,
-// given by its ID or its domain. Its identities are named [NameMicrosoft].
+// given by its ID: the "Directory (tenant) ID" of the application's
+// registration, a GUID. Its identities are named [NameMicrosoft].
 //
-// The shared endpoints ("common", "organizations", "consumers") are
-// refused: their tokens name the issuer of the user's own tenant, which
-// cannot be checked against one configured here.
+// A tenant's domain and the shared endpoints ("common", "organizations",
+// "consumers") are refused: Entra names the issuer by the tenant's ID
+// whatever the URL said, and an issuer that is not the one configured
+// cannot be checked.
 //
 // An email is verified only when the token carries the "xms_edov" claim as
 // true. Entra lets an administrator set a user's email to any value, so the
 // address alone proves nothing; add the optional claim to the application's
 // registration to link accounts by email.
 func Microsoft(tenant string, cfg Config, opts ...Option) (*Provider, error) {
-	switch strings.ToLower(tenant) {
-	case "":
-		return nil, errors.New("oidc: microsoft needs a tenant")
-	case "common", "organizations", "consumers":
-		return nil, fmt.Errorf("oidc: microsoft needs the ID or the domain of one tenant, not %q", tenant)
+	if !isGUID(tenant) {
+		return nil, fmt.Errorf("oidc: microsoft needs the ID of one tenant, a GUID, not %q", tenant)
 	}
+	// Entra writes the ID in lowercase in the issuer it names.
+	tenant = strings.ToLower(tenant)
 	verified := func(claims idClaims) bool { return bool(claims.DomainVerified) }
 	return newDiscovered(NameMicrosoft, fmt.Sprintf(microsoftIssuer, tenant), cfg, verified, opts)
+}
+
+// isGUID reports whether s is written as 8-4-4-4-12 hexadecimal digits.
+func isGUID(s string) bool {
+	if len(s) != 36 {
+		return false
+	}
+	for i, r := range s {
+		switch {
+		case i == 8 || i == 13 || i == 18 || i == 23:
+			if r != '-' {
+				return false
+			}
+		case (r < '0' || r > '9') && (r < 'a' || r > 'f') && (r < 'A' || r > 'F'):
+			return false
+		}
+	}
+	return true
 }
 
 // GitHub signs users in with a GitHub account, over OAuth2: GitHub issues
@@ -93,7 +112,8 @@ func (p *Provider) githubIdentity(ctx context.Context, api string, token *oauth2
 		Primary  bool   `json:"primary"`
 		Verified bool   `json:"verified"`
 	}
-	if err := p.getJSON(ctx, api+"/user/emails", token, &emails); err != nil {
+	// The most a page holds: the primary address is not left on a second.
+	if err := p.getJSON(ctx, api+"/user/emails?per_page=100", token, &emails); err != nil {
 		return Identity{}, err
 	}
 

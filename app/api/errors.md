@@ -10,6 +10,7 @@ Every error the API answers with, as the `code` of its RFC 9457 problem. Generat
 | `account.idempotency_key_with_password` | 400 | invalid | a request that carries a password cannot be sent with an Idempotency-Key |
 | `account.invalid_credentials` | 401 | unauthenticated | invalid email or password |
 | `account.invalid_sign_in_code` | 400 | invalid | the sign-in code is invalid or expired: start the sign-in again |
+| `account.invalid_sign_in_start` | 400 | invalid | start the sign-in with a challenge, and to sign in or to link |
 | `account.password_hash_failed` | 500 | internal | could not process the password |
 | `account.provider_account_taken` | 409 | conflict | this provider account is already linked to another account |
 | `account.provider_already_linked` | 409 | conflict | your account already has another account of this provider linked |

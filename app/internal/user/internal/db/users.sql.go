@@ -199,6 +199,29 @@ func (q *Queries) ReplaceUserPassword(ctx context.Context, arg ReplaceUserPasswo
 	return result.RowsAffected(), nil
 }
 
+const requestUserPendingEmail = `-- name: RequestUserPendingEmail :execrows
+UPDATE users
+SET pending_email = $1, updated_at = now()
+WHERE id = $2 AND password = $3
+`
+
+type RequestUserPendingEmailParams struct {
+	PendingEmail pgtype.Text
+	ID           int64
+	Password     string
+}
+
+// Only while the stored hash is still the one the caller proved to know. One
+// statement: a read that locked the row first would make two requests of
+// the same account wait for each other.
+func (q *Queries) RequestUserPendingEmail(ctx context.Context, arg RequestUserPendingEmailParams) (int64, error) {
+	result, err := q.db.Exec(ctx, requestUserPendingEmail, arg.PendingEmail, arg.ID, arg.Password)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const setUserPendingEmail = `-- name: SetUserPendingEmail :exec
 UPDATE users
 SET pending_email = $1, updated_at = now()

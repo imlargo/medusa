@@ -57,6 +57,15 @@ func (r *Repository) Get(ctx context.Context, provider, subject string) (*Identi
 	return toIdentity(row), nil
 }
 
+// DeleteOfUser removes every link to the user: no provider account signs
+// in to it until one is linked again.
+func (r *Repository) DeleteOfUser(ctx context.Context, userID int64) error {
+	if err := r.queries(ctx).DeleteUserIdentities(ctx, userID); err != nil {
+		return classify("delete the identities of a user", err)
+	}
+	return nil
+}
+
 func toIdentity(row db.Identity) *Identity {
 	return &Identity{
 		Provider:  row.Provider,

@@ -56,6 +56,11 @@ var (
 	// one as the end of its session.
 	ErrInvalidSignInCode = apperr.Invalid("account.invalid_sign_in_code", "the sign-in code is invalid or expired: start the sign-in again")
 
+	// ErrInvalidSignInStart: the sign-in at a provider was started without
+	// the challenge that ties its code to the page that started it, or for
+	// something a sign-in is not for. A mistake of the frontend.
+	ErrInvalidSignInStart = apperr.Invalid("account.invalid_sign_in_start", "start the sign-in with a challenge, and to sign in or to link")
+
 	// ErrProviderEmailUnverified: the provider account is linked to no
 	// user, and the provider did not verify an email for it, so it says
 	// nothing about whose account it is. The user signs in with a password

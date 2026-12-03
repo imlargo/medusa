@@ -133,3 +133,42 @@ func TestASignedInAccountLinksAProviderWhateverTheEmails(t *testing.T) {
 		t.Errorf("LinkIdentity() of the same subject at another provider = %v", err)
 	}
 }
+
+// Whoever knew the password may have linked a provider account of their
+// own. The owner's reset ends that with the password and the sessions.
+func TestAPasswordResetRemovesTheLinksOfTheAccount(t *testing.T) {
+	t.Parallel()
+	svc, pool, ada := newAccount(t)
+	ctx := t.Context()
+	if err := user.NewRepository(pool).MarkEmailVerified(ctx, ada.User.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	theirs := atGoogle("g-mallory", "mallory@example.com", true)
+	if err := svc.LinkIdentity(ctx, ada.User.ID, theirs); err != nil {
+		t.Fatalf("LinkIdentity() = %v", err)
+	}
+
+	_, reset, err := svc.IssuePasswordReset(ctx, "ada@example.com")
+	if err != nil {
+		t.Fatalf("IssuePasswordReset() = %v", err)
+	}
+	if err := svc.ResetPassword(ctx, reset, "a new passphrase"); err != nil {
+		t.Fatalf("ResetPassword() = %v", err)
+	}
+
+	// The provider account is nobody's now: it signs in to an account of
+	// its own, not to the one it was linked to.
+	signedIn, err := svc.SignInWith(ctx, theirs)
+	if err != nil {
+		t.Fatalf("SignInWith() after the reset = %v", err)
+	}
+	if signedIn.User.ID == ada.User.ID {
+		t.Errorf("SignInWith() after the reset signed in to user %d, want the link gone with the password", ada.User.ID)
+	}
+
+	// The owner's own provider account, with the address of the account,
+	// is linked again by signing in.
+	mine, err := svc.SignInWith(ctx, atGoogle("g-ada", "ada@example.com", true))
+	wantUser(t, mine, err, ada.User.ID, "SignInWith() the owner's provider account after the reset")
+}

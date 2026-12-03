@@ -26,6 +26,23 @@ import (
 // else, who knows its password and would share the account from then on.
 // In both cases the owner signs in with the password and calls Link.
 func (s *Service) SignInWith(ctx context.Context, who oidc.Identity) (*Session, error) {
+	account, err := s.accountOf(ctx, who)
+	if errors.Is(err, user.ErrEmailTaken) || errors.Is(err, ErrProviderAccountTaken) {
+		// Another request created the user or the link since this one
+		// looked: the first two sign-ins of a provider account, or a
+		// registration with its address. What it wrote is there now, and a
+		// second look answers by it.
+		account, err = s.accountOf(ctx, who)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return s.sessionFor(ctx, account)
+}
+
+// accountOf returns the user who signs in at a provider, linking or
+// creating it as SignInWith says.
+func (s *Service) accountOf(ctx context.Context, who oidc.Identity) (*user.User, error) {
 	var account *user.User
 	err := s.store.WithTx(ctx, func(ctx context.Context) error {
 		linked, err := s.identities.Get(ctx, who.Provider, who.Subject)
@@ -62,20 +79,17 @@ func (s *Service) SignInWith(ctx context.Context, who oidc.Identity) (*Session, 
 		account = owner
 		return nil
 	})
-	if errors.Is(err, user.ErrEmailTaken) {
-		// Registered with this address between the lookup and the insert,
-		// and not verified: it was created a moment ago.
-		return nil, ErrProviderNotLinked.WithCause(err)
-	}
-	if err != nil {
-		return nil, err
-	}
-	return s.sessionFor(ctx, account)
+	return account, err
 }
 
 // LinkIdentity makes an account at an identity provider sign in to the
 // user from now on. The caller is signed in as userID, which is what
-// allows it: no email has to match or be verified.
+// allows it: the provider's email does not have to match or be verified.
+// The route asks for a user whose own address is verified: one that is not
+// may have been registered by someone who does not read that mailbox, and
+// a link would outlive the password its owner resets.
+//
+// A password reset removes the links of the account (ResetPassword).
 //
 // Linking the account the user already has linked changes nothing. An
 // account that signs in to another user is ErrProviderAccountTaken; a user
