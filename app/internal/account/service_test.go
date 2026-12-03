@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -58,7 +59,7 @@ func TestRegisterThenLogin(t *testing.T) {
 		t.Errorf("access token = %v (subject %v), want one for user %d", err, claims, registered.User.ID)
 	}
 
-	loggedIn, err := svc.Login(ctx, "ada@example.com", "correct horse")
+	loggedIn, err := svc.Login(ctx, "ada@example.com", "correct horse", "")
 	if err != nil {
 		t.Fatalf("Login() = %v", err)
 	}
@@ -81,7 +82,7 @@ func TestLoginFailuresAreIndistinguishable(t *testing.T) {
 		"wrong password": {"ada@example.com", "battery staple"},
 		"unknown email":  {"nobody@example.com", "correct horse"},
 	} {
-		if _, err := svc.Login(ctx, creds[0], creds[1]); !errors.Is(err, account.ErrInvalidCredentials) {
+		if _, err := svc.Login(ctx, creds[0], creds[1], ""); !errors.Is(err, account.ErrInvalidCredentials) {
 			t.Errorf("Login(%s) = %v, want ErrInvalidCredentials", name, err)
 		}
 	}
@@ -135,7 +136,7 @@ func TestLoginUpgradesAnOldHash(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, err := svc.Login(ctx, "old@example.com", "an old password"); err != nil {
+	if _, err := svc.Login(ctx, "old@example.com", "an old password", ""); err != nil {
 		t.Fatalf("Login() with a bcrypt hash = %v, want it to sign in", err)
 	}
 
@@ -146,7 +147,7 @@ func TestLoginUpgradesAnOldHash(t *testing.T) {
 	if !strings.HasPrefix(stored.Password, "$argon2id$") {
 		t.Errorf("stored hash = %q, want it replaced with argon2id", stored.Password[:10])
 	}
-	if _, err := svc.Login(ctx, "old@example.com", "an old password"); err != nil {
+	if _, err := svc.Login(ctx, "old@example.com", "an old password", ""); err != nil {
 		t.Errorf("Login() after the upgrade = %v, want it to sign in", err)
 	}
 }
@@ -190,7 +191,7 @@ func TestMeForgetsACachedUserWhenItsWriteCommits(t *testing.T) {
 
 	rolledBack := errors.New("the rest of the transaction fails")
 	err = shared.WithTx(ctx, func(ctx context.Context) error {
-		if _, err := svc.Login(ctx, "cached@example.com", "an old password"); err != nil {
+		if _, err := svc.Login(ctx, "cached@example.com", "an old password", ""); err != nil {
 			return err
 		}
 		return rolledBack
@@ -202,7 +203,7 @@ func TestMeForgetsACachedUserWhenItsWriteCommits(t *testing.T) {
 		t.Error("the cached user was dropped for a write that rolled back")
 	}
 
-	if _, err := svc.Login(ctx, "cached@example.com", "an old password"); err != nil {
+	if _, err := svc.Login(ctx, "cached@example.com", "an old password", ""); err != nil {
 		t.Fatalf("Login() = %v", err)
 	}
 	if _, found, _ := cache.Get(ctx, key); found {
@@ -239,7 +240,7 @@ func TestANewResetLinkVoidsTheOneBefore(t *testing.T) {
 	if err := svc.ResetPassword(ctx, first, "a brand new passphrase"); !errors.Is(err, auth.ErrInvalidOneTimeToken) {
 		t.Errorf("ResetPassword() with the older link = %v, want auth.ErrInvalidOneTimeToken", err)
 	}
-	if _, err := svc.Login(ctx, "ada@example.com", "correct horse"); err != nil {
+	if _, err := svc.Login(ctx, "ada@example.com", "correct horse", ""); err != nil {
 		t.Errorf("Login() after a refused reset = %v, want the password unchanged", err)
 	}
 	if err := svc.ResetPassword(ctx, second, "a brand new passphrase"); err != nil {
@@ -267,7 +268,7 @@ func TestSessionsAreListedAndEnded(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Register() = %v", err)
 	}
-	laptop, err := svc.Login(session.WithUserAgent(ctx, "laptop"), "ada@example.com", "correct horse")
+	laptop, err := svc.Login(session.WithUserAgent(ctx, "laptop"), "ada@example.com", "correct horse", "")
 	if err != nil {
 		t.Fatalf("Login() = %v", err)
 	}
@@ -335,7 +336,7 @@ func TestSessionsAreListedAndEnded(t *testing.T) {
 
 	// A token that names a session that ended keeps nothing: "all but that
 	// one" would be all of them.
-	again, err := svc.Login(ctx, "ada@example.com", "correct horse")
+	again, err := svc.Login(ctx, "ada@example.com", "correct horse", "")
 	if err != nil {
 		t.Fatalf("Login() = %v", err)
 	}
@@ -392,13 +393,13 @@ func TestTheOwnerOfAMailboxDoesNotVerifyAnAccountSomeoneElseRegistered(t *testin
 	if err := svc.ResetPassword(ctx, reset, "grace's new password"); err != nil {
 		t.Fatalf("ResetPassword() = %v", err)
 	}
-	if _, err := svc.Login(ctx, "grace@example.com", "the registrant's own"); !errors.Is(err, account.ErrInvalidCredentials) {
+	if _, err := svc.Login(ctx, "grace@example.com", "the registrant's own", ""); !errors.Is(err, account.ErrInvalidCredentials) {
 		t.Errorf("Login() by the registrant after the reset = %v, want ErrInvalidCredentials", err)
 	}
 	if _, err := svc.Refresh(ctx, registrant.Tokens.RefreshToken); !errors.Is(err, auth.ErrInvalidRefreshToken) {
 		t.Errorf("Refresh() of the registrant's session after the reset = %v, want auth.ErrInvalidRefreshToken", err)
 	}
-	owner, err := svc.Login(ctx, "grace@example.com", "grace's new password")
+	owner, err := svc.Login(ctx, "grace@example.com", "grace's new password", "")
 	if err != nil {
 		t.Fatalf("Login() by the owner after the reset = %v", err)
 	}
@@ -561,7 +562,7 @@ func TestASignInDuringAResetDoesNotOutliveIt(t *testing.T) {
 	// The old password is still the committed one: the sign-in verifies it.
 	signedIn := make(chan error, 1)
 	go func() {
-		_, err := svc.Login(ctx, "ada@example.com", "correct horse")
+		_, err := svc.Login(ctx, "ada@example.com", "correct horse", "")
 		signedIn <- err
 	}()
 	select {
@@ -616,27 +617,120 @@ func TestLoginSlowsAnAccountAfterFailedSignIns(t *testing.T) {
 
 	for range throttle.FreeAttempts {
 		// The email is counted as the account's however it is typed.
-		if _, err := svc.Login(ctx, " ADA@example.com", "a wrong guess"); !errors.Is(err, account.ErrInvalidCredentials) {
+		if _, err := svc.Login(ctx, " ADA@example.com", "a wrong guess", ""); !errors.Is(err, account.ErrInvalidCredentials) {
 			t.Fatalf("Login() with a wrong password = %v, want ErrInvalidCredentials", err)
 		}
 	}
-	if _, err := svc.Login(ctx, "ada@example.com", "correct horse"); !errors.Is(err, account.ErrInvalidCredentials) {
+	if _, err := svc.Login(ctx, "ada@example.com", "correct horse", ""); !errors.Is(err, account.ErrInvalidCredentials) {
 		t.Fatalf("Login() with the right password during the wait = %v, want ErrInvalidCredentials", err)
 	}
 
 	advance(throttle.Delay(throttle.FreeAttempts))
-	if _, err := svc.Login(ctx, "ada@example.com", "correct horse"); err != nil {
+	if _, err := svc.Login(ctx, "ada@example.com", "correct horse", ""); err != nil {
 		t.Fatalf("Login() with the right password after the wait = %v", err)
 	}
 
 	// The success started the count over.
 	for range throttle.FreeAttempts - 1 {
-		if _, err := svc.Login(ctx, "ada@example.com", "a wrong guess"); !errors.Is(err, account.ErrInvalidCredentials) {
+		if _, err := svc.Login(ctx, "ada@example.com", "a wrong guess", ""); !errors.Is(err, account.ErrInvalidCredentials) {
 			t.Fatalf("Login() with a wrong password = %v, want ErrInvalidCredentials", err)
 		}
 	}
-	if _, err := svc.Login(ctx, "ada@example.com", "correct horse"); err != nil {
+	if _, err := svc.Login(ctx, "ada@example.com", "correct horse", ""); err != nil {
 		t.Errorf("Login() on the last free attempt = %v, want it to work", err)
+	}
+}
+
+// Someone guesses at an account without pause. Its owner signs in from a
+// client that signed in before, which is counted apart, and right after a
+// reset, with the token of the link as the device token. Without either,
+// the right password is refused like a wrong one.
+func TestTheOwnerSignsInWhileSomeoneGuessesAtTheAccount(t *testing.T) {
+	t.Parallel()
+	pool := pgtest.New(t, migrations.FS)
+	if err := queue.Install(t.Context(), pool); err != nil {
+		t.Fatalf("install the job queue: %v", err)
+	}
+	// A clock that stands still: the wait never ends by itself.
+	started := time.Now()
+	type signIn struct {
+		result account.SignInResult
+		known  bool
+	}
+	var heard []signIn
+	svc := account.NewService(store.New(pool), user.NewRepository(pool), session.NewRepository(pool), token.NewRepository(pool), identity.NewRepository(pool), auth.MustNewJWT[int64](strings.Repeat("s", 32)), time.Minute, time.Hour, 0,
+		account.WithLoginThrottle(throttle.New(pool, throttle.WithClock(func() time.Time { return started }))),
+		account.WithOnSignIn(func(result account.SignInResult, known bool) { heard = append(heard, signIn{result, known}) }),
+	)
+	ctx := t.Context()
+	guess := func() {
+		t.Helper()
+		for range throttle.FreeAttempts + 1 {
+			if _, err := svc.Login(ctx, "ada@example.com", "a wrong guess", ""); !errors.Is(err, account.ErrInvalidCredentials) {
+				t.Fatalf("Login() with a wrong password = %v, want ErrInvalidCredentials", err)
+			}
+		}
+	}
+
+	registered, err := svc.Register(ctx, "ada@example.com", "correct horse")
+	if err != nil || registered.DeviceToken == "" {
+		t.Fatalf("Register() = %+v, %v, want a device token", registered, err)
+	}
+	guess()
+	if _, err := svc.Login(ctx, "ada@example.com", "correct horse", ""); !errors.Is(err, account.ErrInvalidCredentials) {
+		t.Fatalf("Login() of a client the account does not know, during the wait = %v, want ErrInvalidCredentials", err)
+	}
+
+	signedIn, err := svc.Login(ctx, "ada@example.com", "correct horse", registered.DeviceToken)
+	if err != nil {
+		t.Fatalf("Login() of a known client while someone guesses = %v, want the owner in", err)
+	}
+	if signedIn.DeviceToken != registered.DeviceToken {
+		t.Errorf("Login() of a known client gave device token %q, want the one it presented", signedIn.DeviceToken)
+	}
+	// The owner's sign-in gave the guesser no attempts back.
+	if _, err := svc.Login(ctx, "ada@example.com", "correct horse", ""); !errors.Is(err, account.ErrInvalidCredentials) {
+		t.Errorf("Login() of a stranger after the owner signed in = %v, want it still waiting", err)
+	}
+	// A device token is of one account: on another it counts as none.
+	if _, err := svc.Register(ctx, "grace@example.com", "battery staple"); err != nil {
+		t.Fatalf("Register() = %v", err)
+	}
+	other, err := svc.Login(ctx, "grace@example.com", "battery staple", registered.DeviceToken)
+	if err != nil || other.DeviceToken == "" || other.DeviceToken == registered.DeviceToken {
+		t.Errorf("Login() with the device token of another account = %+v, %v, want a sign-in with a token of its own", other, err)
+	}
+
+	want := []signIn{
+		{account.SignInRefused, false}, {account.SignInRefused, false}, {account.SignInRefused, false}, {account.SignInRefused, false}, {account.SignInRefused, false},
+		{account.SignInSlowed, false}, {account.SignInSlowed, false},
+		{account.SignInAccepted, true},
+		{account.SignInSlowed, false},
+		{account.SignInAccepted, false},
+	}
+	if !slices.Equal(heard, want) {
+		t.Errorf("the sign-ins heard = %v, want %v", heard, want)
+	}
+
+	// The owner forgot the password. The reset forgets the device and
+	// gives the free attempts back, which the guesser takes at once.
+	_, reset, err := svc.IssuePasswordReset(ctx, "ada@example.com")
+	if err != nil {
+		t.Fatalf("IssuePasswordReset() = %v", err)
+	}
+	if err := svc.ResetPassword(ctx, reset, "a new passphrase"); err != nil {
+		t.Fatalf("ResetPassword() = %v", err)
+	}
+	guess()
+	if _, err := svc.Login(ctx, "ada@example.com", "a new passphrase", registered.DeviceToken); !errors.Is(err, account.ErrInvalidCredentials) {
+		t.Errorf("Login() with a device token from before the reset = %v, want it counted with the strangers", err)
+	}
+	recovered, err := svc.Login(ctx, "ada@example.com", "a new passphrase", reset)
+	if err != nil {
+		t.Fatalf("Login() right after the reset, with the token of its link = %v, want the owner in", err)
+	}
+	if recovered.DeviceToken != reset {
+		t.Errorf("Login() after the reset gave device token %q, want the one it presented", recovered.DeviceToken)
 	}
 }
 
@@ -657,9 +751,9 @@ func TestAPasswordResetEndsTheWait(t *testing.T) {
 		t.Fatalf("Register() = %v", err)
 	}
 	for range throttle.FreeAttempts {
-		_, _ = svc.Login(ctx, "ada@example.com", "a wrong guess")
+		_, _ = svc.Login(ctx, "ada@example.com", "a wrong guess", "")
 	}
-	if _, err := svc.Login(ctx, "ada@example.com", "correct horse"); !errors.Is(err, account.ErrInvalidCredentials) {
+	if _, err := svc.Login(ctx, "ada@example.com", "correct horse", ""); !errors.Is(err, account.ErrInvalidCredentials) {
 		t.Fatalf("Login() during the wait = %v, want ErrInvalidCredentials", err)
 	}
 
@@ -670,7 +764,7 @@ func TestAPasswordResetEndsTheWait(t *testing.T) {
 	if err := svc.ResetPassword(ctx, reset, "a new passphrase"); err != nil {
 		t.Fatalf("ResetPassword() = %v", err)
 	}
-	if _, err := svc.Login(ctx, "ada@example.com", "a new passphrase"); err != nil {
+	if _, err := svc.Login(ctx, "ada@example.com", "a new passphrase", ""); err != nil {
 		t.Errorf("Login() after the reset = %v, want the owner in at once", err)
 	}
 }
@@ -709,7 +803,7 @@ func TestChangePasswordAsksForTheCurrentOneAndSignsTheOthersOut(t *testing.T) {
 	ctx := t.Context()
 	userID, current := here.User.ID, sessionOf(t, here.Tokens.AccessToken)
 
-	elsewhere, err := svc.Login(ctx, "ada@example.com", "correct horse")
+	elsewhere, err := svc.Login(ctx, "ada@example.com", "correct horse", "")
 	if err != nil {
 		t.Fatalf("Login() = %v", err)
 	}
@@ -723,17 +817,17 @@ func TestChangePasswordAsksForTheCurrentOneAndSignsTheOthersOut(t *testing.T) {
 	if err := svc.ChangePassword(ctx, userID, current, "correct horse", "short"); !errors.Is(err, password.ErrTooShort) {
 		t.Errorf("ChangePassword() to a password the policy rejects = %v, want password.ErrTooShort", err)
 	}
-	if _, err := svc.Login(ctx, "ada@example.com", "correct horse"); err != nil {
+	if _, err := svc.Login(ctx, "ada@example.com", "correct horse", ""); err != nil {
 		t.Fatalf("Login() after the refused changes = %v, want the password unchanged", err)
 	}
 
 	if err := svc.ChangePassword(ctx, userID, current, "correct horse", "a new passphrase"); err != nil {
 		t.Fatalf("ChangePassword() = %v", err)
 	}
-	if _, err := svc.Login(ctx, "ada@example.com", "correct horse"); !errors.Is(err, account.ErrInvalidCredentials) {
+	if _, err := svc.Login(ctx, "ada@example.com", "correct horse", ""); !errors.Is(err, account.ErrInvalidCredentials) {
 		t.Errorf("Login() with the old password = %v, want ErrInvalidCredentials", err)
 	}
-	if _, err := svc.Login(ctx, "ada@example.com", "a new passphrase"); err != nil {
+	if _, err := svc.Login(ctx, "ada@example.com", "a new passphrase", ""); err != nil {
 		t.Errorf("Login() with the new password = %v", err)
 	}
 	if _, err := svc.Refresh(ctx, elsewhere.Tokens.RefreshToken); !errors.Is(err, auth.ErrInvalidRefreshToken) {
@@ -764,10 +858,10 @@ func TestChangePasswordFromAnEndedSessionChangesNothing(t *testing.T) {
 	if err := svc.ChangePassword(ctx, userID, current, "correct horse", "a new passphrase"); !errors.Is(err, account.ErrCurrentSessionUnknown) {
 		t.Fatalf("ChangePassword() from a session that ended = %v, want ErrCurrentSessionUnknown", err)
 	}
-	if _, err := svc.Login(ctx, "ada@example.com", "correct horse"); err != nil {
+	if _, err := svc.Login(ctx, "ada@example.com", "correct horse", ""); err != nil {
 		t.Errorf("Login() with the password from before = %v, want it unchanged", err)
 	}
-	if _, err := svc.Login(ctx, "ada@example.com", "a new passphrase"); !errors.Is(err, account.ErrInvalidCredentials) {
+	if _, err := svc.Login(ctx, "ada@example.com", "a new passphrase", ""); !errors.Is(err, account.ErrInvalidCredentials) {
 		t.Errorf("Login() with the refused password = %v, want ErrInvalidCredentials", err)
 	}
 	if changed := eventstest.Published[account.PasswordChanged](t, pool, account.EventPasswordChanged); len(changed) != 0 {
@@ -796,8 +890,10 @@ func (c *clock) Advance(d time.Duration) {
 	c.now = c.now.Add(d)
 }
 
-// The guesses of the current password count with the failed sign-ins of
-// the account: a stolen token tries passwords no faster than a stranger.
+// The guesses of the current password are slowed as failed sign-ins are: a
+// stolen token tries passwords no faster than a stranger. They have a count
+// of their own, so they do not slow the sign-ins, and the guesses of
+// strangers at the account do not stop its owner from changing a password.
 func TestTheCurrentPasswordIsGuessedNoFasterThanASignIn(t *testing.T) {
 	t.Parallel()
 	pool := pgtest.New(t, migrations.FS)
@@ -824,8 +920,79 @@ func TestTheCurrentPasswordIsGuessedNoFasterThanASignIn(t *testing.T) {
 	if err := svc.ChangePassword(ctx, userID, current, "correct horse", "a new passphrase"); !errors.Is(err, account.ErrWrongPassword) {
 		t.Errorf("ChangePassword() with the right password during the wait = %v, want ErrWrongPassword", err)
 	}
-	if _, err := svc.Login(ctx, "ada@example.com", "correct horse"); !errors.Is(err, account.ErrInvalidCredentials) {
-		t.Errorf("Login() during the wait = %v, want the sign-in slowed by the same count", err)
+	if _, err := svc.Login(ctx, "ada@example.com", "correct horse", ""); err != nil {
+		t.Errorf("Login() while the password checks wait = %v, want the sign-ins counted apart", err)
+	}
+
+	// The other way round, on another account: someone guesses at its
+	// sign-in, and the owner, who is signed in, still changes the password.
+	grace, err := svc.Register(ctx, "grace@example.com", "battery staple")
+	if err != nil {
+		t.Fatalf("Register() = %v", err)
+	}
+	for range throttle.FreeAttempts + 1 {
+		_, _ = svc.Login(ctx, "grace@example.com", "a wrong guess", "")
+	}
+	if err := svc.ChangePassword(ctx, grace.User.ID, sessionOf(t, grace.Tokens.AccessToken), "battery staple", "a new passphrase"); err != nil {
+		t.Errorf("ChangePassword() while someone guesses at the sign-in = %v, want the owner not slowed by it", err)
+	}
+	// Changing it gave the guesser no attempts back, and forgot the clients
+	// the account knew: whoever had the old password may hold one.
+	if _, err := svc.Login(ctx, "grace@example.com", "a new passphrase", grace.DeviceToken); !errors.Is(err, account.ErrInvalidCredentials) {
+		t.Errorf("Login() with a device token from before the change of password = %v, want it counted with the strangers, who wait", err)
+	}
+}
+
+// The clients an account knew follow it to its new address. Nothing stays
+// under the old one: whoever registers it next owes nothing to a device
+// token of the account that left.
+func TestTheKnownClientsFollowAnAccountToItsNewAddress(t *testing.T) {
+	t.Parallel()
+	pool := pgtest.New(t, migrations.FS)
+	if err := queue.Install(t.Context(), pool); err != nil {
+		t.Fatalf("install the job queue: %v", err)
+	}
+	// A clock that stands still: the wait never ends by itself.
+	started := time.Now()
+	svc := account.NewService(store.New(pool), user.NewRepository(pool), session.NewRepository(pool), token.NewRepository(pool), identity.NewRepository(pool), auth.MustNewJWT[int64](strings.Repeat("s", 32)), time.Minute, time.Hour, 0,
+		account.WithLoginThrottle(throttle.New(pool, throttle.WithClock(func() time.Time { return started }))))
+	ctx := t.Context()
+	guessAt := func(email string) {
+		t.Helper()
+		for range throttle.FreeAttempts + 1 {
+			if _, err := svc.Login(ctx, email, "a wrong guess", ""); !errors.Is(err, account.ErrInvalidCredentials) {
+				t.Fatalf("Login() with a wrong password = %v, want ErrInvalidCredentials", err)
+			}
+		}
+	}
+
+	ada, err := svc.Register(ctx, "ada@example.com", "correct horse")
+	if err != nil {
+		t.Fatalf("Register() = %v", err)
+	}
+	if err := svc.RequestEmailChange(ctx, ada.User.ID, "correct horse", "ada@new.example.com"); err != nil {
+		t.Fatalf("RequestEmailChange() = %v", err)
+	}
+	_, change, err := svc.IssueEmailChange(ctx, ada.User.ID)
+	if err != nil {
+		t.Fatalf("IssueEmailChange() = %v", err)
+	}
+	if err := svc.ConfirmEmailChange(ctx, ada.User.ID, change); err != nil {
+		t.Fatalf("ConfirmEmailChange() = %v", err)
+	}
+
+	guessAt("ada@new.example.com")
+	if _, err := svc.Login(ctx, "ada@new.example.com", "correct horse", ada.DeviceToken); err != nil {
+		t.Errorf("Login() at the new address with the device token from before the change = %v, want the client still known", err)
+	}
+
+	// Someone else registers the address that became free.
+	if _, err := svc.Register(ctx, "ada@example.com", "battery staple"); err != nil {
+		t.Fatalf("Register() of the freed address = %v", err)
+	}
+	guessAt("ada@example.com")
+	if _, err := svc.Login(ctx, "ada@example.com", "battery staple", ada.DeviceToken); !errors.Is(err, account.ErrInvalidCredentials) {
+		t.Errorf("Login() to the new account with a device token of the one that left = %v, want it counted with the strangers, who wait", err)
 	}
 }
 
@@ -920,10 +1087,10 @@ func TestAnEmailChangeIsConfirmedByTheLinkMailedToTheNewAddress(t *testing.T) {
 	if err != nil || changed.Email != "ada@new.example.com" || changed.PendingEmail != "" || !changed.EmailVerified() {
 		t.Errorf("Me() = %+v, %v, want the new address, verified, with none waiting", changed, err)
 	}
-	if _, err := svc.Login(ctx, "ada@new.example.com", "correct horse"); err != nil {
+	if _, err := svc.Login(ctx, "ada@new.example.com", "correct horse", ""); err != nil {
 		t.Errorf("Login() with the new address = %v", err)
 	}
-	if _, err := svc.Login(ctx, "ada@example.com", "correct horse"); !errors.Is(err, account.ErrInvalidCredentials) {
+	if _, err := svc.Login(ctx, "ada@example.com", "correct horse", ""); !errors.Is(err, account.ErrInvalidCredentials) {
 		t.Errorf("Login() with the old address = %v, want ErrInvalidCredentials", err)
 	}
 	if err := svc.ConfirmEmailChange(ctx, userID, second); !errors.Is(err, auth.ErrInvalidOneTimeToken) {
@@ -1037,7 +1204,7 @@ func TestAChangeOfPasswordDropsAPendingEmailChange(t *testing.T) {
 	}
 
 	// The reset signed every session out: this one is new.
-	again, err := svc.Login(ctx, "ada@example.com", "correct horse")
+	again, err := svc.Login(ctx, "ada@example.com", "correct horse", "")
 	if err != nil {
 		t.Fatalf("Login() = %v", err)
 	}

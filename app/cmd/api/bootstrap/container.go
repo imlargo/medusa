@@ -528,8 +528,31 @@ func (c *Container) buildHealthService() *health.Service {
 	return svc
 }
 
+// countSignIns counts the password sign-ins by how they ended and by
+// whether the client was one the account knew, in account_sign_ins_total.
+// A rise of "slowed" for unknown clients is someone guessing at accounts;
+// for known ones it is owners who forgot their password.
+func countSignIns(registry *prometheus.Registry) func(account.SignInResult, bool) {
+	signIns := prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "account_sign_ins_total",
+		Help: "Password sign-ins, by result (accepted, refused, slowed, failed) and by whether the client was known to the account.",
+	}, []string{"result", "client"})
+	registry.MustRegister(signIns)
+
+	return func(result account.SignInResult, knownClient bool) {
+		client := "unknown"
+		if knownClient {
+			client = "known"
+		}
+		signIns.WithLabelValues(string(result), client).Inc()
+	}
+}
+
 func (c *Container) buildServices() *Services {
 	accountOpts := []account.Option{account.WithLoginThrottle(throttle.New(c.DB))}
+	if c.MetricsRegistry != nil {
+		accountOpts = append(accountOpts, account.WithOnSignIn(countSignIns(c.MetricsRegistry)))
+	}
 	if c.RedisClient != nil {
 		users := redis.NewCache[user.User](c.RedisClient, c.Logger, userCachePrefix, userCacheTTL)
 		accountOpts = append(accountOpts, account.WithUserCache(users))
