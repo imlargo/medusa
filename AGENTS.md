@@ -166,7 +166,7 @@ A client that sends an `Idempotency-Key` header with a POST, PUT, PATCH or DELET
 
 Everything goes inside the feature that owns the table, `app/internal/<feature>/`.
 
-1. A migration in `migrations/`, named by timestamp so it sorts after every other feature's: `20261128153000_create_orders.sql`, starting with `-- +goose Up`. Never edit a migration that has been applied. If CI's `migration order` job fails, another migration merged first with a later version: rename yours with a current timestamp. `migrate` refuses a migration older than one already applied.
+1. A migration in `migrations/`, named by timestamp so it sorts after every other feature's: `20261128153000_create_orders.sql`, starting with `-- +goose Up`. On a table that already has rows, write it as Change a table the app is using says. Never edit a migration that has been applied. If CI's `migration order` job fails, another migration merged first with a later version: rename yours with a current timestamp. `migrate` refuses a migration older than one already applied.
 2. The queries in `queries/x.sql`, each with `-- name: Name :one|:many|:exec`. They may read a table of another feature; they write only this feature's. All SQL goes here: a write passed as a string to `Exec` in Go code fails CI.
 3. For the feature's first table:
    - `migrations.go` with `//go:embed migrations/*.sql` and `var Migrations embed.FS` (copy `user/migrations.go`);
@@ -177,6 +177,47 @@ Everything goes inside the feature that owns the table, `app/internal/<feature>/
 6. Construct it in `container.go` and pass it to the services that use it.
 7. A test next to the repository using `pgtest.New(t, migrations.FS)`: the whole schema, cloned from a template (see `user/repository_test.go`).
 8. `make migrate` against your database.
+
+### Change a table the app is using
+
+A deploy applies the migration while the old code is still serving, and the new code starts after it. So a migration has to work with the code before it and the code after it, and must not hold a lock that requests wait behind. CI's `migration lint` job runs [squawk](https://squawkhq.com) on the migrations a PR adds and fails on the statements that do; the forms below pass it.
+
+Every migration starts with `SET lock_timeout = '5s';`. A statement that changes a table waits for its lock behind any transaction that is open on it, and every other query on the table then waits behind the statement. With the timeout the migration fails instead, and `migrate` is run again.
+
+| Change | How |
+|---|---|
+| Add a column | Nullable, or `NOT NULL` with a constant default. Never a default that is computed per row (`gen_random_uuid()`, `clock_timestamp()`): it rewrites the table |
+| Fill a column | From a job, in batches of a few thousand rows that each enqueue the next (see Add a background job). Never an `UPDATE` in the migration: it is one transaction over the whole table, and squawk does not see it |
+| Make a column `NOT NULL` | One migration adds `CONSTRAINT x CHECK (col IS NOT NULL) NOT VALID`. A later one runs `VALIDATE CONSTRAINT x`, then `ALTER COLUMN col SET NOT NULL`, which the valid check lets Postgres do without reading the table, then drops the check |
+| Add a foreign key or a check | `NOT VALID` in one migration, `VALIDATE CONSTRAINT` in a later one. In the same migration the lock of the first would be held for the scan of the second |
+| Add an index | `CREATE INDEX CONCURRENTLY`, in a migration of its own that goose runs outside a transaction (below) |
+| Add a unique constraint | A unique index built concurrently, then `ADD CONSTRAINT x UNIQUE USING INDEX the_index` |
+| Rename a column or a table, change a type | Expand and contract (below). `RENAME` and `ALTER COLUMN ... TYPE` break the code that is running |
+| Drop a column, a table or a constraint | Only in a release after the one whose code stopped using it, with `-- squawk-ignore ban-drop-column` (or `ban-drop-table`, `ban-drop-constraint`) on the line above and a comment that says since when nothing uses it |
+
+An index built concurrently:
+
+```sql
+-- +goose NO TRANSACTION
+-- +goose Up
+SET lock_timeout = '5s';
+DROP INDEX CONCURRENTLY IF EXISTS orders_shipped_at;
+CREATE INDEX CONCURRENTLY IF NOT EXISTS orders_shipped_at ON orders (shipped_at);
+
+-- +goose Down
+DROP INDEX CONCURRENTLY IF EXISTS orders_shipped_at;
+```
+
+A build that fails leaves an index marked invalid, which `IF NOT EXISTS` alone would take for the finished one: hence the `DROP` first. Outside a transaction nothing is rolled back, so the file holds this one change and every statement in it can run twice.
+
+**Expand and contract** replaces a column in steps that are each safe to deploy and to roll back:
+
+1. Expand. A migration adds the new column, nullable. The code writes both and reads the old one.
+2. Backfill. A job copies the old column into the new one for the rows written before step 1.
+3. Switch. The code reads the new column and still writes both. Constraints on the new column (`NOT NULL`, an index) go in here, in the forms above.
+4. Contract. The code stops writing the old column. The release after that one drops it.
+
+A step is a release: the next one starts when the previous is on every replica and will not be rolled back. sqlc reads the migrations, so a query that still names a dropped column fails `make sqlc`.
 
 ### Write to several repositories atomically
 
@@ -341,7 +382,7 @@ Every module (the core and each battery) is versioned and released on its own, w
 - A battery imports at most the core and its own integration, never the app or another battery.
 - Never run `go work sync`: it raises every module's dependencies to the highest version any of them uses.
 - Generated code (each feature's `internal/db`, `app/api/errors.md`) is regenerated, never edited. The OpenAPI document is not generated into the repo: it is built from the routes when the API starts, and served at `/openapi.json` and `/docs` when `DOCS_ENABLED` is on.
-- Migrations are additive and never run on API startup.
+- Migrations are additive and never run on API startup. What renames or removes goes through expand and contract, and every migration of a table with rows passes CI's `migration lint` (see Change a table the app is using).
 - Every error a client can see is an `apperr` error declared in an `errors.go`, with a `domain.rule` code. Causes go in `WithCause` and reach the log, never the response.
 - A credential that lasts never travels in a URL: URLs end up in proxy logs, histories and `Referer` headers. A connection that cannot send a header (`EventSource`, `WebSocket`) is opened with a single-use ticket from `auth.Tickets`.
 - Who may call a route is decided at the route: `auth.Require(scope)` for a scope, `auth.Enrich` for what needs a lookup per request (the tenant, a role). Whether the caller may touch one resource is a business rule in the service, with its declared error.

@@ -182,51 +182,66 @@ jobs:
           done
           exit $status
 
-  # TEMPORARY: what squawk says about the migrations there are and about
-  # the ones the recipe will show. Removed before the merge.
-  squawk-trial:
-    name: migration lint (trial)
+  # A migration can be correct and still stop production: an index built
+  # without CONCURRENTLY, a constraint validated in place or a column
+  # rewritten holds a lock that every request on the table waits behind.
+  # squawk reads the migrations this branch adds and fails on those. The ones
+  # already on the base are not read: an applied migration is never edited.
+  squawk:
+    name: migration lint
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - run: |
+        with:
+          fetch-depth: 0
+
+      - name: New migrations take no lock that stops the app
+        env:
+          BEFORE: ${{ github.event.before }}
+          SQUAWK_VERSION: v2.74.0
+          SQUAWK_SHA256: 62e2df12169cfdc77bb5f151261cdce419db9b72c49816d6fbcc421314bf1083
+        run: |
+          # A branch is compared with main; a push to main with what main was.
+          if [ "$GITHUB_REF_NAME" = "main" ]; then base="$BEFORE"; else base="origin/main"; fi
+          if ! git cat-file -e "$base^{commit}" 2>/dev/null; then
+            echo "no base commit to compare with"
+            exit 0
+          fi
+
+          git diff --name-only --diff-filter=A "$(git merge-base "$base" HEAD)" HEAD > "$RUNNER_TEMP/added.txt"
+          if ! grep -E '/migrations/[^/]+\.sql$' "$RUNNER_TEMP/added.txt" > "$RUNNER_TEMP/migrations.txt"; then
+            echo "no new migration"
+            exit 0
+          fi
+
           curl --fail --silent --show-error --location --output "$RUNNER_TEMP/squawk" \
-            https://github.com/sbdchd/squawk/releases/download/v2.74.0/squawk-linux-x64
-          echo "62e2df12169cfdc77bb5f151261cdce419db9b72c49816d6fbcc421314bf1083  $RUNNER_TEMP/squawk" | sha256sum --check
+            "https://github.com/sbdchd/squawk/releases/download/$SQUAWK_VERSION/squawk-linux-x64"
+          echo "$SQUAWK_SHA256  $RUNNER_TEMP/squawk" | sha256sum --check --quiet
           chmod +x "$RUNNER_TEMP/squawk"
-          "$RUNNER_TEMP/squawk" --version
 
-          lint() {
-            set +e
-            awk '/^-- \+goose Down/ { exit } { print }' "$1" \
+          status=0
+          while IFS= read -r file; do
+            # Only what a deploy runs: the Up section, which goose puts
+            # first. A file goose runs outside a transaction says so to
+            # goose, and here the same line says it to squawk; replaced in
+            # place, so the line numbers squawk reports are the file's.
+            if ! awk '/^-- \+goose Down/ { exit } { print }' "$file" \
               | sed 's/^-- +goose NO TRANSACTION.*/-- squawk-disable-assume-in-transaction/' \
-              | "$RUNNER_TEMP/squawk" --reporter gcc --stdin-filepath "$1"
-            echo "=== $1: exit $?"
-            set -e
-          }
-          for file in $(git ls-files | grep -E '/migrations/[^/]+\.sql$'); do lint "$file"; done
+              | "$RUNNER_TEMP/squawk" --reporter gcc --stdin-filepath "$file"; then
+              status=1
+            fi
+          done < "$RUNNER_TEMP/migrations.txt"
 
-          mkdir t && cd t
-          printf '%s\n' '-- +goose Up' "SET lock_timeout = '5s';" 'ALTER TABLE orders ADD COLUMN shipped_at timestamptz;' '' '-- +goose Down' 'ALTER TABLE orders DROP COLUMN shipped_at;' > r1_add_nullable.sql
-          printf '%s\n' '-- +goose Up' "SET lock_timeout = '5s';" "ALTER TABLE orders ADD COLUMN status text NOT NULL DEFAULT 'placed';" > r1b_add_constant_default.sql
-          printf '%s\n' '-- +goose Up' "SET lock_timeout = '5s';" 'ALTER TABLE orders ADD CONSTRAINT orders_shipped_at_set CHECK (shipped_at IS NOT NULL) NOT VALID;' > r2_check_not_valid.sql
-          printf '%s\n' '-- +goose Up' "SET lock_timeout = '5s';" 'ALTER TABLE orders VALIDATE CONSTRAINT orders_shipped_at_set;' 'ALTER TABLE orders ALTER COLUMN shipped_at SET NOT NULL;' '-- squawk-ignore ban-drop-constraint' 'ALTER TABLE orders DROP CONSTRAINT orders_shipped_at_set;' > r3_validate.sql
-          printf '%s\n' '-- +goose NO TRANSACTION' '-- +goose Up' "SET lock_timeout = '5s';" 'DROP INDEX CONCURRENTLY IF EXISTS orders_shipped_at;' 'CREATE INDEX CONCURRENTLY orders_shipped_at ON orders (shipped_at);' '' '-- +goose Down' 'DROP INDEX CONCURRENTLY IF EXISTS orders_shipped_at;' > r4_index.sql
-          printf '%s\n' '-- +goose NO TRANSACTION' '-- +goose Up' "SET lock_timeout = '5s';" 'CREATE INDEX CONCURRENTLY IF NOT EXISTS orders_shipped_at ON orders (shipped_at);' > r4b_index_if_not_exists.sql
-          printf '%s\n' '-- +goose Up' "SET lock_timeout = '5s';" 'ALTER TABLE orders ADD CONSTRAINT orders_number_unique UNIQUE USING INDEX orders_number_key;' > r5_unique_using_index.sql
-          printf '%s\n' '-- +goose Up' "SET lock_timeout = '5s';" 'ALTER TABLE orders ADD CONSTRAINT orders_user_fk FOREIGN KEY (user_id) REFERENCES users (id) NOT VALID;' > r6_fk_not_valid.sql
-          printf '%s\n' '-- +goose Up' "SET lock_timeout = '5s';" 'ALTER TABLE orders VALIDATE CONSTRAINT orders_user_fk;' > r6b_fk_validate.sql
-          printf '%s\n' '-- +goose Up' "SET lock_timeout = '5s';" '-- No release reads or writes legacy_note since v1.8.' '-- squawk-ignore ban-drop-column' 'ALTER TABLE orders DROP COLUMN legacy_note;' > r7_drop_column.sql
-          printf '%s\n' '-- +goose Up' 'CREATE TABLE orders (' '    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,' '    user_id bigint NOT NULL REFERENCES users (id),' '    note text,' '    created_at timestamptz NOT NULL DEFAULT now()' ');' 'CREATE INDEX orders_user_id ON orders (user_id);' > r8_new_table.sql
-          printf '%s\n' '-- +goose Up' 'ALTER TABLE orders ADD COLUMN shipped_at timestamptz;' > bad_no_timeout.sql
-          printf '%s\n' '-- +goose Up' "SET lock_timeout = '5s';" 'UPDATE orders SET shipped_at = created_at WHERE shipped_at IS NULL;' > bad_backfill.sql
-          for file in *.sql; do lint "$file"; done
+          if [ "$status" -ne 0 ]; then
+            echo "::error::a new migration is not safe to run while the app serves. AGENTS.md, 'Change a table the app is using', has the form each of these takes"
+          fi
+          exit "$status"
 
   # The one check main's protection requires, so adding a module to the
   # matrices never needs a settings change.
   ci:
     if: always()
-    needs: [test, lint, vulncheck, docker, migrations]
+    needs: [test, lint, vulncheck, docker, migrations, squawk]
     runs-on: ubuntu-latest
     steps:
       - name: Every job passed

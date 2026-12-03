@@ -180,7 +180,7 @@ Small items that unblock the rest or close a risk in the code today.
 | 7.4 | **Stream tickets**: a single-use ticket for SSE and websockets instead of `access_token` in the URL. Done (ADR 0010), unreleased: `auth.Tickets`, `redis.OneTime`, `POST /v1/events/ticket` | S | P0 | #91 |
 | 7.5 | **SSRF guard** in `httpclient`, checked in the dialer after DNS resolution. Done, unreleased: `WithSSRFGuard`, `AllowNetworks`, `DenyNetworks`, `GuardedTransport`, `ErrAddressNotAllowed` | S | P1 | #92 |
 | 7.6 | **OpenAPI diff in CI**: a breaking change to the contract fails the PR unless it is accepted | S | P0 | #93 |
-| 7.7 | **Migration lint** (squawk) and an expand and contract recipe | S | P1 | #94 |
+| 7.7 | **Migration lint** (squawk) and an expand and contract recipe. Done: the `migration lint` job, `.squawk.toml`, the recipe "Change a table the app is using" in AGENTS.md | S | P1 | #94 |
 | 7.8 | **Compose for development**: Postgres, Redis, Mailpit and Jaeger with `make up`. Done | S | P0 | #95 |
 | 7.9 | **Circuit breaker** in `httpclient`. Done, unreleased: `WithBreaker`, `Breaker`, `BreakerState`, `ErrBreakerOpen` | S | P1 | #96 |
 
