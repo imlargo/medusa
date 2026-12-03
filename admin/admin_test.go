@@ -111,6 +111,16 @@ func TestReadyLogsAChangeOnceAndStaysReadyWhileDegraded(t *testing.T) {
 		t.Errorf("three probes of one failure logged %d lines, want one with status=degraded: %s", n, logs)
 	}
 
+	// A prober that hangs up fails the check with its own cancellation.
+	// That is not a change of the dependency.
+	gone, cancel := context.WithCancel(t.Context())
+	cancel()
+	before := logs.Len()
+	mux.ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(gone, http.MethodGet, "/ready", nil))
+	if logs.Len() != before {
+		t.Errorf("a probe that was canceled logged: %s", logs.String()[before:])
+	}
+
 	database = nil
 	get(t, mux, "/ready")
 	get(t, mux, "/ready")
@@ -139,7 +149,7 @@ func TestMetricsAndPprofAreServedWhenAskedFor(t *testing.T) {
 	if got := get(t, mux, "/debug/pprof/nothing"); got.Code != http.StatusNotFound {
 		t.Errorf("GET /debug/pprof/nothing = %d, want 404", got.Code)
 	}
-	for _, path := range []string{"/debug/pprof/profile?seconds=0", "/debug/pprof/profile?seconds=301", "/debug/pprof/trace?seconds=soon"} {
+	for _, path := range []string{"/debug/pprof/profile?seconds=0", "/debug/pprof/profile?seconds=301", "/debug/pprof/trace?seconds=soon", "/debug/pprof/heap?seconds=30", "/debug/pprof/profile?seconds=9223372036854775807"} {
 		if got := get(t, mux, path); got.Code != http.StatusBadRequest {
 			t.Errorf("GET %s = %d, want 400", path, got.Code)
 		}

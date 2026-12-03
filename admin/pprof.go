@@ -57,6 +57,12 @@ func namedProfile(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "no such profile", http.StatusNotFound)
 		return
 	}
+	if r.URL.Query().Has("seconds") {
+		// What it would mean is the change of the profile over that time.
+		// Answering with the whole profile would pass for it.
+		http.Error(w, "seconds is for profile and trace: this profile is the total since the process started", http.StatusBadRequest)
+		return
+	}
 	debug, _ := strconv.Atoi(r.URL.Query().Get("debug"))
 	if debug != 0 {
 		plain(w)
@@ -103,7 +109,7 @@ func profileFor(w http.ResponseWriter, r *http.Request) (time.Duration, bool) {
 	run := defaultProfile
 	if raw := r.URL.Query().Get("seconds"); raw != "" {
 		seconds, err := strconv.Atoi(raw)
-		if err != nil || seconds < 1 || time.Duration(seconds)*time.Second > maxProfile {
+		if err != nil || seconds < 1 || seconds > int(maxProfile.Seconds()) {
 			http.Error(w, "seconds is a number from 1 to "+strconv.Itoa(int(maxProfile.Seconds())), http.StatusBadRequest)
 			return 0, false
 		}

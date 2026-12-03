@@ -74,7 +74,9 @@ func WithMetrics(handler http.Handler) Option {
 // taking one costs CPU for as long as it runs: this is the reason the
 // listener is private. A CPU profile or a trace runs for the seconds the
 // request asks for, at most five minutes, whatever the write timeout of the
-// server; one of each at a time. Build the listener with a short shutdown
+// server; one of each at a time. The other profiles are totals since the
+// process started: ?seconds= on one of them, which go tool pprof -seconds
+// sends to ask for the change over that time, is refused. Build the listener with a short shutdown
 // timeout (httpserver.WithShutdownTimeout): nothing it serves is worth
 // holding a shutdown for.
 //
@@ -120,6 +122,11 @@ func ready(service *health.Service, logger *slog.Logger) http.Handler {
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		report := service.Check(r.Context())
+		if r.Context().Err() != nil {
+			// The prober hung up, which fails every check with its
+			// cancellation: nothing was learned, and nobody reads the answer.
+			return
+		}
 
 		mu.Lock()
 		for _, result := range report.Checks {
