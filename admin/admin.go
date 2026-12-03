@@ -128,14 +128,15 @@ func ready(service *health.Service, logger *slog.Logger) http.Handler {
 				before = health.StatusHealthy
 			}
 			last[result.Name] = result.Status
-			switch {
-			case result.Status == before:
-			case result.Status == health.StatusHealthy:
-				logger.InfoContext(r.Context(), "health check recovered", slog.String("check", result.Name))
-			default:
-				logger.WarnContext(r.Context(), "health check failed",
-					slog.String("check", result.Name), slog.String("status", result.Status), slog.Any("error", result.Err))
+			if result.Status == before {
+				continue
 			}
+			if result.Status == health.StatusHealthy {
+				logger.InfoContext(r.Context(), "health check recovered", slog.String("check", result.Name))
+				continue
+			}
+			logger.WarnContext(r.Context(), "health check failed",
+				slog.String("check", result.Name), slog.String("status", result.Status), slog.Any("error", result.Err))
 		}
 		mu.Unlock()
 
