@@ -76,6 +76,9 @@ type Job struct {
 	LeaseToken string
 
 	claimedAt time.Time
+
+	// steps holds the value of each step that finished in an earlier run.
+	steps map[string]json.RawMessage
 }
 
 // HandlerFunc runs a job. An error sends the job back to be retried; a
@@ -523,7 +526,9 @@ func (w *Worker) run(jobsCtx context.Context, job *Job) error {
 		return nil
 	}
 
-	ctx, cancel := context.WithCancelCause(w.jobContext(jobsCtx, job))
+	// After the application's own context, so nothing it does can leave
+	// the handler without its steps.
+	ctx, cancel := context.WithCancelCause(withSteps(w.jobContext(jobsCtx, job), w.client, job))
 	defer cancel(nil)
 	if h.timeout > 0 {
 		var cancelTimeout context.CancelFunc

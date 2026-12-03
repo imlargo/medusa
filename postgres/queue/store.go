@@ -41,7 +41,7 @@ const (
 		    RETURNING *
 		)
 		SELECT id, queue, kind, payload, attempts, max_attempts, correlation_id, metadata, lease_token::text, enqueued_at,
-		       GREATEST(EXTRACT(EPOCH FROM now() - scheduled_for), 0)::double precision, COALESCE(unique_key, active_key, '')
+		       GREATEST(EXTRACT(EPOCH FROM now() - scheduled_for), 0)::double precision, COALESCE(unique_key, active_key, ''), steps
 		FROM claimed
 		ORDER BY priority DESC, scheduled_for, id`
 
@@ -74,7 +74,7 @@ func (c *Client) claimWith(ctx context.Context, query, from string, limit int, o
 			job    Job
 			waited float64
 		)
-		if err := rows.Scan(&job.ID, &job.Queue, &job.Kind, &job.Payload, &job.Attempt, &job.MaxAttempts, &job.CorrelationID, &job.Metadata, &job.LeaseToken, &job.EnqueuedAt, &waited, &job.Key); err != nil {
+		if err := rows.Scan(&job.ID, &job.Queue, &job.Kind, &job.Payload, &job.Attempt, &job.MaxAttempts, &job.CorrelationID, &job.Metadata, &job.LeaseToken, &job.EnqueuedAt, &waited, &job.Key, &job.steps); err != nil {
 			return nil, fmt.Errorf("claim from %s: %w", from, err)
 		}
 		job.Waited = time.Duration(waited * float64(time.Second))
