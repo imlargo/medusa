@@ -215,3 +215,91 @@ func TestAResetForNobodyMailsNothing(t *testing.T) {
 		t.Errorf("sent %+v, want nothing", sent)
 	}
 }
+
+// A new account is mailed a link, through the worker's own wiring. Until
+// the link is followed the account's address is not verified; it works
+// once, and nothing more is mailed to an address that is verified.
+func TestANewAccountVerifiesItsAddressByMail(t *testing.T) {
+	t.Parallel()
+	pool := pgtest.New(t, migrations.FS)
+	if err := queue.Install(t.Context(), pool); err != nil {
+		t.Fatalf("install the job queue: %v", err)
+	}
+
+	outbox := &mailtest.Sender{}
+	templates, err := mails.Load()
+	if err != nil {
+		t.Fatalf("load the mail templates: %v", err)
+	}
+	service := account.NewService(store.New(pool), user.NewRepository(pool), session.NewRepository(pool), token.NewRepository(pool), auth.MustNewJWT[int64](strings.Repeat("s", 32)), time.Minute, time.Hour, 0)
+	container := newTestContainer(t, func(c *Container) {
+		c.DB = pool
+		c.Mail = outbox
+		c.MailTemplates = templates
+		c.Services = &Services{Account: service}
+		c.Config.Mail.FrontendURL = "https://app.example.com"
+	})
+
+	jobs := store.NewJobs(pool)
+	worker := jobs.Worker(container.Logger, queue.Queues{queue.DefaultQueue: 1})
+	registerJobs(worker, jobs, container)
+	ctx := t.Context()
+
+	registered, err := service.Register(ctx, "ada@example.com", "correct horse")
+	if err != nil {
+		t.Fatalf("Register() = %v", err)
+	}
+	userID := registered.User.ID
+	if registered.User.EmailVerified() {
+		t.Fatal("a new account has a verified address, want it unverified")
+	}
+
+	eventstest.Dispatch(t, worker)
+	if err := queuetest.RunNext(t, worker, account.SubscriberVerifyEmail); err != nil {
+		t.Fatalf("the verification subscriber = %v", err)
+	}
+	verifications := outbox.Sent().To("ada@example.com").Subject("Verify your email address")
+	if len(verifications) != 1 {
+		t.Fatalf("sent %+v, want one verification link to ada@example.com", outbox.Sent())
+	}
+	const link = "https://app.example.com/verify-email#token="
+	_, after, found := strings.Cut(verifications[0].Text, link)
+	verification, _, _ := strings.Cut(after, "\n")
+	if !found || verification == "" || !strings.Contains(verifications[0].HTML, link+verification) {
+		t.Fatalf("the verification mail = %+v, want the link to the frontend in the text and the HTML", verifications[0])
+	}
+
+	if err := service.RequireVerifiedEmail(ctx, userID); !errors.Is(err, account.ErrEmailNotVerified) {
+		t.Errorf("RequireVerifiedEmail() before the link is followed = %v, want ErrEmailNotVerified", err)
+	}
+	// A link for a reset verifies nothing: the purposes do not mix.
+	_, reset, err := service.IssuePasswordReset(ctx, "ada@example.com")
+	if err != nil {
+		t.Fatalf("IssuePasswordReset() = %v", err)
+	}
+	if err := service.VerifyEmail(ctx, reset); !errors.Is(err, auth.ErrInvalidOneTimeToken) {
+		t.Errorf("VerifyEmail() with a reset token = %v, want auth.ErrInvalidOneTimeToken", err)
+	}
+
+	if err := service.VerifyEmail(ctx, verification); err != nil {
+		t.Fatalf("VerifyEmail() = %v", err)
+	}
+	if err := service.RequireVerifiedEmail(ctx, userID); err != nil {
+		t.Errorf("RequireVerifiedEmail() after the link is followed = %v, want nil", err)
+	}
+	if err := service.VerifyEmail(ctx, verification); !errors.Is(err, auth.ErrInvalidOneTimeToken) {
+		t.Errorf("VerifyEmail() with a used link = %v, want auth.ErrInvalidOneTimeToken", err)
+	}
+
+	// Asked to send it again: the job finds the address verified and mails
+	// nothing.
+	if err := service.RequestEmailVerification(ctx, userID); err != nil {
+		t.Fatalf("RequestEmailVerification() = %v", err)
+	}
+	if err := queuetest.RunNext(t, worker, account.KindEmailVerification.Name); err != nil {
+		t.Fatalf("the verification job of a verified account = %v, want nil", err)
+	}
+	if again := outbox.Sent().Subject("Verify your email address"); len(again) != 1 {
+		t.Errorf("sent %+v, want no second verification link", outbox.Sent())
+	}
+}

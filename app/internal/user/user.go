@@ -16,7 +16,14 @@ type User struct {
 
 	Email    string `json:"email"`
 	Password string `json:"-"`
+
+	// EmailVerifiedAt is when the owner proved the address is theirs, by
+	// following the link mailed to it. nil until then.
+	EmailVerifiedAt *time.Time `json:"email_verified_at"`
 }
+
+// EmailVerified reports whether the owner proved the address is theirs.
+func (u User) EmailVerified() bool { return u.EmailVerifiedAt != nil }
 
 // NormalizeEmail is the form every email is stored and looked up in: emails
 // are case-insensitive and surrounding spaces are never part of one. The

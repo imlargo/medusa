@@ -26,3 +26,8 @@ WHERE id = $1;
 SELECT password FROM users
 WHERE id = $1
 FOR SHARE;
+
+-- name: MarkUserEmailVerified :exec
+UPDATE users
+SET email_verified_at = now(), updated_at = now()
+WHERE id = $1 AND email_verified_at IS NULL;

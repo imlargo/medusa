@@ -50,6 +50,13 @@ type ResetPasswordInput struct {
 	}
 }
 
+// VerifyEmailInput is the input that verifies an address.
+type VerifyEmailInput struct {
+	Body struct {
+		Token string `json:"token" minLength:"1" maxLength:"128" doc:"The token of the link that was mailed"`
+	}
+}
+
 // Handler serves the account routes. Each method takes its typed input and
 // returns the resource or an error; the api battery binds, validates,
 // documents and renders them.
@@ -150,6 +157,21 @@ func signedIn(ctx context.Context) (auth.Principal, int64, error) {
 		return auth.Principal{}, 0, medusa.ErrMissingCredentials
 	}
 	return caller, userID, nil
+}
+
+// VerifyEmail verifies the address a link was mailed to.
+func (h *Handler) VerifyEmail(ctx context.Context, in *VerifyEmailInput) (*api.Empty, error) {
+	return nil, h.service.VerifyEmail(ctx, in.Body.Token)
+}
+
+// ResendVerification has the verification link mailed again to the
+// signed-in user.
+func (h *Handler) ResendVerification(ctx context.Context, _ *struct{}) (*api.Empty, error) {
+	userID, ok := auth.SubjectFrom[int64](ctx)
+	if !ok {
+		return nil, medusa.ErrMissingCredentials
+	}
+	return nil, h.service.RequestEmailVerification(ctx, userID)
 }
 
 // Me returns the signed-in user.

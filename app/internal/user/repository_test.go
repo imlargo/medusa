@@ -156,3 +156,35 @@ func TestPasswordIsWaitsForAPasswordBeingReplaced(t *testing.T) {
 		t.Errorf("PasswordIs() of nobody = %v, want ErrNotFound", err)
 	}
 }
+
+// An address is verified once: the date is the first time, whatever comes
+// after.
+func TestMarkEmailVerifiedKeepsTheFirstDate(t *testing.T) {
+	t.Parallel()
+	repo := newUsers(t)
+	ctx := t.Context()
+
+	created, err := repo.Create(ctx, "ada@example.com", "hash")
+	if err != nil {
+		t.Fatalf("Create() = %v", err)
+	}
+	if created.EmailVerified() {
+		t.Fatalf("a new user = %+v, want an address that is not verified", created)
+	}
+
+	if err := repo.MarkEmailVerified(ctx, created.ID); err != nil {
+		t.Fatalf("MarkEmailVerified() = %v", err)
+	}
+	first, err := repo.Get(ctx, created.ID)
+	if err != nil || !first.EmailVerified() {
+		t.Fatalf("Get() = %+v, %v, want a verified address", first, err)
+	}
+
+	if err := repo.MarkEmailVerified(ctx, created.ID); err != nil {
+		t.Fatalf("second MarkEmailVerified() = %v", err)
+	}
+	second, err := repo.Get(ctx, created.ID)
+	if err != nil || !second.EmailVerifiedAt.Equal(*first.EmailVerifiedAt) {
+		t.Errorf("Get() after a second mark = %+v, %v, want the first date %v", second, err, first.EmailVerifiedAt)
+	}
+}

@@ -1,6 +1,7 @@
 package bootstrap
 
 import (
+	"errors"
 	"log/slog"
 	"net/http"
 
@@ -24,8 +25,8 @@ import (
 // apiVersion is the version of the contract in the OpenAPI document.
 const apiVersion = "1.0.0"
 
-// apiGroups are the two authorization scopes every feature registers routes
-// into. Both already carry the shared middleware stack, and every route
+// apiGroups are the groups every feature registers routes into, by who may
+// call them. Each already carries the shared middleware stack, and every route
 // registered on them is in the OpenAPI document.
 type apiGroups struct {
 	// public needs no credentials.
@@ -33,6 +34,33 @@ type apiGroups struct {
 	// protected requires a valid JWT access token, and says so in the
 	// document.
 	protected *api.Group
+	// verified is protected, and also requires the account's email address
+	// to be verified: it answers 403 account.email_not_verified otherwise.
+	verified *api.Group
+}
+
+// requireVerifiedEmail lets a request through only if the signed-in account
+// has verified its address. It is checked on every request, not read from
+// the token: an address verified a second ago counts, with the same token.
+func requireVerifiedEmail(accounts *account.Service) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		userID, ok := auth.SubjectFrom[int64](c.Request.Context())
+		if !ok {
+			medusa.AbortWithError(c, medusa.ErrMissingCredentials)
+			return
+		}
+		err := accounts.RequireVerifiedEmail(c.Request.Context(), userID)
+		if errors.Is(err, user.ErrNotFound) {
+			// The token is of an account that was deleted since it was
+			// signed: it is nobody's now.
+			err = auth.ErrInvalidToken.WithCause(err)
+		}
+		if err != nil {
+			medusa.AbortWithError(c, err)
+			return
+		}
+		c.Next()
+	}
 }
 
 // newRouter builds the Gin engine: router mode, global middleware and routes.
@@ -154,9 +182,14 @@ func registerRoutes(router *gin.Engine, c *Container) *api.API {
 	}
 
 	// After the authentication, so a key belongs to the user who sent it.
+	// The verified group checks the address before the idempotency store,
+	// so a key is not spent on a request that is refused.
 	guards := []gin.HandlerFunc{auth.Middleware(c.JWT)}
+	verifiedGuards := []gin.HandlerFunc{auth.Middleware(c.JWT), c.Handlers.RequireVerifiedEmail}
 	if c.Idempotency != nil {
-		guards = append(guards, middleware.Idempotency(c.Idempotency, idempotencyCaller))
+		idempotent := middleware.Idempotency(c.Idempotency, idempotencyCaller)
+		guards = append(guards, idempotent)
+		verifiedGuards = append(verifiedGuards, idempotent)
 	}
 
 	groups := apiGroups{
@@ -164,6 +197,7 @@ func registerRoutes(router *gin.Engine, c *Container) *api.API {
 		// The middleware that guards the group and the scheme the document
 		// shows for it are one declaration.
 		protected: contract.Group(v1, api.Secured(api.BearerAuth, guards...)),
+		verified:  contract.Group(v1, api.Secured(api.BearerAuth, verifiedGuards...)),
 	}
 
 	registerAccountRoutes(groups, c)
@@ -238,6 +272,19 @@ func registerAccountRoutes(g apiGroups, c *Container) {
 		api.Errors(auth.ErrInvalidToken, account.ErrCurrentSessionUnknown),
 	)
 
+	// Public: the link is often opened on another device than the one that
+	// registered. The token is the credential.
+	api.Post(g.public, "/auth/email/verify", h.VerifyEmail,
+		api.Summary("Verify the email address"),
+		api.Description("Verifies the address of an account with the token of the link mailed to it. The token works once."),
+		api.Errors(auth.ErrInvalidOneTimeToken),
+	)
+	api.Post(g.protected, "/auth/email/verification", h.ResendVerification,
+		api.Summary("Send the verification link again"),
+		api.Description("Mails a new link to the signed-in account's address, which voids the one before. At most one every five minutes; nothing is sent to an address that is already verified."),
+		api.Errors(auth.ErrInvalidToken),
+	)
+
 	api.Get(g.protected, "/auth/user", h.Me,
 		api.Summary("The signed-in user"),
 		api.Errors(auth.ErrInvalidToken, user.ErrNotFound),
@@ -265,10 +312,12 @@ func registerEventRoutes(g apiGroups, c *Container) {
 		api.Errors(auth.ErrInvalidToken, events.ErrUsersOnly, events.ErrTicketWithIdempotencyKey),
 	)
 
-	api.Post(g.protected, "/events/publish", h.Publish,
+	// Writing is for accounts that verified their address.
+	api.Post(g.verified, "/events/publish", h.Publish,
 		api.Summary("Publish an event to your own stream"),
+		api.Description("Only for an account whose email address is verified."),
 		api.Status(http.StatusCreated),
-		api.Errors(auth.ErrInvalidToken, events.ErrPublishFailed),
+		api.Errors(auth.ErrInvalidToken, account.ErrEmailNotVerified, events.ErrPublishFailed),
 		// A client that timed out can send the same key again and not
 		// publish the event twice.
 		api.Idempotent(),
