@@ -197,9 +197,9 @@ Every log line written with a traced context carries `trace_id` and `span_id`, n
 
 `GET /v1/events` streams server-sent events through `github.com/imlargo/sse`.
 
-- **Authentication.** The stream authenticates itself from the bearer token (header, or `access_token` query for browsers).
+- **Authentication.** The stream authenticates itself: from the access token in the `Authorization` header, or, for a browser's `EventSource`, which cannot set one, from a ticket in `?ticket=`. The client gets the ticket from `POST /v1/events/ticket` with its access token. It is random, stored by its hash, bound to the user and to the stream, valid for 30 seconds and for one connection (`auth.Tickets`), so the URL that ends up in logs opens nothing. The route refuses an `Idempotency-Key`, which would store the ticket. An access token in the URL is refused. With `REDIS_URL` the tickets are in Redis and any replica redeems them; without it they are in the memory of one process.
 - **Scope.** Each user is confined to their own `user.<id>.>` topics.
-- **Expiry.** The stream ends when the token expires; the client reconnects and resumes from its cursor.
+- **Expiry.** The stream ends when the access token expires, or one access-token lifetime after it was opened with a ticket; the client reconnects and resumes from its cursor. A ticket is spent by then, so a browser asks for a new one and opens a new stream with the id of the last event it received as `?last_event_id=`, which the stream reads when the `Last-Event-ID` header is absent.
 - **Retention.** Events are kept for 5 minutes.
 - **Replicas.** With `REDIS_URL` the events are a Redis stream: one published on a replica reaches the clients of every other, and a client that reconnects to another replica resumes from its cursor. Each replica reads the stream on one connection, whatever the number of clients. Without Redis the events stay in the memory of the process that published them (see Scaling).
 

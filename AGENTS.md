@@ -1,6 +1,6 @@
 # AGENTS.md
 
-How to work in this repository. Read it before changing anything. Product context and status live in [context.md](context.md), what comes next in [docs/roadmap.md](docs/roadmap.md), how the system behaves at runtime in [docs/architecture.md](docs/architecture.md), and the reasoning behind the layout in [docs/adr/](docs/adr/) (0001: Medusa apart from the app, 0002: batteries as optional modules, 0003: application errors and business rules, 0004: the job queue on Postgres, 0005: the caller as a Principal in the context, 0006: events as an outbox on the job queue, 0007: each feature owns its tables, 0008: the API contract on Huma, 0009: a job kind as a typed value).
+How to work in this repository. Read it before changing anything. Product context and status live in [context.md](context.md), what comes next in [docs/roadmap.md](docs/roadmap.md), how the system behaves at runtime in [docs/architecture.md](docs/architecture.md), and the reasoning behind the layout in [docs/adr/](docs/adr/) (0001: Medusa apart from the app, 0002: batteries as optional modules, 0003: application errors and business rules, 0004: the job queue on Postgres, 0005: the caller as a Principal in the context, 0006: events as an outbox on the job queue, 0007: each feature owns its tables, 0008: the API contract on Huma, 0009: a job kind as a typed value, 0010: a single-use ticket opens a stream).
 
 ## The mental model
 
@@ -67,12 +67,12 @@ Batteries:
 | `postgres/idempotency` | The store of `middleware.Idempotency`: `Install`, `New(pool)`, `Purge` |
 | `postgres/queue` | Jobs on Postgres: `Install`, `New(conn)`, `Enqueue`/`EnqueueTx`, `Cancel`, `Worker(logger, queues)`, `Kind[T]` (a kind declared once: `Enqueue`, `EnqueueTx`, `Register`, `Handle`, `Schedule`, `Periodic`), `Register`, `Schedule` (cron), `Periodic`, `WithOnGiveUp`, `HoldsLease`, `Status`, `Stats`, `Failed`, `Retry` |
 | `postgres/queue/queuetest` | `Enqueued[T](t, conn, kind)`: the payloads of the waiting jobs of a kind; `RunNext(t, worker, kind)`: runs the next one through its handler, in the test's goroutine |
-| `auth` | `Principal` in the context: `Middleware(authenticators...)`, `Enrich`, `Require(scopes...)`, `PrincipalFrom(ctx)`, `SubjectFrom[S](ctx)`; authenticators `NewJWT[S]` (`Sign`, `Parse`, `WithScopes`, `WithTenant`) and `APIKeys(lookup)` (`X-API-Key`, and a bearer token with `AsBearer(prefix)`); `NewRefresher(store, ttl)` for opaque refresh tokens that rotate (`Issue`, `Rotate`, `Revoke`) over a `RefreshStore` the app implements |
+| `auth` | `Principal` in the context: `Middleware(authenticators...)`, `Enrich`, `Require(scopes...)`, `PrincipalFrom(ctx)`, `SubjectFrom[S](ctx)`; authenticators `NewJWT[S]` (`Sign`, `Parse`, `WithScopes`, `WithTenant`) and `APIKeys(lookup)` (`X-API-Key`, and a bearer token with `AsBearer(prefix)`); `NewRefresher(store, ttl)` for opaque refresh tokens that rotate (`Issue`, `Rotate`, `Revoke`) over a `RefreshStore` the app implements; `NewTickets(store, purpose, ttl)` for single-use tickets that open a stream or a websocket where no header can be sent (`Issue`, `Redeem`, an `Authenticator` on `?ticket=`), over a `TicketStore`: `NewMemoryTicketStore` for one replica, the `redis` battery's `OneTime` for several |
 | `auth/password` | `New()`: `Hash` (argon2id, refuses what the policy rejects), `Verify` (also bcrypt, reports when to rehash), `Check`; errors `password.too_short`, `password.too_long`, `password.breached` |
 | `storage` | S3/R2 object storage: `NewFileStorage`, upload (sized, stream, presigned PUT), download, `Head`, `Copy`, `List`, bulk delete, key validation |
 | `api` | The API contract on Huma: `New`, `Group` (`Secured`, `Tags`), `Get`/`Post`/`Put`/`Patch`/`Delete` for `func(ctx, *In) (*Resource, error)`, `Errors`, `Status`, `Scopes`, `Empty`, `Optional[T]`, `Page`/`List[T]`/`NewList`, `Document`, `Request` |
 | `tracing` | OpenTelemetry: `Setup`, `Middleware` (requests), `Transport` (outbound calls), `QueryObserver` (statements), `Inject`/`StartJob`/`EndJob` (jobs), `LogHandler` (`trace_id` on log lines) |
-| `redis` | `Open(ctx, url)` (a go-redis client), `Check` (health), `NewCache[T]` (`Get`, `Set`, `Delete`, `Remember`), `Publish`/`Subscribe` between replicas |
+| `redis` | `Open(ctx, url)` (a go-redis client), `Check` (health), `NewCache[T]` (`Get`, `Set`, `Delete`, `Remember`), `Publish`/`Subscribe` between replicas, `NewOneTime` (`Put`, `Take`: a value read once, known to every replica) |
 | `redis/redistest` | `New(t)`, `Prefix(t)`: a client and a key prefix per test on `TEST_REDIS_URL` |
 | `mail` | `Message`, `Sender`, `NewSMTP(url)` (`smtp://`, `smtps://`), `NewLog(logger)` for development, `IsPermanent(err)` |
 | `mail/mailtest` | `Sender`: a `mail.Sender` for tests that keeps the messages (`Sent().To(addr).Subject(s)`), refuses what a real one refuses, and fails on demand (`FailWith`) |
@@ -145,6 +145,7 @@ The route is in the OpenAPI document as soon as it is registered: there is nothi
 | A redirect or a response header | An output struct with `Status int` or `header:"..."` fields |
 | The exact bytes of the body (a signed webhook) | `RawBody []byte` in the input, and `api.Request(ctx)` for the headers |
 | A stream or a websocket | A Gin handler on `g.public.Router()`, listed with `api.Document` |
+| A stream or a websocket a browser opens | The same, authenticated with a ticket: the client gets one from a protected route (`tickets.Issue`) and connects with `?ticket=` (`tickets.Authenticate`). One `auth.Tickets` per kind of connection, on the route that opens it and no other. Never a token in the URL (see `events/handler.go`) |
 | A route left out of the document | `api.Hidden()` |
 | A write a client can retry without repeating it | `api.Idempotent()` on the route; the protected group already runs `middleware.Idempotency` |
 
@@ -354,6 +355,7 @@ Every module (the core and each battery) is versioned and released on its own, w
 - Generated code (each feature's `internal/db`, `app/api/errors.md`) is regenerated, never edited. The OpenAPI document is not generated into the repo: it is built from the routes when the API starts, and served at `/openapi.json` and `/docs` when `DOCS_ENABLED` is on. CI compares it with the base's and fails on a breaking change the PR does not accept (see Change the API contract).
 - Migrations are additive and never run on API startup.
 - Every error a client can see is an `apperr` error declared in an `errors.go`, with a `domain.rule` code. Causes go in `WithCause` and reach the log, never the response.
+- A credential that lasts never travels in a URL: URLs end up in proxy logs, histories and `Referer` headers. A connection that cannot send a header (`EventSource`, `WebSocket`) is opened with a single-use ticket from `auth.Tickets`.
 - Who may call a route is decided at the route: `auth.Require(scope)` for a scope, `auth.Enrich` for what needs a lookup per request (the tenant, a role). Whether the caller may touch one resource is a business rule in the service, with its declared error.
 - Business code never imports `httperr` or chooses an HTTP status: it picks a `Kind`, and the edge maps it.
 - Logging is `log/slog`, built once in `container.go` and passed down.
