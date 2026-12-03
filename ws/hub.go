@@ -125,6 +125,9 @@ type Hub struct {
 	mu       sync.Mutex
 	conns    map[string]*Conn
 	draining bool
+	// opening holds the keys a connection is being opened under, each with
+	// a channel closed when it is done.
+	opening map[string]chan struct{}
 	// pending holds the requests that wait for another replica's result.
 	pending map[string]chan envelope
 	// run is the context of the work done for other replicas, set while
@@ -205,6 +208,7 @@ func NewHub(logger *slog.Logger, opts ...Option) *Hub {
 		claimTTL:       defaultClaimTTL,
 		readLimit:      DefaultReadLimit,
 		conns:          make(map[string]*Conn),
+		opening:        make(map[string]chan struct{}),
 		pending:        make(map[string]chan envelope),
 		listening:      make(chan struct{}),
 	}
@@ -311,6 +315,11 @@ func (h *Hub) enter() bool {
 // here, and closes the one it replaces. It reports false, with conn closed,
 // when the connection cannot be kept.
 func (h *Hub) open(ctx context.Context, conn *Conn) bool {
+	// One at a time per key. Two connections of one key that claimed in
+	// one order and took their place in the other would leave the claim
+	// with the one that was closed.
+	defer h.reserve(conn.key)()
+
 	// Claimed first: a connection that cannot be claimed must not cost
 	// the key the one it has.
 	displaced := ""
@@ -350,6 +359,30 @@ func (h *Hub) open(ctx context.Context, conn *Conn) bool {
 		h.tell(ctx, displaced, envelope{Kind: kindClose, Key: conn.key, Holder: displaced, Code: int(StatusReplaced), Reason: reasonReplaced})
 	}
 	return true
+}
+
+// reserve waits until no other connection is being opened under key, takes
+// the key, and returns what gives it back.
+func (h *Hub) reserve(key string) (free func()) {
+	for {
+		h.mu.Lock()
+		busy, taken := h.opening[key]
+		if !taken {
+			mine := make(chan struct{})
+			h.opening[key] = mine
+			h.mu.Unlock()
+			return func() {
+				h.mu.Lock()
+				delete(h.opening, key)
+				h.mu.Unlock()
+				close(mine)
+			}
+		}
+		h.mu.Unlock()
+		// Bounded: whoever holds it makes one call to the backplane,
+		// which has a timeout.
+		<-busy
+	}
 }
 
 // tell publishes a message that nobody waits on to the replica of holder.
@@ -443,8 +476,15 @@ func (h *Hub) Connected(ctx context.Context, key string) (bool, error) {
 // Disconnect closes the connection open under key, on whichever replica
 // holds it, with a status code and a reason its client reads: for a caller
 // whose credential was revoked, or whose turn is over. With no connection
-// under the key it does nothing. A connection on another replica is closed
-// a moment after Disconnect returns.
+// under the key it does nothing.
+//
+// It is best effort. A connection on this replica is closed before it
+// returns, which waits up to five seconds for a client that does not answer
+// the close. One on another replica is closed a moment later, and not at
+// all when the message to that replica is lost or the client connects
+// again in between. So whatever must keep someone out is also checked when
+// a connection is opened. code is a status a websocket may be closed with:
+// 1000, or one of the application's own from 4000 to 4999.
 func (h *Hub) Disconnect(ctx context.Context, key string, code websocket.StatusCode, reason string) error {
 	if conn := h.local(key); conn != nil {
 		conn.close(code, reason, errClosedHere)
@@ -648,9 +688,10 @@ func (h *Hub) deliver(message envelope) {
 			result.Data = reply
 		case errors.Is(err, ErrNotConnected):
 			result.Failure = failureNotConnected
-		case errors.Is(err, ErrNoReply):
+		case errors.Is(err, ErrNoReply), errors.Is(err, context.Canceled):
 			// The sender's own deadline has passed too: it is told all the
-			// same, in case its clock runs behind.
+			// same, in case its clock runs behind. Canceled is this hub
+			// stopping while the delivery waited.
 			result.Failure = failureNoReply
 		default:
 			result.Failure = failureInternal

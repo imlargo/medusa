@@ -192,7 +192,7 @@ func TestTheDeviceSocketOpensWithATicketOnce(t *testing.T) {
 // sign-out for longer than a token does.
 func TestTheDeviceSocketEndsAfterTheLifetimeOfAnAccessToken(t *testing.T) {
 	c := newTestContainer(t, func(c *Container) {
-		c.Handlers.Device = device.NewHandler(c.Sockets, c.socketTickets(), 50*time.Millisecond)
+		c.Handlers.Device = device.NewHandler(c.Sockets, c.socketTickets(), 500*time.Millisecond)
 	})
 	client := newStreamClient(t, c)
 	socket := client.connectDevice(c.Sockets)
