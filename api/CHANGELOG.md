@@ -4,6 +4,8 @@ All notable changes to `github.com/imlargo/medusa/api`. The format follows [Keep
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-03
+
 ### Added
 
 - `Document` lists the parameters the path names (`/exports/{id}`), as required strings, and takes `Status` for a route that does not answer 200, such as a redirect.
@@ -21,5 +23,6 @@ All notable changes to `github.com/imlargo/medusa/api`. The format follows [Keep
 - `Page`, `List[T]`, `NewList`, `EncodeCursor` and `DecodeCursor`: one cursor shape and one set of limits for every list.
 - `Document` lists a route served by a plain Gin handler, such as a stream. `Request` gives a handler the HTTP request, for a signed webhook's headers.
 
-[Unreleased]: https://github.com/imlargo/medusa/compare/api/v0.1.0...HEAD
+[Unreleased]: https://github.com/imlargo/medusa/compare/api/v0.2.0...HEAD
+[0.2.0]: https://github.com/imlargo/medusa/releases/tag/api/v0.2.0
 [0.1.0]: https://github.com/imlargo/medusa/releases/tag/api/v0.1.0
