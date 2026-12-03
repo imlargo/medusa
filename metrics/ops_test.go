@@ -37,15 +37,19 @@ func TestTheDashboardsAndAlertsReadMetricsThatExist(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		// Of a dashboard only the queries count: its descriptions name
+		// metrics too, and a metric that is only described is not read.
+		queries := string(content)
 		if strings.HasSuffix(file, ".json") {
-			var dashboard map[string]any
+			var dashboard any
 			if err := json.Unmarshal(content, &dashboard); err != nil {
 				t.Errorf("%s is not valid JSON: %v", file, err)
 				continue
 			}
+			queries = strings.Join(expressions(dashboard), "\n")
 		}
 
-		for _, name := range metricName.FindAllString(string(content), -1) {
+		for _, name := range metricName.FindAllString(queries, -1) {
 			base := name
 			for _, suffix := range []string{"_bucket", "_count", "_sum"} {
 				if trimmed, found := strings.CutSuffix(name, suffix); found && exported[trimmed] {
@@ -69,6 +73,26 @@ func TestTheDashboardsAndAlertsReadMetricsThatExist(t *testing.T) {
 	if len(unread) != 0 {
 		t.Errorf("no dashboard or alert reads %v: add a panel, or the metric has no use", unread)
 	}
+}
+
+// expressions returns every "expr" and variable "query" of a dashboard.
+func expressions(node any) []string {
+	var found []string
+	switch node := node.(type) {
+	case map[string]any:
+		for key, value := range node {
+			if text, isText := value.(string); isText && (key == "expr" || key == "query" || key == "definition") {
+				found = append(found, text)
+				continue
+			}
+			found = append(found, expressions(value)...)
+		}
+	case []any:
+		for _, value := range node {
+			found = append(found, expressions(value)...)
+		}
+	}
+	return found
 }
 
 // exportedNames is the name of every metric NewHTTP and NewJobs register.

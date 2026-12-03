@@ -379,14 +379,14 @@ jobs:
           promtool check rules alerts.yaml
           promtool test rules alerts_test.yaml
 
-      - name: The dashboards are valid, with a panel layout that fits
+      - name: The dashboards are valid, with panels inside the grid and a query each
         run: |
           for dashboard in ops/grafana/*.json; do
             jq -e '
               (.uid | type == "string") and (.title | type == "string")
               and (.panels | length > 0)
               and ([.panels[].id] | length == (unique | length))
-              and all(.panels[]; .gridPos.x + .gridPos.w <= 24)
+              and all(.panels[]; (.gridPos | type == "object") and .gridPos.x + .gridPos.w <= 24)
               and all(.panels[] | select(.type != "row"); (.targets | length > 0) and all(.targets[]; .expr | length > 0))
             ' "$dashboard" > /dev/null || { echo "::error file=$dashboard::the dashboard is not well formed"; exit 1; }
           done
