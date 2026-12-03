@@ -192,7 +192,7 @@ The repository takes the organization as an argument of every method that reads 
 
 The check reads each statement and not its meaning: a join of two tables with tenant data passes with one of them filtered. Row Level Security (roadmap 9.5) is the line behind it.
 
-A job enqueued by such a request runs with the same tenant: `store.Enqueue` stores the principal with the job.
+A job has no request, so `org.Entered` fails in its handler. It takes the organization from its payload, written by the request that enqueued it, and passes it to the same queries.
 
 ### Change the API contract
 

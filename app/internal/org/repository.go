@@ -30,7 +30,7 @@ func (r *Repository) queries(ctx context.Context) *db.Queries {
 func (r *Repository) Create(ctx context.Context, name string) (int64, error) {
 	row, err := r.queries(ctx).CreateOrganization(ctx, name)
 	if err != nil {
-		return 0, classify("create organization", err, ErrNotFound)
+		return 0, fmt.Errorf("create organization: %w", err)
 	}
 	return row.ID, nil
 }

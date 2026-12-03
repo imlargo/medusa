@@ -25,6 +25,8 @@ var (
 	// ErrNameRequired: the name is empty once the space around it is gone.
 	ErrNameRequired = apperr.Invalid("org.name_required", "the organization needs a name")
 
-	// ErrNameTooLong: the name has more than MaxNameLength characters.
+	// ErrNameTooLong: the name has more than MaxNameLength characters. The
+	// routes refuse such a name before the service sees it, as any field
+	// that is too long: this is what a caller of the Go API gets.
 	ErrNameTooLong = apperr.Invalid("org.name_too_long", "the name of the organization is too long: 80 characters at most")
 )

@@ -431,7 +431,7 @@ func registerOrgRoutes(g apiGroups, c *Container) {
 		api.Description("The caller becomes its owner."),
 		api.Status(http.StatusCreated),
 		api.Idempotent(),
-		api.Errors(auth.ErrInvalidToken, org.ErrNameRequired, org.ErrNameTooLong),
+		api.Errors(auth.ErrInvalidToken, org.ErrNameRequired),
 	)
 	api.Get(g.protected, "/organizations", h.List,
 		api.Summary("List the caller's organizations"),
@@ -447,7 +447,7 @@ func registerOrgRoutes(g apiGroups, c *Container) {
 	api.Patch(g.tenant, one, h.Rename,
 		api.Summary("Rename an organization"),
 		api.Scopes(auth.Require, org.ScopeWrite),
-		api.Errors(auth.ErrInvalidToken, org.ErrNotFound, org.ErrNameRequired, org.ErrNameTooLong, auth.ErrInsufficientScope),
+		api.Errors(auth.ErrInvalidToken, org.ErrNotFound, org.ErrNameRequired, auth.ErrInsufficientScope),
 	)
 	api.Delete(g.tenant, one, h.Delete,
 		api.Summary("Delete an organization"),
