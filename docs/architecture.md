@@ -317,6 +317,8 @@ People also sign in at Google, Microsoft or GitHub, each on when it has a client
    - `POST /v1/auth/providers/exchange` signs in and answers like a login.
    - `POST /v1/auth/providers/link`, with the access token of an account whose address is verified, links the provider account to it.
 
+   The page removes the fragment from its URL as soon as it has read it (`history.replaceState`), so nothing else on the page reads the code from the address.
+
 Who a provider account signs in to:
 
 - **A linked account**, found by provider and subject in `identities`: its user, whatever the email says now.
@@ -325,11 +327,13 @@ Who a provider account signs in to:
 
 The verifier is what makes a code the page's own. Someone can sign in as themselves and send a victim's browser to the landing URL with their code: the victim's page did not start that sign-in, has no verifier for it, and neither signs in to the other person's account nor links the other person's provider account to its own. A frontend that lands with a code and holds no verifier drops the code.
 
+Linking needs the session itself, not only its access token: the token outlives a password reset by a few minutes, and a link made with it would outlive the reset. The owner is told by mail when a provider is linked to an account that existed (`account.provider_notice`).
+
 A password reset removes the provider links of the account with its sessions: whoever knew the old password may have linked an account of their own. A provider account whose verified email is the account's is linked again by its next sign-in; any other is linked again from the account.
 
 The causes of a sign-in that did not complete are logged, at warn for what a client or an attacker causes (a state, a nonce or a signature that does not verify) and at error for a provider that is down.
 
-Known limits: nothing lists or removes the providers of an account yet. An account created at a provider has no password until it resets one, so the changes that ask for the current password answer `account.wrong_password` for it. Without Redis the flow and the code live in one process, so several replicas need Redis for this. A provider whose configuration cannot be read answers `oidc.provider_unavailable` to the sign-ins made meanwhile, and the API starts without it. Microsoft is one tenant, and its email counts as verified only with the optional claim `xms_edov`. A second sign-in started in another tab of the same browser replaces the cookie of the first, whose callback then answers `oidc.invalid_callback`. Without Redis each `start` keeps one entry in memory for ten minutes.
+Known limits: nothing lists or removes the providers of an account yet. An account created at a provider has no password until it resets one, so the changes that ask for the current password answer `account.wrong_password` for it. Without Redis the flow and the code live in one process, so several replicas need Redis for this. A provider whose configuration cannot be read answers `oidc.provider_unavailable` to the sign-ins made meanwhile, and the API starts without it. Microsoft is one tenant, and its email counts as verified only with the optional claim `xms_edov`. A second sign-in started in another tab of the same browser replaces the cookie of the first, whose callback then answers `oidc.invalid_callback`. Without Redis each `start` keeps one entry in memory for ten minutes. Verifying an address needs no session, so someone who registers another person's address and gets them to follow the verification link ends with an account that person's provider sign-in links to (#161).
 
 ## Configuration
 

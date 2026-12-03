@@ -131,6 +131,7 @@ func registerJobs(worker *queue.Worker, jobs *queue.Client, c *Container) {
 	events.Subscribe(subscribers, account.EventRegistered, account.SubscriberVerifyEmail, account.VerifyNewAccount(c.Services.Account, c.Mail, c.MailTemplates, c.Config.Mail.FrontendURL+verifyEmailPath))
 	events.Subscribe(subscribers, account.EventPasswordChanged, account.SubscriberPasswordNotice, account.PasswordNotice(user.NewRepository(c.DB), c.Mail, c.MailTemplates))
 	events.Subscribe(subscribers, account.EventEmailChanged, account.SubscriberEmailNotice, account.EmailNotice(user.NewRepository(c.DB), c.Mail, c.MailTemplates))
+	events.Subscribe(subscribers, account.EventProviderLinked, account.SubscriberProviderNotice, account.ProviderNotice(c.Mail, c.MailTemplates))
 	subscribers.Attach(worker)
 
 	account.KindEmailVerification.Register(worker, account.SendEmailVerification(c.Services.Account, c.Mail, c.MailTemplates, c.Config.Mail.FrontendURL+verifyEmailPath))

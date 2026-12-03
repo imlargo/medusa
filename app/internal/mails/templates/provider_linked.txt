@@ -1,0 +1,4 @@
+{{define "subject"}}A sign-in provider was linked to your account{{end}}
+An account at {{.Provider}} was just linked to your account, {{.Email}}. Signing in at {{.Provider}} with it now signs in to your account.
+
+If it was not you, someone was signed in to your account. Reset the password: that removes the link and signs every device out.
