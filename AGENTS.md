@@ -187,7 +187,7 @@ Data that belongs to an organization is reached under the organization's path, b
 5. A rule about one resource (only its author edits it) stays in the service, with its declared error.
 6. A test through the router that a member of another organization gets 404 for the resource, with its real ID (see `bootstrap/org_test.go`).
 
-A job enqueued by such a request runs with the same tenant: `store.Enqueue` stores the principal with the job.
+A job has no request, so `org.Entered` fails in its handler. It takes the organization from its payload, written by the request that enqueued it, and passes it to the same queries.
 
 ### Change the API contract
 
