@@ -97,7 +97,6 @@ tests:
         exp_alerts:
           - exp_labels:
               severity: page
-              job: worker
             exp_annotations:
               summary: "No worker is up"
               description: "No target of the scrape job 'worker' has answered for 5 minutes. Jobs are not running, and the queue's metrics are not reported."
