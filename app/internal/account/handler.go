@@ -217,9 +217,14 @@ func (h *Handler) ChangeEmail(ctx context.Context, in *ChangeEmailInput) (*api.E
 	return nil, h.service.RequestEmailChange(ctx, userID, in.Body.CurrentPassword, in.Body.Email)
 }
 
-// ConfirmEmailChange gives the account the address a link was mailed to.
+// ConfirmEmailChange gives the signed-in account the address a link was
+// mailed to.
 func (h *Handler) ConfirmEmailChange(ctx context.Context, in *ConfirmEmailChangeInput) (*api.Empty, error) {
-	return nil, h.service.ConfirmEmailChange(ctx, in.Body.Token)
+	_, userID, err := signedIn(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return nil, h.service.ConfirmEmailChange(ctx, userID, in.Body.Token)
 }
 
 // Me returns the signed-in user.

@@ -3,6 +3,6 @@ The account of {{.OldEmail}} asked to use {{.NewEmail}} as its address. Open thi
 
 {{.Link}}
 
-The link works once, for {{.Minutes}} minutes. The account keeps its address until then.
+The link works once, for {{.Minutes}} minutes, where you are signed in to the account. The account keeps its address until then.
 
 If you did not ask for this, ignore this message.

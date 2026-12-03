@@ -295,12 +295,13 @@ func registerAccountRoutes(g apiGroups, c *Container) {
 		api.Description("Mails a link to the new address. The account keeps its address until the link is followed. Asking again replaces the address that was waiting and voids its link."),
 		api.Errors(auth.ErrInvalidToken, account.ErrWrongPassword, user.ErrEmailTaken),
 	)
-	// Public, like the verification: the link is opened wherever the new
-	// address is read.
-	api.Post(g.public, "/auth/email/change/confirm", h.ConfirmEmailChange,
+	// Not public, unlike the verification: the token says which address,
+	// the session says which account. Someone who only reads the new
+	// mailbox changes nothing.
+	api.Post(g.protected, "/auth/email/change/confirm", h.ConfirmEmailChange,
 		api.Summary("Confirm the new email address"),
-		api.Description("Gives the account the address the link was mailed to, verified, with the token of the link. The old address is told by mail. The token works once."),
-		api.Errors(auth.ErrInvalidOneTimeToken, user.ErrEmailTaken),
+		api.Description("Gives the signed-in account the address the link was mailed to, verified, with the token of the link. The old address is told by mail. The token works once, and only while the account still waits on that address."),
+		api.Errors(auth.ErrInvalidToken, auth.ErrInvalidOneTimeToken, user.ErrEmailTaken),
 	)
 
 	api.Get(g.protected, "/auth/user", h.Me,

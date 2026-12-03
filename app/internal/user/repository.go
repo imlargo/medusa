@@ -87,11 +87,22 @@ func (r *Repository) SetPendingEmail(ctx context.Context, id int64, email string
 	return nil
 }
 
-// ApplyPendingEmail makes the pending address the account's, verified, and
-// reports whether there was one. An address another account took meanwhile
-// is ErrEmailTaken.
-func (r *Repository) ApplyPendingEmail(ctx context.Context, id int64) (bool, error) {
-	applied, err := r.queries(ctx).ApplyUserPendingEmail(ctx, id)
+// Settled returns the account with id as it is once every write of it that
+// is in progress has finished: it waits for them. For a decision that a
+// change being committed right now would make wrong.
+func (r *Repository) Settled(ctx context.Context, id int64) (*User, error) {
+	row, err := r.queries(ctx).GetSettledUser(ctx, id)
+	if err != nil {
+		return nil, classify("get settled user", err)
+	}
+	return toUser(row), nil
+}
+
+// ApplyPendingEmail makes email the account's address, verified, if it is
+// the one the account is waiting on, and reports whether it was. An address
+// another account took meanwhile is ErrEmailTaken.
+func (r *Repository) ApplyPendingEmail(ctx context.Context, id int64, email string) (bool, error) {
+	applied, err := r.queries(ctx).ApplyUserPendingEmail(ctx, db.ApplyUserPendingEmailParams{ID: id, PendingEmail: NormalizeEmail(email)})
 	if err != nil {
 		return false, classify("apply user pending email", err)
 	}

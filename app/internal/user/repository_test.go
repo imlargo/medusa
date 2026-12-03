@@ -204,7 +204,7 @@ func TestAPendingEmailReplacesTheAddressWhenApplied(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Create() = %v", err)
 	}
-	if applied, err := repo.ApplyPendingEmail(ctx, created.ID); err != nil || applied {
+	if applied, err := repo.ApplyPendingEmail(ctx, created.ID, "ada@new.example.com"); err != nil || applied {
 		t.Errorf("ApplyPendingEmail() with no change waiting = %v, %v, want false", applied, err)
 	}
 
@@ -216,8 +216,14 @@ func TestAPendingEmailReplacesTheAddressWhenApplied(t *testing.T) {
 		t.Fatalf("Get() = %+v, %v, want the new address waiting, normalized, and the old one in use", waiting, err)
 	}
 
-	if applied, err := repo.ApplyPendingEmail(ctx, created.ID); err != nil || !applied {
+	if applied, err := repo.ApplyPendingEmail(ctx, created.ID, "another@example.com"); err != nil || applied {
+		t.Errorf("ApplyPendingEmail() of an address the account is not waiting on = %v, %v, want false", applied, err)
+	}
+	if applied, err := repo.ApplyPendingEmail(ctx, created.ID, "ada@new.example.com"); err != nil || !applied {
 		t.Fatalf("ApplyPendingEmail() = %v, %v, want true", applied, err)
+	}
+	if settled, err := repo.Settled(ctx, created.ID); err != nil || settled.Email != "ada@new.example.com" {
+		t.Errorf("Settled() = %+v, %v, want the account with its new address", settled, err)
 	}
 	changed, err := repo.Get(ctx, created.ID)
 	if err != nil || changed.Email != "ada@new.example.com" || changed.PendingEmail != "" || !changed.EmailVerified() {
@@ -232,7 +238,7 @@ func TestAPendingEmailReplacesTheAddressWhenApplied(t *testing.T) {
 	if err := repo.SetPendingEmail(ctx, other.ID, "ada@new.example.com"); err != nil {
 		t.Fatalf("SetPendingEmail() = %v", err)
 	}
-	if _, err := repo.ApplyPendingEmail(ctx, other.ID); !errors.Is(err, user.ErrEmailTaken) {
+	if _, err := repo.ApplyPendingEmail(ctx, other.ID, "ada@new.example.com"); !errors.Is(err, user.ErrEmailTaken) {
 		t.Errorf("ApplyPendingEmail() of a taken address = %v, want ErrEmailTaken", err)
 	}
 

@@ -14,12 +14,17 @@ import (
 const applyUserPendingEmail = `-- name: ApplyUserPendingEmail :execrows
 UPDATE users
 SET email = pending_email, pending_email = NULL, email_verified_at = now(), updated_at = now()
-WHERE id = $1 AND pending_email IS NOT NULL
+WHERE id = $1 AND pending_email = $2::text
 `
 
+type ApplyUserPendingEmailParams struct {
+	ID           int64
+	PendingEmail string
+}
+
 // The address was proven by the link mailed to it, so it is verified.
-func (q *Queries) ApplyUserPendingEmail(ctx context.Context, id int64) (int64, error) {
-	result, err := q.db.Exec(ctx, applyUserPendingEmail, id)
+func (q *Queries) ApplyUserPendingEmail(ctx context.Context, arg ApplyUserPendingEmailParams) (int64, error) {
+	result, err := q.db.Exec(ctx, applyUserPendingEmail, arg.ID, arg.PendingEmail)
 	if err != nil {
 		return 0, err
 	}
@@ -60,6 +65,28 @@ WHERE id = $1
 func (q *Queries) DeleteUser(ctx context.Context, id int64) error {
 	_, err := q.db.Exec(ctx, deleteUser, id)
 	return err
+}
+
+const getSettledUser = `-- name: GetSettledUser :one
+SELECT id, created_at, updated_at, email, password, email_verified_at, pending_email FROM users
+WHERE id = $1
+FOR SHARE
+`
+
+// The account as it is once every write of it in progress has finished.
+func (q *Queries) GetSettledUser(ctx context.Context, id int64) (User, error) {
+	row := q.db.QueryRow(ctx, getSettledUser, id)
+	var i User
+	err := row.Scan(
+		&i.ID,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.Email,
+		&i.Password,
+		&i.EmailVerifiedAt,
+		&i.PendingEmail,
+	)
+	return i, err
 }
 
 const getUser = `-- name: GetUser :one

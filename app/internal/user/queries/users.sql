@@ -47,4 +47,10 @@ WHERE id = sqlc.arg(id);
 -- The address was proven by the link mailed to it, so it is verified.
 UPDATE users
 SET email = pending_email, pending_email = NULL, email_verified_at = now(), updated_at = now()
-WHERE id = $1 AND pending_email IS NOT NULL;
+WHERE id = sqlc.arg(id) AND pending_email = sqlc.arg(pending_email)::text;
+
+-- name: GetSettledUser :one
+-- The account as it is once every write of it in progress has finished.
+SELECT * FROM users
+WHERE id = $1
+FOR SHARE;

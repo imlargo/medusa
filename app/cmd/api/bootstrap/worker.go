@@ -119,7 +119,8 @@ const verifyEmailPath = "/verify-email"
 
 // changeEmailPath is the page of the frontend that takes the token of a
 // change of address, from the fragment of its URL, and sends it to
-// POST /v1/auth/email/change/confirm.
+// POST /v1/auth/email/change/confirm with the access token of the account,
+// after a sign-in if the link is opened where there is none.
 const changeEmailPath = "/change-email"
 
 // registerJobs installs every subscriber and the handler of every kind of
