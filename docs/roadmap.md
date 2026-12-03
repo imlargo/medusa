@@ -227,7 +227,7 @@ D14 and D15 are decided.
 | 10.3 | **Job steps**: a retried job skips the steps it already finished. Done, unreleased (ADR 0015): `queue.Step`, `queue.StepValue`, `Client.RetryFromStart` | M | P1 | D14 | #116 |
 | 10.4 | **Concurrency per key**, for providers with quotas | M | P2 | | #117 |
 | 10.5 | **`LISTEN/NOTIFY`** to wake workers, polling as fallback | M | P2 | | #118 |
-| 10.6 | **Dashboards and alerts** for HTTP and jobs | S | P1 | | #119 |
+| 10.6 | **Dashboards and alerts** for HTTP and jobs. Done: `ops/` and [operations.md](operations.md) | S | P1 | | #119 |
 | 10.7 | **Readiness that tolerates a blip** (4.4) and an **admin listener** (3.4). Done, unreleased: `health.WithGrace`, the `admin` package, `ADMIN_PORT` | M | P2 | | #120 |
 | 10.8 | **Cron names and time zones** | S | P2 | | #121 |
 
