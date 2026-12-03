@@ -322,6 +322,7 @@ Every module (the core and each battery) is versioned and released on its own, w
 | root | `go vet ./... ./api/... ./auth/... ./env/... ./mail/... ./postgres/... ./redis/... ./storage/... ./tracing/... ./app/...` | Vets every module |
 | `app/` | `TEST_DATABASE_URL=postgres://... go test ./...` | Also runs the database tests (skipped without the URL) |
 | `app/` | `TEST_REDIS_URL=redis://... go test ./...` | Also runs the tests that need Redis (skipped without the URL) |
+| `app/` | `make up` / `make down` | Starts / stops what the app runs against locally: Postgres, Redis, Mailpit and Jaeger (`compose.yaml`, matching `.env.example`) |
 | `app/` | `make run` / `make dev` | Runs the API / with hot reload |
 | `app/` | `make worker` | Runs the worker that executes queued jobs |
 | `app/` | `make migrate` | Applies pending migrations and installs the tables of the job queue and the idempotency store |

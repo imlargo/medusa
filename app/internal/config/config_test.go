@@ -146,6 +146,16 @@ func TestLoadErrors(t *testing.T) {
 			wantErr: envMailURL + ": required in production",
 		},
 		{
+			name:    "the secret of .env.example in production",
+			env:     map[string]string{envAppEnv: "production", envJWTSecret: exampleJWTSecret},
+			wantErr: envJWTSecret + ": is the value of .env.example",
+		},
+		{
+			name:    "mail in the clear in production",
+			env:     map[string]string{envAppEnv: "production", envMailWithoutTLS: "true"},
+			wantErr: envMailWithoutTLS + ": mail cannot be sent in the clear",
+		},
+		{
 			name:    "mail server without a sender",
 			env:     map[string]string{envMailFrom: ""},
 			wantErr: envMailFrom + ": required when",

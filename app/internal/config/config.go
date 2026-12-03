@@ -179,6 +179,9 @@ type MailConfig struct {
 	URL string
 	// From is the sender of every message.
 	From string
+	// WithoutTLS sends in the clear, to a mail catcher on the developer's
+	// machine. Refused in production.
+	WithoutTLS bool
 }
 
 // Enabled reports whether an SMTP server is configured.
@@ -245,8 +248,9 @@ func Load() (*Config, error) {
 			URL: l.String(envRedisURL, ""),
 		},
 		Mail: MailConfig{
-			URL:  l.String(envMailURL, ""),
-			From: l.String(envMailFrom, ""),
+			URL:        l.String(envMailURL, ""),
+			From:       l.String(envMailFrom, ""),
+			WithoutTLS: l.Bool(envMailWithoutTLS, false),
 		},
 		Storage: StorageConfig{
 			Provider: storage.Provider(strings.ToLower(l.String(envStorageProvider, string(storage.ProviderR2)))),
@@ -341,6 +345,9 @@ func (c *Config) Validate() error {
 	if c.Environment.IsProduction() && len(c.Auth.JwtSecret) < minJWTSecretLength {
 		errs = append(errs, fmt.Errorf("%s: must be at least %d characters in %s", envJWTSecret, minJWTSecretLength, EnvProduction))
 	}
+	if c.Environment.IsProduction() && c.Auth.JwtSecret == exampleJWTSecret {
+		errs = append(errs, fmt.Errorf("%s: is the value of .env.example, which anyone can read; generate one for %s", envJWTSecret, EnvProduction))
+	}
 
 	if c.Runtime.ShutdownTimeout <= 0 {
 		errs = append(errs, fmt.Errorf("%s: must be positive, got %s", envShutdownTimeout, c.Runtime.ShutdownTimeout))
@@ -376,6 +383,9 @@ func (c *Config) Validate() error {
 	}
 	if c.Mail.Enabled() && c.Mail.From == "" {
 		errs = append(errs, fmt.Errorf("%s: required when %s is set", envMailFrom, envMailURL))
+	}
+	if c.Environment.IsProduction() && c.Mail.WithoutTLS {
+		errs = append(errs, fmt.Errorf("%s: mail cannot be sent in the clear in %s", envMailWithoutTLS, EnvProduction))
 	}
 
 	errs = append(errs, c.Storage.validate())

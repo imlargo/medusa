@@ -17,11 +17,24 @@ An HTTP API built on [Medusa](../README.md): email and password accounts with JW
 
 ## Running locally
 
+You need Go and Docker.
+
 ```sh
-cp .env.example .env    # set DATABASE_URL and JWT_SECRET (openssl rand -hex 32)
-make migrate            # apply pending migrations
+cp .env.example .env    # works as it is with the services below
+make up                 # Postgres, Redis, Mailpit and Jaeger (compose.yaml)
+make migrate            # apply pending migrations, install the job queue
 make run                # or `make dev` for hot reload with air
+make worker             # in another terminal: runs the queued jobs
 ```
+
+| Service | Where | For |
+|---|---|---|
+| Postgres 17 | `localhost:5432` | The database, and the test databases |
+| Redis 8 | `localhost:6379` | Rate limits and the event stream shared between replicas |
+| Mailpit | `localhost:1025`, read the mail at `http://localhost:8025` | Every message the app sends |
+| Jaeger | `localhost:4318`, read the traces at `http://localhost:16686` | OpenTelemetry traces |
+
+`make down` stops them and keeps the database's data; `docker compose down --volumes` deletes it. To run against your own servers instead, change their URLs in `.env`: an empty `REDIS_URL`, `MAIL_URL` or `OTEL_EXPORTER_OTLP_ENDPOINT` turns that part off.
 
 The API listens on `http://localhost:8000`. `/health` and `/ready` are the probes, `/metrics` is the Prometheus endpoint, and the routes live under `/v1`. `cmd/api/bootstrap/routes.go` lists all of them.
 
@@ -43,8 +56,10 @@ To change the schema, add the next numbered file to `internal/database/migration
 ## Tests
 
 ```sh
-go test ./...                                                                   # unit tests; database tests are skipped
-TEST_DATABASE_URL=postgres://postgres:postgres@localhost:5432/postgres go test ./...   # also the database tests
+go test ./...   # unit tests; the tests that need a database or Redis are skipped
+
+# also those, on the services of `make up`
+TEST_DATABASE_URL='postgres://medusa:medusa@localhost:5432/medusa?sslmode=disable' TEST_REDIS_URL=redis://localhost:6379 go test ./...
 ```
 
 Database tests use `pgtest.New(t, migrations.FS)` from the `postgres` battery. It creates a database per test on that server, applies the migrations and drops it at the end. In CI, set `REQUIRE_DB_TESTS=1` so a missing database fails the run instead of skipping it.
