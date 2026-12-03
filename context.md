@@ -98,7 +98,7 @@ Then phase 7 of the roadmap, the cheap foundations (#88 to #96), released on 202
 - `postgres.AfterCommit`, and a job kind as a typed value, `queue.Kind[T]` (ADR 0009).
 - Fakes for tests: `mailtest`, `queuetest`, `eventstest` and `httpclienttest`.
 - `httpclient`: an SSRF guard checked after DNS resolution, and a circuit breaker per client.
-- Single-use tickets that open a stream or a websocket, in place of a token in the URL (ADR 0010): `auth.Tickets`, `redis.OneTime`.
+- Single-use tickets that open a stream or a websocket, in place of a token in the URL (ADR 0010): `auth.Tickets`, `redis.OneTime`, and `postgres/onetime` for a deployment without Redis.
 - In the repository and its CI, with no release: `make up` for local dependencies, the OpenAPI document compared with the base's on every PR (`api contract`), and squawk on new migrations (`migration lint`) with a recipe for changing a table in use.
 
 Then phase 8, auth v1 (#97 to #105), released on 2026-12-03 as `auth/v0.6.0`, `auth/oidc/v0.1.0`, `mail/v0.3.0`, `api/v0.2.0` and `cmd/medusa/v0.1.0`:

@@ -34,9 +34,14 @@ import (
 // rows. It belongs to no feature: the table is the middleware's.
 var kindPurgeIdempotencyKeys = queue.Kind[struct{}]{Name: "idempotency.purge", Timeout: 5 * time.Minute}
 
-// kindPurgeOneTime runs daily and deletes the tickets and sign-ins nobody
-// took before they expired, when they are kept in Postgres (TICKET_STORE).
+// kindPurgeOneTime deletes the tickets and sign-ins nobody took before they
+// expired, when they are kept in Postgres (TICKET_STORE). It runs every few
+// minutes and not nightly: starting a sign-in at a provider needs no
+// account, and each start that is abandoned is a row until this runs.
 var kindPurgeOneTime = queue.Kind[struct{}]{Name: "onetime.purge", Timeout: 5 * time.Minute}
+
+// oneTimePurgeInterval is how often kindPurgeOneTime runs.
+const oneTimePurgeInterval = 15 * time.Minute
 
 // workerConcurrency is how many jobs of the default queue one worker process
 // runs at once.
@@ -173,7 +178,7 @@ func registerJobs(worker *queue.Worker, jobs *queue.Client, c *Container) {
 		_, err := onetime.Purge(ctx, c.DB)
 		return err
 	}, queue.Coalesce())
-	kindPurgeOneTime.Schedule(worker, "53 3 * * *", struct{}{}, queue.CatchUp(6*time.Hour), night)
+	kindPurgeOneTime.Periodic(worker, oneTimePurgeInterval, struct{}{})
 }
 
 // queueStats adapts the queue's state to what the metrics package exports.

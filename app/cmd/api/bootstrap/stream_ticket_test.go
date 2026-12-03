@@ -350,4 +350,13 @@ func ticketIsRedeemedByAnotherReplica(t *testing.T, share func(*Container)) {
 	if _, err := replica().socketTickets().Redeem(t.Context(), stream.Value); err == nil {
 		t.Error("Redeem() of a stream ticket as a socket ticket = nil, want it refused")
 	}
+
+	// A sign-in at a provider started on one replica is finished on
+	// another: its flow is kept in the same place.
+	if err := replica().signInStore().Put(t.Context(), "flow", []byte("state"), time.Minute); err != nil {
+		t.Fatalf("Put() of a sign-in in progress = %v", err)
+	}
+	if value, found, err := replica().signInStore().Take(t.Context(), "flow"); err != nil || !found || string(value) != "state" {
+		t.Errorf("Take() on another replica = %q, %v, %v, want the sign-in the first one kept", value, found, err)
+	}
 }

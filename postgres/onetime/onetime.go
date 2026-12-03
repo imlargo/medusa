@@ -9,19 +9,21 @@
 //
 // The store owns one table, medusa_one_time. [Install] creates it, next to
 // the application's migrations. A value nobody took stays until [Purge]
-// deletes it: run it from a scheduled job.
+// deletes it: run it from a periodic job, every few minutes when a route
+// anyone can call puts values.
 //
 // The store uses the conn it was built with, never the transaction a
 // context carries: a value is put for another request to take, whatever
-// the work around it rolls back.
+// the work around it rolls back. Build it with the pool: on a transaction
+// no other replica sees a value before the commit.
 package onetime
 
 import (
 	"context"
 	"crypto/sha256"
 	_ "embed"
-	"encoding/hex"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/imlargo/medusa/postgres"
@@ -51,11 +53,15 @@ type Store struct {
 }
 
 // New keeps values in the database behind conn, usually the pool, apart
-// from those of every store with another prefix. It panics on an empty
-// prefix, which is a wiring mistake.
+// from those of every store with another prefix. It panics on a prefix that
+// is empty or holds a NUL, which is a wiring mistake: the NUL is what parts
+// the prefix from the key.
 func New(conn postgres.Conn, prefix string) *Store {
 	if prefix == "" {
 		panic("onetime: New needs a prefix")
+	}
+	if strings.ContainsRune(prefix, 0) {
+		panic("onetime: the prefix holds a NUL")
 	}
 	return &Store{conn: conn, prefix: prefix}
 }
@@ -63,9 +69,9 @@ func New(conn postgres.Conn, prefix string) *Store {
 // stored is what a key is kept under. A key is often the secret a client
 // presents, so the table holds its hash: reading the table gives nobody a
 // value to present.
-func (s *Store) stored(key string) string {
+func (s *Store) stored(key string) []byte {
 	sum := sha256.Sum256([]byte(s.prefix + "\x00" + key))
-	return hex.EncodeToString(sum[:])
+	return sum[:]
 }
 
 // Put stores value under key for ttl, replacing what was there. A ttl that

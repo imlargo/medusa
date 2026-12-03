@@ -4,7 +4,7 @@
 CREATE TABLE IF NOT EXISTS medusa_one_time (
     -- The SHA-256 of the store's prefix and the key: a key is often the
     -- secret itself, such as a ticket.
-    key        text        PRIMARY KEY,
+    key        bytea       PRIMARY KEY,
     value      bytea       NOT NULL,
     expires_at timestamptz NOT NULL
 );

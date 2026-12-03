@@ -99,11 +99,11 @@ func TestTheTableDoesNotHoldTheKey(t *testing.T) {
 	if err := onetime.New(pool, "tickets").Put(ctx, secret, []byte("ada"), time.Minute); err != nil {
 		t.Fatalf("Put() = %v", err)
 	}
-	var key string
+	var key []byte
 	if err := pool.QueryRow(ctx, "SELECT key FROM medusa_one_time").Scan(&key); err != nil {
 		t.Fatalf("read the table: %v", err)
 	}
-	if key == secret || len(key) != 64 {
+	if bytes.Contains(key, []byte(secret)) || len(key) != 32 {
 		t.Errorf("the table holds %q, want the SHA-256 of the key", key)
 	}
 }
@@ -198,12 +198,16 @@ func TestTakesAtTheSameMomentGiveTheValueToOne(t *testing.T) {
 	}
 }
 
-func TestNewPanicsWithoutAPrefix(t *testing.T) {
+func TestNewPanicsOnAPrefixThatCannotPartKeys(t *testing.T) {
 	t.Parallel()
-	defer func() {
-		if recover() == nil {
-			t.Error("New() with an empty prefix did not panic")
-		}
-	}()
-	onetime.New(nil, "")
+	for name, prefix := range map[string]string{"an empty prefix": "", "a prefix with a NUL": "a\x00b"} {
+		func() {
+			defer func() {
+				if recover() == nil {
+					t.Errorf("New() with %s did not panic", name)
+				}
+			}()
+			onetime.New(nil, prefix)
+		}()
+	}
 }

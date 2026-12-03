@@ -580,9 +580,9 @@ func (c *Container) tickets(prefix, purpose string) *auth.Tickets {
 // other prefix: in Postgres when the deployment asked for it
 // (TICKET_STORE), in Redis when there is one, and otherwise in this
 // process, which is right for one replica only.
-func (c *Container) oneTime(prefix string) account.OneTimeStore {
+func (c *Container) oneTime(prefix string) auth.TicketStore {
 	switch {
-	case c.Config.Runtime.TicketStore == config.TicketStorePostgres && c.DB != nil:
+	case c.Config.Runtime.TicketStore == config.TicketStorePostgres:
 		return onetime.New(c.DB, prefix)
 	case c.RedisClient != nil:
 		return redis.NewOneTime(c.RedisClient, prefix)

@@ -10,11 +10,13 @@ import (
 	"github.com/imlargo/medusa/auth/password"
 	"github.com/imlargo/medusa/mail/mailtest"
 	"github.com/imlargo/medusa/postgres/events/eventstest"
+	"github.com/imlargo/medusa/postgres/onetime"
 	"github.com/imlargo/medusa/postgres/pgtest"
 	"github.com/imlargo/medusa/postgres/queue"
 	"github.com/imlargo/medusa/postgres/queue/queuetest"
 
 	"github.com/imlargo/medusa/app/internal/account"
+	"github.com/imlargo/medusa/app/internal/config"
 	"github.com/imlargo/medusa/app/internal/database/migrations"
 	"github.com/imlargo/medusa/app/internal/identity"
 	"github.com/imlargo/medusa/app/internal/mails"
@@ -423,5 +425,62 @@ func TestThePurgeRunsInStepsTheJobRemembers(t *testing.T) {
 	}
 	if want := `{"refresh_tokens": {}, "one_time_tokens": {}}`; steps != want {
 		t.Errorf("the steps of the purge = %s, want %s", steps, want)
+	}
+}
+
+// The worker deletes the tickets nobody used in time, and leaves the ones
+// that can still be redeemed.
+func TestTheWorkerPurgesTheTicketsNobodyUsed(t *testing.T) {
+	pool := pgtest.New(t, migrations.FS)
+	ctx := t.Context()
+	if err := queue.Install(ctx, pool); err != nil {
+		t.Fatalf("install the job queue: %v", err)
+	}
+	if err := onetime.Install(ctx, pool); err != nil {
+		t.Fatalf("Install() = %v", err)
+	}
+	templates, err := mails.Load()
+	if err != nil {
+		t.Fatalf("load the mail templates: %v", err)
+	}
+	service := account.NewService(store.New(pool), user.NewRepository(pool), session.NewRepository(pool), token.NewRepository(pool), identity.NewRepository(pool), auth.MustNewJWT[int64](strings.Repeat("s", 32)), time.Minute, time.Hour, 0)
+	container := newTestContainer(t, func(c *Container) {
+		c.DB = pool
+		c.Config.Runtime.TicketStore = config.TicketStorePostgres
+		c.Mail = &mailtest.Sender{}
+		c.MailTemplates = templates
+		c.Services = &Services{Account: service}
+	})
+	ada := auth.Principal{Kind: auth.KindUser, Subject: "42", Method: auth.MethodJWT}
+	if _, err := container.streamTickets().Issue(ctx, ada); err != nil {
+		t.Fatalf("Issue() = %v", err)
+	}
+	if _, err := pool.Exec(ctx, "UPDATE medusa_one_time SET expires_at = now() - interval '1 second'"); err != nil {
+		t.Fatalf("expire the ticket: %v", err)
+	}
+	kept, err := container.streamTickets().Issue(ctx, ada)
+	if err != nil {
+		t.Fatalf("Issue() = %v", err)
+	}
+
+	jobs := store.NewJobs(pool)
+	worker := jobs.Worker(container.Logger, queue.Queues{queue.DefaultQueue: 1})
+	registerJobs(worker, jobs, container)
+	if _, _, err := jobs.Enqueue(ctx, kindPurgeOneTime.Name, struct{}{}); err != nil {
+		t.Fatalf("Enqueue() = %v", err)
+	}
+	if err := queuetest.RunNext(t, worker, kindPurgeOneTime.Name); err != nil {
+		t.Fatalf("the purge = %v", err)
+	}
+
+	var left int
+	if err := pool.QueryRow(ctx, "SELECT count(*) FROM medusa_one_time").Scan(&left); err != nil {
+		t.Fatalf("count the tickets: %v", err)
+	}
+	if left != 1 {
+		t.Errorf("%d tickets are left after the purge, want the one that has not expired", left)
+	}
+	if _, err := container.streamTickets().Redeem(ctx, kept.Value); err != nil {
+		t.Errorf("Redeem() of a ticket in time, after the purge = %v", err)
 	}
 }
