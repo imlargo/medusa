@@ -291,6 +291,10 @@ func (c *Client) Do(req *http.Request) (*http.Response, error) {
 	for attempt := 0; ; attempt++ {
 		sent, allowed := c.breaker.allow()
 		if !allowed {
+			// Whoever takes a request closes its body, sent or not.
+			if req.Body != nil {
+				_ = req.Body.Close()
+			}
 			if lastErr != nil {
 				// The breaker opened while this call was retrying: what
 				// its own attempt failed with says more.
@@ -299,24 +303,39 @@ func (c *Client) Do(req *http.Request) (*http.Response, error) {
 			return nil, ErrUnavailable.WithCause(fmt.Errorf("%s %s: %w", req.Method, safeURL(req.URL), ErrBreakerOpen))
 		}
 
-		resp, err := c.http.Do(req)
+		resp, err := c.attempt(req, sent)
 
-		var wait time.Duration
+		var (
+			wait time.Duration
+			// open: this attempt left the breaker open, so no retry of
+			// this call would be sent.
+			open bool
+		)
 		switch {
+		case err != nil && ctx.Err() != nil:
+			// The caller gave up, which says nothing about the other
+			// service, or its deadline ended the wait for an answer,
+			// which does.
+			result := outcomeNone
+			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				result = outcomeFailure
+			}
+			c.breaker.done(sent, result)
+			return nil, fmt.Errorf("%s %s: %w", req.Method, safeURL(req.URL), ctx.Err())
+		case errors.Is(err, ErrAddressNotAllowed):
+			// Refused here, not by the other service: no retry changes
+			// it, and it is not a 503.
+			c.breaker.done(sent, outcomeNone)
+			return nil, fmt.Errorf("%s %s: %w", req.Method, safeURL(req.URL), withoutURL(err))
 		case err != nil:
-			if ctx.Err() != nil {
-				// The caller gave up or ran out of time: its own outcome,
-				// not the other service's.
-				c.breaker.done(sent, outcomeNone)
-				return nil, fmt.Errorf("%s %s: %w", req.Method, safeURL(req.URL), ctx.Err())
+			// net/http returns a response with the error only when it
+			// stopped at a redirect: the service answered, and the
+			// refusal is this client's.
+			result := outcomeFailure
+			if resp != nil {
+				result = outcomeNone
 			}
-			if errors.Is(err, ErrAddressNotAllowed) {
-				// Refused here, not by the other service: no retry changes
-				// it, and it is not a 503.
-				c.breaker.done(sent, outcomeNone)
-				return nil, fmt.Errorf("%s %s: %w", req.Method, safeURL(req.URL), withoutURL(err))
-			}
-			c.breaker.done(sent, outcomeFailure)
+			open = c.breaker.done(sent, result)
 			err = ErrUnavailable.WithCause(fmt.Errorf("%s %s: %w", req.Method, safeURL(req.URL), withoutURL(err)))
 		case resp.StatusCode >= 200 && resp.StatusCode < 300:
 			c.breaker.done(sent, outcomeSuccess)
@@ -329,12 +348,17 @@ func (c *Client) Do(req *http.Request) (*http.Response, error) {
 				c.breaker.done(sent, outcomeSuccess)
 				return nil, statusErr
 			}
-			c.breaker.done(sent, outcomeFailure)
+			// A 429 asks for fewer calls: the service is not down.
+			result := outcomeNone
+			if resp.StatusCode >= http.StatusInternalServerError {
+				result = outcomeFailure
+			}
+			open = c.breaker.done(sent, result)
 			wait = retryAfter(resp.Header)
 			err = ErrUnavailable.WithCause(statusErr)
 		}
 
-		if attempt >= c.retries || !canRetry(req) {
+		if attempt >= c.retries || !canRetry(req) || open {
 			return nil, err
 		}
 		if wait == 0 {
@@ -352,6 +376,22 @@ func (c *Client) Do(req *http.Request) (*http.Response, error) {
 		}
 		lastErr = err
 	}
+}
+
+// attempt sends req once. The breaker hears of the attempt from Do; if the
+// transport panics it hears from here, so a probe that never came back does
+// not leave the breaker waiting for it.
+func (c *Client) attempt(req *http.Request, sent permit) (*http.Response, error) {
+	returned := false
+	defer func() {
+		if !returned {
+			c.breaker.done(sent, outcomeNone)
+		}
+	}()
+
+	resp, err := c.http.Do(req)
+	returned = true
+	return resp, err
 }
 
 // JSON sends in as a JSON body (none when in is nil) and decodes a JSON

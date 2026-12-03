@@ -3,8 +3,11 @@ package httpclient_test
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -67,6 +70,7 @@ func TestABreakerCountsOnlyTheServicesOwnFailures(t *testing.T) {
 		"a redirect":          {Status: http.StatusFound, Header: http.Header{"Location": {"/elsewhere"}}},
 		"a status of its own": {Status: http.StatusNotImplemented},
 		"success":             {Status: http.StatusNoContent},
+		"too many requests":   {Status: http.StatusTooManyRequests},
 	}
 	for name, response := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -130,11 +134,10 @@ func TestABreakerClosesWhenTheServiceIsBack(t *testing.T) {
 	})
 	ctx := t.Context()
 
+	// Two failures open it. What an open breaker answers is another test's,
+	// with a cooldown no slow machine reaches.
 	_ = get(ctx, client)
 	_ = get(ctx, client)
-	if err := get(ctx, client); !errors.Is(err, httpclient.ErrBreakerOpen) {
-		t.Fatalf("the call after two failures = %v, want ErrBreakerOpen", err)
-	}
 
 	time.Sleep(60 * time.Millisecond)
 	for call := 1; call <= 3; call++ {
@@ -196,5 +199,196 @@ func TestWithBreakerRefusesNegativeSettings(t *testing.T) {
 			}()
 			httpclient.WithBreaker(cfg)
 		})
+	}
+}
+
+// hanging is a service that accepts the request and never answers.
+type hanging struct{ requests atomic.Int64 }
+
+func (h *hanging) RoundTrip(req *http.Request) (*http.Response, error) {
+	h.requests.Add(1)
+	<-req.Context().Done()
+	return nil, req.Context().Err()
+}
+
+// The case a breaker is for: the service hangs, and each caller waits until
+// its own time is up. It does not matter whose clock ends the wait.
+func TestABreakerOpensOnAServiceThatDoesNotAnswerInTime(t *testing.T) {
+	t.Parallel()
+
+	tests := map[string]struct {
+		clientTimeout time.Duration
+		callTimeout   time.Duration
+		want          error
+	}{
+		"the client's timeout":     {20 * time.Millisecond, time.Minute, httpclient.ErrUnavailable},
+		"the deadline of the call": {time.Minute, 20 * time.Millisecond, context.DeadlineExceeded},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			service := &hanging{}
+			client := httpclient.New(
+				httpclient.WithBaseURL("https://api.billing.test"),
+				httpclient.WithTransport(service),
+				httpclient.WithTimeout(tt.clientTimeout),
+				httpclient.WithRetries(0),
+				httpclient.WithBreaker(httpclient.Breaker{Failures: 2, Cooldown: time.Hour}),
+			)
+			call := func() error {
+				ctx, cancel := context.WithTimeout(t.Context(), tt.callTimeout)
+				defer cancel()
+				return get(ctx, client)
+			}
+
+			for n := 1; n <= 2; n++ {
+				if err := call(); !errors.Is(err, tt.want) || errors.Is(err, httpclient.ErrBreakerOpen) {
+					t.Fatalf("call %d = %v, want %v", n, err, tt.want)
+				}
+			}
+			if err := call(); !errors.Is(err, httpclient.ErrBreakerOpen) {
+				t.Errorf("the call after two that timed out = %v, want ErrBreakerOpen", err)
+			}
+			if sent := service.requests.Load(); sent != 2 {
+				t.Errorf("the service received %d requests, want 2", sent)
+			}
+		})
+	}
+}
+
+// A probe whose caller gave up says nothing about the service: the next
+// call is the probe.
+func TestABreakerProbesAgainAfterAProbeItsCallerCanceled(t *testing.T) {
+	t.Parallel()
+	service := httpclienttest.New(t)
+	service.Respond("GET /v1/invoices",
+		httpclienttest.Response{Status: http.StatusServiceUnavailable},
+		httpclienttest.Response{Status: http.StatusOK},
+	)
+	client := billing(service, httpclient.Breaker{Failures: 1, Cooldown: 20 * time.Millisecond})
+
+	_ = get(t.Context(), client)
+	time.Sleep(60 * time.Millisecond)
+
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := get(canceled, client); !errors.Is(err, context.Canceled) {
+		t.Fatalf("the canceled probe = %v, want context.Canceled", err)
+	}
+	for call := 1; call <= 2; call++ {
+		if err := get(t.Context(), client); err != nil {
+			t.Fatalf("call %d after the canceled probe = %v, want the service's answer", call, err)
+		}
+	}
+}
+
+// The attempt that opens the breaker is the call's last: waiting to retry
+// would hold the caller for a request that will not be sent.
+func TestACallDoesNotWaitToRetryOnceTheBreakerIsOpen(t *testing.T) {
+	t.Parallel()
+	service := httpclienttest.New(t)
+	service.Respond("GET /v1/invoices", httpclienttest.Response{
+		Status: http.StatusServiceUnavailable,
+		Header: http.Header{"Retry-After": {"5"}},
+	})
+	client := billing(service, httpclient.Breaker{Failures: 1, Cooldown: time.Hour}, httpclient.WithRetries(3))
+
+	start := time.Now()
+	err := get(t.Context(), client)
+	if _, ok := errors.AsType[*httpclient.StatusError](err); !ok {
+		t.Errorf("the call = %v, want the 503 it got", err)
+	}
+	if took := time.Since(start); took > 2*time.Second {
+		t.Errorf("the call took %s: it waited for a retry the breaker would refuse", took)
+	}
+	if sent := len(service.Requests()); sent != 1 {
+		t.Errorf("the service received %d requests, want 1", sent)
+	}
+}
+
+// closeRecorder is a request body that says whether it was closed.
+type closeRecorder struct {
+	io.Reader
+	closed atomic.Bool
+}
+
+func (c *closeRecorder) Close() error {
+	c.closed.Store(true)
+	return nil
+}
+
+// http.Client closes the body of every request it is given. A call the
+// breaker refuses never reaches it, and a body left open is a pipe writer
+// blocked forever or a file descriptor leaked.
+func TestARefusedCallClosesTheRequestBody(t *testing.T) {
+	t.Parallel()
+	service := httpclienttest.New(t)
+	service.Respond("GET /v1/invoices", httpclienttest.Response{Status: http.StatusServiceUnavailable})
+	client := billing(service, httpclient.Breaker{Failures: 1, Cooldown: time.Hour})
+	_ = get(t.Context(), client)
+
+	body := &closeRecorder{Reader: strings.NewReader(`{"amount":100}`)}
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/invoices", body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := client.Do(req)
+	if err == nil {
+		_ = resp.Body.Close()
+	}
+	if !errors.Is(err, httpclient.ErrBreakerOpen) {
+		t.Fatalf("Do() = %v, want ErrBreakerOpen", err)
+	}
+	if !body.closed.Load() {
+		t.Error("the body of the refused request was left open")
+	}
+}
+
+// panicking is a transport with a bug.
+type panicking struct{ service http.RoundTripper }
+
+func (p panicking) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.Header.Get("X-Panic") != "" {
+		panic("a bug in the transport")
+	}
+	return p.service.RoundTrip(req)
+}
+
+// The process survives a panic (the recover middleware, the job runner),
+// so the breaker has to as well: the probe that never came back must not
+// be waited for.
+func TestABreakerSurvivesAProbeThatPanicked(t *testing.T) {
+	t.Parallel()
+	service := httpclienttest.New(t)
+	service.Respond("GET /v1/invoices",
+		httpclienttest.Response{Status: http.StatusServiceUnavailable},
+		httpclienttest.Response{Status: http.StatusOK},
+	)
+	client := httpclient.New(
+		httpclient.WithBaseURL("https://api.billing.test"),
+		httpclient.WithTransport(panicking{service: service}),
+		httpclient.WithRetries(0),
+		httpclient.WithBreaker(httpclient.Breaker{Failures: 1, Cooldown: 20 * time.Millisecond}),
+	)
+
+	_ = get(t.Context(), client)
+	time.Sleep(60 * time.Millisecond)
+
+	func() {
+		defer func() { _ = recover() }()
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/invoices", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("X-Panic", "1")
+		resp, err := client.Do(req)
+		if err == nil {
+			_ = resp.Body.Close()
+		}
+		t.Error("the transport did not panic")
+	}()
+
+	if err := get(t.Context(), client); err != nil {
+		t.Errorf("the call after the probe that panicked = %v, want it sent as the next probe", err)
 	}
 }

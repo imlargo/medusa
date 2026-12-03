@@ -61,8 +61,9 @@ type Breaker struct {
 	Cooldown time.Duration
 
 	// OnStateChange is called after each change of state, for a log line
-	// or a metric. It may be called from several goroutines at once, and
-	// it must not block: it runs on the path of a request.
+	// or a metric. Calls are made one at a time and in the order of the
+	// changes, on the path of a request: it must not block, and it must
+	// not use the client, which would wait for the call it is in.
 	OnStateChange func(from, to BreakerState)
 }
 
@@ -78,15 +79,32 @@ type Breaker struct {
 // add load to a service that is already failing.
 //
 // A request fails, for the breaker, when the failure is the other service's:
-// it could not be reached, it timed out, or it answered with one of the
-// statuses of [WithRetryOn] (429, 500, 502, 503 and 504 unless changed).
-// Any other answer, a 404 or a 422 included, shows that the service is
-// answering and counts as a success. A call its own caller canceled counts
-// as neither.
+//
+//   - it could not be reached;
+//   - it did not answer in time, whether the client's timeout or the
+//     deadline of the call's context ended the wait;
+//   - it answered with a 5xx among the statuses of [WithRetryOn] (500, 502,
+//     503 and 504 unless changed).
+//
+// A 2xx, and an answer outside [WithRetryOn] (a 404, a 422, a 501), show
+// that the service is answering and count as a success. The rest count as
+// neither, and leave the breaker as it was: a call its caller canceled, a
+// 429 (the service is asking for fewer calls, and is not down), a redirect
+// the client did not follow, and an address the SSRF guard refused.
+//
+// The answer is judged by its status line. A service that sends a 200 and
+// then stalls the body does not open the breaker.
 //
 // A breaker belongs to one service: use it on a client with one base URL.
 // On a client that calls many hosts, one of them being down would stop the
 // calls to all.
+//
+// A call refused by an open breaker fails in microseconds, so retries that
+// follow each other quickly are all refused. A job that calls through a
+// breaker needs attempts that outlast Cooldown (more attempts, or a longer
+// backoff), or it is given up while the service is coming back. Return
+// [ErrBreakerOpen] as it is, never as a permanent failure: the same call
+// works once the breaker closes.
 //
 // It panics on a negative Failures or Cooldown.
 func WithBreaker(cfg Breaker) Option {
@@ -137,6 +155,12 @@ type breaker struct {
 	failures   int
 	openedAt   time.Time
 	probing    bool
+	probeAt    time.Time
+
+	// hookMu orders the calls to OnStateChange. It is taken while mu is
+	// still held and released after the call, so two changes reach the
+	// hook in the order they happened.
+	hookMu sync.Mutex
 }
 
 // allow reports whether a request may be sent now.
@@ -148,10 +172,7 @@ func (b *breaker) allow() (permit, bool) {
 	b.mu.Lock()
 	from := b.state
 	p, allowed := b.allowLocked()
-	to := b.state
-	b.mu.Unlock()
-
-	b.changed(from, to)
+	b.unlockAndNotify(from)
 	return p, allowed
 }
 
@@ -162,32 +183,40 @@ func (b *breaker) allowLocked() (permit, bool) {
 			return permit{}, false
 		}
 		b.setState(BreakerHalfOpen)
-		b.probing = true
-		return permit{probe: true, generation: b.generation}, true
+		return b.probe(), true
 	case BreakerHalfOpen:
-		if b.probing {
+		if b.probing && b.now().Sub(b.probeAt) < b.cfg.Cooldown {
 			return permit{}, false
 		}
-		// The last probe ended without an answer about the service.
-		b.probing = true
-		return permit{probe: true, generation: b.generation}, true
+		// The last probe ended without an answer about the service, or has
+		// been out for a whole cooldown: a request with no timeout that
+		// hangs must not keep the breaker half-open forever. Its answer,
+		// if it ever comes, is no longer this state's.
+		b.generation++
+		return b.probe(), true
 	}
 	return permit{generation: b.generation}, true
 }
 
-// done records how the request p was given for ended.
-func (b *breaker) done(p permit, result outcome) {
+func (b *breaker) probe() permit {
+	b.probing = true
+	b.probeAt = b.now()
+	return permit{probe: true, generation: b.generation}
+}
+
+// done records how the request p was given for ended, and reports whether
+// the breaker is open after it.
+func (b *breaker) done(p permit, result outcome) (open bool) {
 	if b == nil {
-		return
+		return false
 	}
 
 	b.mu.Lock()
 	from := b.state
 	b.doneLocked(p, result)
-	to := b.state
-	b.mu.Unlock()
-
-	b.changed(from, to)
+	open = b.state == BreakerOpen
+	b.unlockAndNotify(from)
+	return open
 }
 
 func (b *breaker) doneLocked(p permit, result outcome) {
@@ -232,9 +261,17 @@ func (b *breaker) setState(state BreakerState) {
 	b.generation++
 }
 
-// changed calls the hook, outside the lock so the hook may use the client.
-func (b *breaker) changed(from, to BreakerState) {
-	if from != to && b.cfg.OnStateChange != nil {
-		b.cfg.OnStateChange(from, to)
+// unlockAndNotify releases mu, which the caller holds, and tells the hook
+// when the state is no longer from.
+func (b *breaker) unlockAndNotify(from BreakerState) {
+	to := b.state
+	if from == to || b.cfg.OnStateChange == nil {
+		b.mu.Unlock()
+		return
 	}
+
+	b.hookMu.Lock()
+	b.mu.Unlock()
+	defer b.hookMu.Unlock()
+	b.cfg.OnStateChange(from, to)
 }

@@ -2,6 +2,7 @@ package httpclient
 
 import (
 	"slices"
+	"sync"
 	"testing"
 	"time"
 )
@@ -201,5 +202,79 @@ func TestBreakerStateNames(t *testing.T) {
 		if got := state.String(); got != want {
 			t.Errorf("String() = %q, want %q", got, want)
 		}
+	}
+}
+
+// A probe sent with no timeout to a service that hangs never comes back.
+// After a whole cooldown the breaker stops waiting for it.
+func TestBreakerStopsWaitingForAProbeThatNeverComesBack(t *testing.T) {
+	t.Parallel()
+	b, at, _ := newTestBreaker(1, time.Minute)
+	send(b, outcomeFailure)
+	at.advance(time.Minute)
+
+	lost, allowed := b.allow()
+	if !allowed {
+		t.Fatal("the breaker refused the probe after its cooldown")
+	}
+	at.advance(59 * time.Second)
+	if _, allowed := b.allow(); allowed {
+		t.Fatal("the breaker sent a second probe before the first had a cooldown to answer")
+	}
+
+	at.advance(time.Second)
+	second, allowed := b.allow()
+	if !allowed {
+		t.Fatal("the breaker is still waiting for a probe that has been out for a whole cooldown")
+	}
+	// The lost probe's answer, when it comes, is not the second one's.
+	b.done(lost, outcomeSuccess)
+	if _, allowed := b.allow(); allowed {
+		t.Error("the answer of the lost probe closed the breaker")
+	}
+	if open := b.done(second, outcomeFailure); !open {
+		t.Error("done() = closed after the probe failed, want open")
+	}
+}
+
+// Many requests at once, for the race detector, and one thing to hold: the
+// hook hears the changes in the order they happened, so each one starts
+// where the last ended.
+func TestBreakerTellsTheHookEachChangeInOrder(t *testing.T) {
+	t.Parallel()
+	var changes []change
+	b := &breaker{
+		cfg: Breaker{
+			Failures: 2,
+			Cooldown: time.Microsecond,
+			// Appending needs no lock of its own: the calls are serial.
+			OnStateChange: func(from, to BreakerState) { changes = append(changes, change{from, to}) },
+		},
+		now: time.Now,
+	}
+
+	var wg sync.WaitGroup
+	for worker := range 8 {
+		wg.Go(func() {
+			for i := range 2000 {
+				p, allowed := b.allow()
+				if !allowed {
+					continue
+				}
+				b.done(p, outcome((worker+i)%3))
+			}
+		})
+	}
+	wg.Wait()
+
+	if len(changes) == 0 {
+		t.Fatal("the breaker never changed state")
+	}
+	state := BreakerClosed
+	for i, c := range changes {
+		if c.from != state {
+			t.Fatalf("change %d is %s -> %s after the breaker was left %s", i, c.from, c.to, state)
+		}
+		state = c.to
 	}
 }
