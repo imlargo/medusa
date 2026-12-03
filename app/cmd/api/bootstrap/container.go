@@ -30,6 +30,7 @@ import (
 	"github.com/imlargo/medusa/mail"
 	"github.com/imlargo/medusa/metrics"
 	"github.com/imlargo/medusa/postgres"
+	"github.com/imlargo/medusa/postgres/backplane"
 	"github.com/imlargo/medusa/postgres/idempotency"
 	"github.com/imlargo/medusa/redis"
 	"github.com/imlargo/medusa/storage"
@@ -87,6 +88,10 @@ const (
 	// socketPrefix is where the replicas keep which of them holds each
 	// websocket, and the channels they reach each other on.
 	socketPrefix = redisKeyPrefix + ":sockets"
+
+	// socketBackplane names the same thing in Postgres, for a deployment
+	// without Redis.
+	socketBackplane = "device.sockets"
 
 	// signInPrefix is where the sign-ins at a provider are kept while they
 	// are in progress, and the codes they end with until they are traded.
@@ -321,7 +326,7 @@ func (c *Container) initInfrastructure(ctx context.Context, opts Options) error 
 	c.onClose(eventLog.Close)
 	c.Events = sse.NewBroker("events", eventLog)
 	c.EventsLifecycle = sse.NewLifecycle()
-	c.Sockets = newSocketHub(c.RedisClient, c.Logger, allowedOrigins(c))
+	c.Sockets = newSocketHub(c.RedisClient, c.DB, c.Logger, allowedOrigins(c))
 
 	if opts.WithStorage && cfg.Storage.Enabled() {
 		fileStorage, err := storage.NewFileStorage(ctx, cfg.Storage.Provider, cfg.Storage.Config)
@@ -570,14 +575,18 @@ func (c *Container) tickets(prefix, purpose string) *auth.Tickets {
 	return auth.NewTickets(store, purpose, auth.DefaultTicketTTL)
 }
 
-// newSocketHub builds the hub of this replica's websockets. With Redis the
-// replicas share which of them holds each socket; without it the hub
-// reaches its own, which is right for one replica only. The pages that may
-// open a socket are the ones CORS allows to call the API.
-func newSocketHub(client *goredis.Client, logger *slog.Logger, origins []string) *ws.Hub {
+// newSocketHub builds the hub of this replica's websockets. The replicas
+// share which of them holds each socket, and reach each other, through
+// Redis when there is one and through Postgres otherwise: a command to a
+// device finds its socket from any of them. The pages that may open a
+// socket are the ones CORS allows to call the API.
+func newSocketHub(client *goredis.Client, pool *pgxpool.Pool, logger *slog.Logger, origins []string) *ws.Hub {
 	opts := []ws.Option{ws.WithOrigins(origins...)}
-	if client != nil {
+	switch {
+	case client != nil:
 		opts = append(opts, ws.WithBackplane(redis.NewBackplane(client, socketPrefix)))
+	case pool != nil:
+		opts = append(opts, ws.WithBackplane(backplane.New(pool, logger, socketBackplane)))
 	}
 	return ws.NewHub(logger, opts...)
 }
