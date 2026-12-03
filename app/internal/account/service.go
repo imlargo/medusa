@@ -35,7 +35,23 @@ const (
 	// purposePasswordReset is what a reset token is for. A token of another
 	// purpose in the same table resets no password.
 	purposePasswordReset = "password.reset"
+
+	// EmailVerificationTTL is how long the link that verifies an address
+	// works. Longer than a reset: it opens nothing, and a new account may
+	// read its mail the next day.
+	EmailVerificationTTL = 24 * time.Hour
+
+	// emailVerificationInterval is how often an account can have the
+	// verification sent again.
+	emailVerificationInterval = 5 * time.Minute
+
+	// purposeEmailVerification is what a verification token is for.
+	purposeEmailVerification = "email.verify"
 )
+
+// ErrEmailAlreadyVerified is what IssueEmailVerification answers for an
+// account that needs no link.
+var ErrEmailAlreadyVerified = errors.New("account: the email is already verified")
 
 // Session is what a successful registration or login returns.
 type Session struct {
@@ -56,6 +72,7 @@ type Service struct {
 	sessions  *session.Repository
 	oneTime   *token.Repository
 	resets    *auth.OneTimeTokens
+	verifies  *auth.OneTimeTokens
 	passwords *password.Hasher
 	tokens    *auth.JWT[int64]
 	refresher *auth.Refresher
@@ -93,6 +110,7 @@ func NewService(store *store.Store, users *user.Repository, sessions *session.Re
 		sessions:  sessions,
 		oneTime:   oneTime,
 		resets:    auth.NewOneTimeTokens(oneTime, purposePasswordReset, PasswordResetTTL),
+		verifies:  auth.NewOneTimeTokens(oneTime, purposeEmailVerification, EmailVerificationTTL),
 		passwords: password.New(),
 		tokens:    tokens,
 		refresher: auth.NewRefresher(sessions, refreshTTL, auth.WithReuseGrace(reuseGrace)),
@@ -261,6 +279,73 @@ func (s *Service) ResetPassword(ctx context.Context, resetToken, plain string) e
 		s.forgetUser(ctx, userID)
 		return s.store.Publish(ctx, EventPasswordChanged, PasswordChanged{UserID: userID})
 	})
+}
+
+// RequestEmailVerification has the verification link mailed again to the
+// account's address. An account gets one every five minutes; asking again
+// sooner does nothing, and neither does asking for a verified account.
+func (s *Service) RequestEmailVerification(ctx context.Context, userID int64) error {
+	slot := time.Now().Truncate(emailVerificationInterval).Unix()
+	key := fmt.Sprintf("%s:%d:%d", KindEmailVerification.Name, userID, slot)
+	return s.store.Enqueue(ctx, KindEmailVerification, EmailVerificationJob{UserID: userID}, queue.Unique(key))
+}
+
+// IssueEmailVerification returns the account and the token of a new link
+// that verifies its address, and voids the link it was sent before. A
+// deleted account is user.ErrNotFound; one whose address is verified is
+// ErrEmailAlreadyVerified.
+func (s *Service) IssueEmailVerification(ctx context.Context, userID int64) (*user.User, string, error) {
+	found, err := s.users.Get(ctx, userID)
+	if err != nil {
+		return nil, "", err
+	}
+	if found.EmailVerified() {
+		return nil, "", ErrEmailAlreadyVerified
+	}
+	verification, err := s.verifies.Issue(ctx, strconv.FormatInt(found.ID, 10))
+	if err != nil {
+		return nil, "", err
+	}
+	return found, verification, nil
+}
+
+// VerifyEmail records that the address of an account is its owner's, with
+// the token of the link mailed to it. A token that is unknown, expired,
+// used or replaced by a newer link is auth.ErrInvalidOneTimeToken.
+//
+// It needs no session: the link may be opened on another device than the
+// one that registered.
+func (s *Service) VerifyEmail(ctx context.Context, verification string) error {
+	return s.store.WithTx(ctx, func(ctx context.Context) error {
+		subject, err := s.verifies.Redeem(ctx, verification)
+		if err != nil {
+			return err
+		}
+		userID, err := strconv.ParseInt(subject, 10, 64)
+		if err != nil {
+			return fmt.Errorf("verify email: the token's subject is not a user ID: %w", err)
+		}
+
+		if err := s.users.MarkEmailVerified(ctx, userID); err != nil {
+			return err
+		}
+		s.forgetUser(ctx, userID)
+		return nil
+	})
+}
+
+// RequireVerifiedEmail is the rule of the routes that are only for accounts
+// with a verified address: nil for one, ErrEmailNotVerified otherwise. It
+// reads what Me reads, so with a cache it costs no query.
+func (s *Service) RequireVerifiedEmail(ctx context.Context, userID int64) error {
+	me, err := s.Me(ctx, userID)
+	if err != nil {
+		return err
+	}
+	if !me.EmailVerified() {
+		return ErrEmailNotVerified
+	}
+	return nil
 }
 
 // hash applies the password policy to plain and hashes it. The policy's

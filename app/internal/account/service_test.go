@@ -248,3 +248,42 @@ func TestNoResetLinkForAnAddressWithoutAnAccount(t *testing.T) {
 		t.Errorf("IssuePasswordReset() = %v, want user.ErrNotFound", err)
 	}
 }
+
+// Sending the verification again voids the link sent before, and an
+// account that is gone gets none.
+func TestANewVerificationLinkVoidsTheOneBefore(t *testing.T) {
+	t.Parallel()
+	svc, _ := newService(t)
+	ctx := t.Context()
+
+	registered, err := svc.Register(ctx, "ada@example.com", "correct horse")
+	if err != nil {
+		t.Fatalf("Register() = %v", err)
+	}
+	_, first, err := svc.IssueEmailVerification(ctx, registered.User.ID)
+	if err != nil {
+		t.Fatalf("IssueEmailVerification() = %v", err)
+	}
+	_, second, err := svc.IssueEmailVerification(ctx, registered.User.ID)
+	if err != nil {
+		t.Fatalf("second IssueEmailVerification() = %v", err)
+	}
+
+	if err := svc.VerifyEmail(ctx, first); !errors.Is(err, auth.ErrInvalidOneTimeToken) {
+		t.Errorf("VerifyEmail() with the older link = %v, want auth.ErrInvalidOneTimeToken", err)
+	}
+	if err := svc.VerifyEmail(ctx, second); err != nil {
+		t.Errorf("VerifyEmail() with the newer link = %v", err)
+	}
+
+	me, err := svc.Me(ctx, registered.User.ID)
+	if err != nil || !me.EmailVerified() {
+		t.Errorf("Me() = %+v, %v, want a verified address", me, err)
+	}
+	if _, _, err := svc.IssueEmailVerification(ctx, registered.User.ID); !errors.Is(err, account.ErrEmailAlreadyVerified) {
+		t.Errorf("IssueEmailVerification() for a verified address = %v, want ErrEmailAlreadyVerified", err)
+	}
+	if _, _, err := svc.IssueEmailVerification(ctx, registered.User.ID+1000); !errors.Is(err, user.ErrNotFound) {
+		t.Errorf("IssueEmailVerification() for nobody = %v, want user.ErrNotFound", err)
+	}
+}

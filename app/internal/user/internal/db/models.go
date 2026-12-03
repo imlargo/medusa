@@ -9,9 +9,10 @@ import (
 )
 
 type User struct {
-	ID        int64
-	CreatedAt pgtype.Timestamptz
-	UpdatedAt pgtype.Timestamptz
-	Email     string
-	Password  string
+	ID              int64
+	CreatedAt       pgtype.Timestamptz
+	UpdatedAt       pgtype.Timestamptz
+	Email           string
+	Password        string
+	EmailVerifiedAt pgtype.Timestamptz
 }

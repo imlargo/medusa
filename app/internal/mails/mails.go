@@ -28,6 +28,22 @@ var Welcome = mail.Template[WelcomeData]{
 	Sample: WelcomeData{Email: "ada@example.com"},
 }
 
+// VerifyEmailData is what the message that verifies an address says.
+type VerifyEmailData struct {
+	// Email is the address being verified.
+	Email string
+	// Link opens the page that verifies it. It carries the token.
+	Link string
+	// Hours is how long the link works.
+	Hours int
+}
+
+// VerifyEmail is sent to a new account, and again when it asks.
+var VerifyEmail = mail.Template[VerifyEmailData]{
+	Name:   "verify_email",
+	Sample: VerifyEmailData{Email: "ada@example.com", Link: "https://app.example.com/verify-email#token=EXAMPLETOKENEXAMPLETOKEN23", Hours: 24},
+}
+
 // PasswordResetData is what the password reset message says.
 type PasswordResetData struct {
 	// Link opens the page where the new password is chosen. It carries the
@@ -61,6 +77,7 @@ var PasswordChanged = mail.Template[PasswordChangedData]{
 // keeps the app from starting.
 var declared = []mail.Declaration{
 	Welcome,
+	VerifyEmail,
 	PasswordReset,
 	PasswordChanged,
 }

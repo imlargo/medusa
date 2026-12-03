@@ -19,3 +19,8 @@ WHERE id = $1;
 UPDATE users
 SET password = $2, updated_at = now()
 WHERE id = $1;
+
+-- name: MarkUserEmailVerified :exec
+UPDATE users
+SET email_verified_at = now(), updated_at = now()
+WHERE id = $1 AND email_verified_at IS NULL;

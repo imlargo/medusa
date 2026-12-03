@@ -50,6 +50,9 @@ func newTestContainer(t *testing.T, mutate func(*Container)) *Container {
 	c.Handlers = &Handlers{
 		Health: health.NewHandler(c.HealthService),
 		Events: events.NewHandler(c.Events, c.EventsLifecycle, c.JWT, c.streamTickets(), time.Minute),
+		// The users of these tests are a number in a token, with no
+		// account behind it. The tests of the accounts set the real guard.
+		RequireVerifiedEmail: func(c *gin.Context) { c.Next() },
 	}
 
 	if mutate != nil {
@@ -266,7 +269,7 @@ func TestTheContractDocumentsTheRoutesAndTheirSecurity(t *testing.T) {
 	}
 	document := rec.Body.String()
 
-	for _, path := range []string{"/v1/auth/register", "/v1/auth/login", "/v1/auth/refresh", "/v1/auth/logout", "/v1/auth/password/forgot", "/v1/auth/password/reset", "/v1/auth/user", "/v1/events", "/v1/events/publish"} {
+	for _, path := range []string{"/v1/auth/register", "/v1/auth/login", "/v1/auth/refresh", "/v1/auth/logout", "/v1/auth/password/forgot", "/v1/auth/password/reset", "/v1/auth/email/verify", "/v1/auth/email/verification", "/v1/auth/user", "/v1/events", "/v1/events/publish"} {
 		if !strings.Contains(document, `"`+path+`"`) {
 			t.Errorf("the document does not list %s", path)
 		}

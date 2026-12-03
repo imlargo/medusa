@@ -4,6 +4,7 @@ Every error the API answers with, as the `code` of its RFC 9457 problem. Generat
 
 | Code | Status | Kind | Message |
 |---|---|---|---|
+| `account.email_not_verified` | 403 | permission_denied | verify your email address to do this |
 | `account.invalid_credentials` | 401 | unauthenticated | invalid email or password |
 | `account.password_hash_failed` | 500 | internal | could not process the password |
 | `account.token_issue_failed` | 500 | internal | could not issue the session tokens |

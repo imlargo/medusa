@@ -61,6 +61,15 @@ func (r *Repository) SetPassword(ctx context.Context, id int64, passwordHash str
 	return nil
 }
 
+// MarkEmailVerified records that the owner of the account proved its
+// address is theirs. An account already verified keeps its first date.
+func (r *Repository) MarkEmailVerified(ctx context.Context, id int64) error {
+	if err := r.queries(ctx).MarkUserEmailVerified(ctx, id); err != nil {
+		return classify("mark user email verified", err)
+	}
+	return nil
+}
+
 // Delete removes the account with id.
 func (r *Repository) Delete(ctx context.Context, id int64) error {
 	if err := r.queries(ctx).DeleteUser(ctx, id); err != nil {
@@ -70,13 +79,17 @@ func (r *Repository) Delete(ctx context.Context, id int64) error {
 }
 
 func toUser(row db.User) *User {
-	return &User{
+	u := &User{
 		ID:        row.ID,
 		CreatedAt: row.CreatedAt.Time,
 		UpdatedAt: row.UpdatedAt.Time,
 		Email:     row.Email,
 		Password:  row.Password,
 	}
+	if row.EmailVerifiedAt.Valid {
+		u.EmailVerifiedAt = &row.EmailVerifiedAt.Time
+	}
+	return u
 }
 
 // classify maps the driver errors callers act on to this package's errors,

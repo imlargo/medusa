@@ -112,14 +112,21 @@ func NewWorker(ctx context.Context, name string) (*App, error) {
 // reset link, from the fragment of its URL, and asks for the new password.
 const passwordResetPath = "/reset-password"
 
+// verifyEmailPath is the page of the frontend that takes the token of a
+// verification link, from the fragment of its URL, and sends it to
+// POST /v1/auth/email/verify.
+const verifyEmailPath = "/verify-email"
+
 // registerJobs installs every subscriber and the handler of every kind of
 // job, the way registerRoutes installs every route.
 func registerJobs(worker *queue.Worker, jobs *queue.Client, c *Container) {
 	subscribers := events.NewSubscribers(jobs)
 	events.Subscribe(subscribers, account.EventRegistered, account.SubscriberWelcome, account.Welcome(user.NewRepository(c.DB), c.Mail, c.MailTemplates))
+	events.Subscribe(subscribers, account.EventRegistered, account.SubscriberVerifyEmail, account.VerifyNewAccount(c.Services.Account, c.Mail, c.MailTemplates, c.Config.Mail.FrontendURL+verifyEmailPath))
 	events.Subscribe(subscribers, account.EventPasswordChanged, account.SubscriberPasswordNotice, account.PasswordNotice(user.NewRepository(c.DB), c.Mail, c.MailTemplates))
 	subscribers.Attach(worker)
 
+	account.KindEmailVerification.Register(worker, account.SendEmailVerification(c.Services.Account, c.Mail, c.MailTemplates, c.Config.Mail.FrontendURL+verifyEmailPath))
 	account.KindPasswordReset.Register(worker, account.SendPasswordReset(c.Services.Account, c.Mail, c.MailTemplates, c.Config.Mail.FrontendURL+passwordResetPath))
 
 	// Daily, at a quiet hour. With CatchUp a deploy at that minute delays the

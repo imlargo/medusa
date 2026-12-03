@@ -137,7 +137,7 @@ Only the files the feature needs exist: `user` has no service or handler, `event
 2. The logic as a method on the feature's `Service`. Business rules return the feature's declared errors (next recipe); any other error becomes a 500.
 3. A handler method `func(ctx context.Context, in *UpdateInput) (*Thing, error)` that returns the resource itself. For no body, return `*api.Empty`. Read the signed-in user with `auth.SubjectFrom[int64](ctx)`.
 4. A new service or handler is constructed in `buildServices` / `buildHandlers` in `container.go`.
-5. The route in `routes.go`, with the errors it can answer: `api.Patch(g.protected, "/things/{id}", h.Update, api.Errors(thing.ErrNotFound))`. Use `g.protected` when it needs a logged-in user. `api.Status(http.StatusCreated)` for a route that creates, `api.Scopes(auth.Require, "things:write")` for a scope.
+5. The route in `routes.go`, with the errors it can answer: `api.Patch(g.protected, "/things/{id}", h.Update, api.Errors(thing.ErrNotFound))`. Use `g.protected` when it needs a logged-in user, `g.verified` when that user's email must be verified too. `api.Status(http.StatusCreated)` for a route that creates, `api.Scopes(auth.Require, "things:write")` for a scope.
 
 The route is in the OpenAPI document as soon as it is registered: there is nothing to generate. Other cases:
 
@@ -149,6 +149,7 @@ The route is in the OpenAPI document as soon as it is registered: there is nothi
 | The exact bytes of the body (a signed webhook) | `RawBody []byte` in the input, and `api.Request(ctx)` for the headers |
 | A stream or a websocket | A Gin handler on `g.public.Router()`, listed with `api.Document` |
 | A stream or a websocket a browser opens | The same, authenticated with a ticket: the client gets one from a protected route (`tickets.Issue`) and connects with `?ticket=` (`tickets.Authenticate`). One `auth.Tickets` per kind of connection, on the route that opens it and no other. Never a token in the URL (see `events/handler.go`) |
+| A route only for accounts with a verified email | Register it on `g.verified` instead of `g.protected`, with `account.ErrEmailNotVerified` in its `api.Errors` |
 | A route left out of the document | `api.Hidden()` |
 | A write a client can retry without repeating it | `api.Idempotent()` on the route; the protected group already runs `middleware.Idempotency` |
 
