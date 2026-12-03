@@ -227,7 +227,7 @@ jobs:
             # place, so the line numbers squawk reports are the file's.
             if ! awk '/^-- \+goose Down/ { exit } { print }' "$file" \
               | sed 's/^-- +goose NO TRANSACTION.*/-- squawk-disable-assume-in-transaction/' \
-              | "$RUNNER_TEMP/squawk" --reporter gcc --stdin-filepath "$file"; then
+              | "$RUNNER_TEMP/squawk" --stdin-filepath "$file"; then
               status=1
             fi
           done < "$RUNNER_TEMP/migrations.txt"
