@@ -221,6 +221,86 @@ func TestAnOrganizationHasALimitedNumberOfInvitationsWaiting(t *testing.T) {
 	}
 }
 
+// Inviting an address again takes no new place: at the limit, an invitation
+// that waits can still be sent again or get another role.
+func TestInvitingAgainAtTheLimitIsNotRefused(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	ctx := t.Context()
+	ada := w.user(t, "ada@example.com")
+	id := w.organization(t, ada, nil)
+
+	for i := range org.MaxInvitations {
+		if _, err := w.service.Invite(ctx, id, ada, fmt.Sprintf("guest%d@example.com", i), org.RoleMember); err != nil {
+			t.Fatalf("Invite() number %d = %v", i+1, err)
+		}
+	}
+	again, err := w.service.Invite(ctx, id, ada, "guest0@example.com", org.RoleAdmin)
+	if err != nil || again.Role != org.RoleAdmin {
+		t.Errorf("Invite() again at the limit = %+v, %v, want the invitation with its new role", again, err)
+	}
+}
+
+// Mail is forwarded, and registering an address proves nothing: whoever
+// has the link and makes an account with the invited address does not
+// join until the mailbox is proved.
+func TestAnAccountThatDidNotVerifyTheAddressDoesNotJoin(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	ctx := t.Context()
+	ada := w.user(t, "ada@example.com")
+	id := w.organization(t, ada, nil)
+
+	invited, err := w.service.Invite(ctx, id, ada, "grace@example.com", org.RoleAdmin)
+	if err != nil {
+		t.Fatalf("Invite() = %v", err)
+	}
+	token := w.link(t, invited.ID)
+
+	grace := w.unverified(t, "grace@example.com")
+	if _, err := w.service.Accept(ctx, grace, token); !errors.Is(err, org.ErrAddressNotVerified) {
+		t.Fatalf("Accept() with an address that is not verified = %v, want %v", err, org.ErrAddressNotVerified)
+	}
+	if _, err := w.service.RoleOf(ctx, id, grace); !errors.Is(err, org.ErrNotFound) {
+		t.Errorf("RoleOf() after the refusal = %v, want %v", err, org.ErrNotFound)
+	}
+
+	// The link still works once the address is verified.
+	if err := w.users.MarkEmailVerified(ctx, grace); err != nil {
+		t.Fatalf("MarkEmailVerified() = %v", err)
+	}
+	joined, err := w.service.Accept(ctx, grace, token)
+	if err != nil || joined.Role != org.RoleAdmin {
+		t.Errorf("Accept() once verified = %+v, %v, want the organization as an admin", joined, err)
+	}
+}
+
+// A link is not mailed for an invitation that is gone, and deleting an
+// organization takes its invitations with it.
+func TestNoLinkIsMadeForAnInvitationThatIsGone(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	ctx := t.Context()
+	ada := w.user(t, "ada@example.com")
+	id := w.organization(t, ada, nil)
+
+	invited, err := w.service.Invite(ctx, id, ada, "grace@example.com", org.RoleMember)
+	if err != nil {
+		t.Fatalf("Invite() = %v", err)
+	}
+	token := w.link(t, invited.ID)
+
+	if err := w.service.Delete(ctx, id); err != nil {
+		t.Fatalf("Delete() = %v", err)
+	}
+	if _, err := w.service.IssueInvitation(ctx, invited.ID); !errors.Is(err, org.ErrInvitationNotFound) {
+		t.Errorf("IssueInvitation() after the organization is deleted = %v, want %v", err, org.ErrInvitationNotFound)
+	}
+	if err := w.service.Decline(ctx, token); !errors.Is(err, auth.ErrInvalidOneTimeToken) {
+		t.Errorf("Decline() after the organization is deleted = %v, want %v", err, auth.ErrInvalidOneTimeToken)
+	}
+}
+
 // The job that mails an invitation, down to the link in the message: the
 // token in it is the one that accepts.
 func TestTheMailOfAnInvitationCarriesItsLink(t *testing.T) {

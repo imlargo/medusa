@@ -38,6 +38,17 @@ func newWorld(t *testing.T) world {
 // user creates a user and returns its ID.
 func (w world) user(t *testing.T, email string) int64 {
 	t.Helper()
+	id := w.unverified(t, email)
+	if err := w.users.MarkEmailVerified(t.Context(), id); err != nil {
+		t.Fatalf("verify %s: %v", email, err)
+	}
+	return id
+}
+
+// unverified creates a user who registered and has not followed the link
+// that verifies the address.
+func (w world) unverified(t *testing.T, email string) int64 {
+	t.Helper()
 	created, err := w.users.Create(t.Context(), email, "hash")
 	if err != nil {
 		t.Fatalf("create %s: %v", email, err)

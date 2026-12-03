@@ -42,6 +42,7 @@ Every error the API answers with, as the `code` of its RFC 9457 problem. Generat
 | `oidc.provider_unavailable` | 503 | unavailable | the sign-in provider is not answering: try again |
 | `oidc.sign_in_failed` | 401 | unauthenticated | the provider did not confirm the sign-in |
 | `oidc.sign_in_refused` | 403 | permission_denied | the sign-in was not completed at the provider |
+| `org.address_not_verified` | 403 | permission_denied | verify your email address before accepting the invitation |
 | `org.already_member` | 409 | conflict | this user is already a member of the organization |
 | `org.invitation_for_another_address` | 403 | permission_denied | this invitation was sent to another email address: sign in with the account of that address |
 | `org.invitation_not_found` | 404 | not_found | this invitation does not exist, or was already answered |

@@ -1,7 +1,7 @@
 -- name: UpsertInvitation :one
 -- An address has one invitation per organization: inviting it again
--- replaces the role and the expiry, and the link mailed before stops
--- working.
+-- starts it over, with the new role, inviter and expiry, and the link
+-- mailed before stops working.
 INSERT INTO invitations (organization_id, email, role, invited_by, expires_at)
 VALUES ($1, $2, $3, $4, $5)
 ON CONFLICT (organization_id, email) DO UPDATE
@@ -23,10 +23,16 @@ WHERE organization_id = sqlc.arg(organization_id) AND id > sqlc.arg(after) AND e
 ORDER BY id
 LIMIT sqlc.arg(page_size)::bigint;
 
--- name: CountInvitations :one
+-- name: CountOtherInvitations :one
+-- The invitations that wait for other addresses: inviting an address again
+-- adds none.
 SELECT count(*)
 FROM invitations
-WHERE organization_id = $1 AND expires_at > now();
+WHERE organization_id = $1 AND email <> $2 AND expires_at > now();
+
+-- name: DeleteInvitationsOfOrganization :exec
+DELETE FROM invitations
+WHERE organization_id = $1;
 
 -- name: RevokeInvitation :execrows
 DELETE FROM invitations
@@ -80,7 +86,7 @@ SELECT name
 FROM organizations
 WHERE id = $1;
 
--- name: GetUserEmail :one
-SELECT email
+-- name: GetUserAddress :one
+SELECT email, email_verified_at
 FROM users
 WHERE id = $1;

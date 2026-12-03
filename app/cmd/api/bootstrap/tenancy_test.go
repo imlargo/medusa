@@ -22,6 +22,9 @@ import (
 // one organization names, under the path of their own, a resource that
 // belongs to another. The answer is the one for a resource that does not
 // exist, and nothing changes.
+//
+// The resource is a membership, which is named by its user: the app has no
+// table yet whose rows have an ID of their own and an organization.
 func TestAResourceOfAnotherOrganizationIsNotFound(t *testing.T) {
 	pool := pgtest.New(t, migrations.FS)
 	// An invitation enqueues its mail.

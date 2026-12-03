@@ -59,7 +59,7 @@ sql:
   - engine: postgresql
     schema:
       - internal/org/migrations
-      - internal/user/migrations # memberships.user_id references users, and a member is listed with the email
+      - internal/user/migrations # memberships.user_id and invitations.invited_by reference users, and a member is listed with the email
     queries: internal/org/queries
     gen:
       go:

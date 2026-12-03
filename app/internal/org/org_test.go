@@ -40,6 +40,10 @@ func TestANameIsStoredWithoutTheSpaceAroundIt(t *testing.T) {
 	if got, err := org.NormalizeName("  Analytical Engines \n"); err != nil || got != "Analytical Engines" {
 		t.Errorf("NormalizeName() = %q, %v, want the name trimmed", got, err)
 	}
+	// A name goes into the subject of a mail: it is one line.
+	if got, err := org.NormalizeName("Analytical\r\nEngines\x00  Ltd"); err != nil || got != "Analytical Engines Ltd" {
+		t.Errorf("NormalizeName() of a name with line breaks = %q, %v, want it on one line", got, err)
+	}
 	if _, err := org.NormalizeName(" \t "); !errors.Is(err, org.ErrNameRequired) {
 		t.Errorf("NormalizeName() of blanks = %v, want %v", err, org.ErrNameRequired)
 	}

@@ -38,6 +38,11 @@ var (
 	// that is not the one of the account that follows its link.
 	ErrInvitationForAnotherAddress = apperr.PermissionDenied("org.invitation_for_another_address", "this invitation was sent to another email address: sign in with the account of that address")
 
+	// ErrAddressNotVerified: the account that follows the link of an
+	// invitation has the invited address and has not proved that the
+	// mailbox is its own.
+	ErrAddressNotVerified = apperr.PermissionDenied("org.address_not_verified", "verify your email address before accepting the invitation")
+
 	// ErrTooManyInvitations: the organization has as many invitations
 	// waiting as it may.
 	ErrTooManyInvitations = apperr.ResourceExhausted("org.too_many_invitations", "the organization has too many invitations waiting: revoke some, or wait for them to be answered")
