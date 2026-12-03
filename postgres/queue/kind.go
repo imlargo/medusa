@@ -2,6 +2,8 @@ package queue
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"time"
 
 	"github.com/imlargo/medusa/postgres"
@@ -11,7 +13,7 @@ import (
 // how its jobs run. Declare it as a package variable next to the payload
 // type and the handler, and enqueue, register and schedule through it:
 //
-//	// An export bills the customer: it runs once, and fails rather than repeat.
+//	// An export bills the customer: a run that failed is not tried again.
 //	var KindExport = queue.Kind[ExportJob]{
 //	    Name:        "report.export",
 //	    MaxAttempts: 1,
@@ -27,8 +29,10 @@ import (
 // Every enqueue made through the kind carries its attempts and its queue,
 // from any process, whether or not it registers handlers. A payload of
 // another type does not compile. The functions that take a kind as a string
-// ([Client.Enqueue], [Register], [Worker.Schedule]) know nothing of what is
-// declared here: a kind declared as a Kind is used through it everywhere.
+// ([Client.Enqueue], [Register], [Worker.Handle], [Worker.Schedule]) know
+// nothing of what is declared here: a kind declared as a Kind is used
+// through it everywhere, and declared in one place, since two Kinds of the
+// same name are two declarations.
 //
 // A zero field leaves the queue's own default. Changing a field changes the
 // jobs enqueued from then on; those already waiting keep the queue and the
@@ -45,10 +49,12 @@ type Kind[T any] struct {
 	Queue string
 
 	// MaxAttempts is how many times a job runs before it is failed,
-	// [DefaultMaxAttempts] when zero. Use 1 for work that must never
-	// repeat: the job then fails, instead of running again, even when its
-	// worker dies in the middle of it. The option MaxAttempts overrides it
-	// for one enqueue.
+	// [DefaultMaxAttempts] when zero. Use 1 for work that must not be
+	// tried again: the job is failed after its first run fails, or after
+	// its worker dies in the middle of it. That is not "at most once": a
+	// run interrupted by a worker shutting down gets its attempt back and
+	// starts over, and so does a failed job someone puts back with Retry.
+	// The option MaxAttempts overrides it for one enqueue.
 	MaxAttempts int
 
 	// Timeout cancels the handler's context after this long, and the run
@@ -59,45 +65,59 @@ type Kind[T any] struct {
 
 // Enqueue adds a job of the kind outside a transaction. See [Kind.EnqueueTx].
 func (k Kind[T]) Enqueue(ctx context.Context, jobs *Client, payload T, opts ...EnqueueOption) (int64, bool, error) {
-	return jobs.Enqueue(ctx, k.Name, payload, k.enqueueOptions(opts)...)
+	return jobs.Enqueue(ctx, k.Name, payload, k.withDeclared(opts)...)
 }
 
 // EnqueueTx adds a job of the kind with payload through tx, as
 // [Client.EnqueueTx] does, in the kind's queue and with its attempts unless
 // opts say otherwise.
 func (k Kind[T]) EnqueueTx(ctx context.Context, jobs *Client, tx postgres.Conn, payload T, opts ...EnqueueOption) (int64, bool, error) {
-	return jobs.EnqueueTx(ctx, tx, k.Name, payload, k.enqueueOptions(opts)...)
+	return jobs.EnqueueTx(ctx, tx, k.Name, payload, k.withDeclared(opts)...)
 }
 
 // Register registers fn as the handler of the kind on w, as [Register] does,
-// under the kind's timeout unless opts set another. It panics on a kind that
-// is declared wrong (no name, negative attempts or timeout) or registered
-// twice, wiring mistakes found at startup.
+// under the kind's timeout unless opts set another. It panics on a kind
+// that is declared wrong (no name, negative attempts or timeout) or
+// registered twice, wiring mistakes found when the worker is built.
 func (k Kind[T]) Register(w *Worker, fn func(ctx context.Context, payload T) error, opts ...HandlerOption) {
+	k.Handle(w, func(ctx context.Context, _ *Job, payload T) error { return fn(ctx, payload) }, opts...)
+}
+
+// Handle is Register for a handler that also needs the job itself: its
+// LeaseToken to fence a side effect, the job to ask [Client.HoldsLease]
+// about, its Attempt. A payload that does not decode into T fails the job
+// permanently.
+func (k Kind[T]) Handle(w *Worker, fn func(ctx context.Context, job *Job, payload T) error, opts ...HandlerOption) {
 	k.mustBeValid()
 	if k.Timeout > 0 {
 		opts = append([]HandlerOption{Timeout(k.Timeout)}, opts...)
 	}
-	Register(w, k.Name, fn, opts...)
+	w.Handle(k.Name, func(ctx context.Context, job *Job) error {
+		var payload T
+		if err := json.Unmarshal(job.Payload, &payload); err != nil {
+			return Permanent(fmt.Errorf("decode payload: %w", err))
+		}
+		return fn(ctx, job, payload)
+	}, opts...)
 }
 
 // Schedule enqueues a job of the kind with payload at the minutes a cron
 // expression names, as [Worker.Schedule] does.
 func (k Kind[T]) Schedule(w *Worker, cronExpr string, payload T, opts ...EnqueueOption) {
 	k.mustBeValid()
-	w.Schedule(k.Name, cronExpr, payload, k.enqueueOptions(opts)...)
+	w.Schedule(k.Name, cronExpr, payload, k.withDeclared(opts)...)
 }
 
 // Periodic enqueues a job of the kind with payload once per interval, as
 // [Worker.Periodic] does.
 func (k Kind[T]) Periodic(w *Worker, every time.Duration, payload T, opts ...EnqueueOption) {
 	k.mustBeValid()
-	w.Periodic(k.Name, every, payload, k.enqueueOptions(opts)...)
+	w.Periodic(k.Name, every, payload, k.withDeclared(opts)...)
 }
 
-// enqueueOptions puts what the kind declares before opts, so that an option
+// withDeclared puts what the kind declares before opts, so that an option
 // of the same name overrides it.
-func (k Kind[T]) enqueueOptions(opts []EnqueueOption) []EnqueueOption {
+func (k Kind[T]) withDeclared(opts []EnqueueOption) []EnqueueOption {
 	declared := make([]EnqueueOption, 0, 2+len(opts))
 	if k.Queue != "" {
 		declared = append(declared, In(k.Queue))
@@ -109,8 +129,9 @@ func (k Kind[T]) enqueueOptions(opts []EnqueueOption) []EnqueueOption {
 }
 
 // mustBeValid panics on a declaration no job could be enqueued or run with.
-// The functions called at startup check it, so the mistake stops the
-// process there and not at the first enqueue.
+// The functions that wire a worker check it, so the mistake stops that
+// process when it starts. A process that only enqueues gets it as the error
+// of its first enqueue.
 func (k Kind[T]) mustBeValid() {
 	switch {
 	case k.Name == "":

@@ -148,7 +148,8 @@ func TestAHandlerRunsUnderTheTimeoutItsKindDeclares(t *testing.T) {
 		case <-ctx.Done():
 			ended <- context.Cause(ctx)
 		case <-time.After(wait):
-			ended <- nil
+			// The cause and not nil: when both are ready, select picks either.
+			ended <- context.Cause(ctx)
 		}
 		return nil
 	}
@@ -190,8 +191,58 @@ func TestAHandlerRunsUnderTheTimeoutItsKindDeclares(t *testing.T) {
 	}
 }
 
-// A kind declared wrong stops the process where it is wired, not at the
-// first enqueue.
+// A handler that fences its side effects needs the job, and still gets the
+// payload decoded and the kind's timeout.
+func TestAKindsHandlerCanTakeTheJob(t *testing.T) {
+	t.Parallel()
+	c, pool := newClient(t)
+
+	kind := Kind[receipt]{Name: "orders.render", Timeout: time.Minute}
+	type seen struct {
+		order    int
+		token    string
+		held     bool
+		deadline bool
+	}
+	handled := make(chan seen, 1)
+
+	w := fastWorker(c, Queues{DefaultQueue: 1})
+	kind.Handle(w, func(ctx context.Context, job *Job, payload receipt) error {
+		held, err := c.HoldsLease(ctx, job)
+		if err != nil {
+			return err
+		}
+		_, deadline := ctx.Deadline()
+		handled <- seen{order: payload.OrderID, token: job.LeaseToken, held: held, deadline: deadline}
+		return nil
+	})
+	startWorker(t, w)
+
+	id, _, err := kind.Enqueue(t.Context(), c, receipt{OrderID: 7})
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case got := <-handled:
+		if got.order != 7 || got.token == "" || !got.held || !got.deadline {
+			t.Errorf("the handler saw %+v, want order 7, a lease it holds and the kind's deadline", got)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("timed out waiting for the handler")
+	}
+
+	// A payload of another shape is not retried: no attempt can decode it.
+	if _, err := pool.Exec(t.Context(), "UPDATE medusa_jobs SET status = 'queued', attempts = 0, payload = '\"not a receipt\"' WHERE id = $1", id); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the job with a payload that does not decode to fail", func() bool {
+		row := readJob(t, pool, id)
+		return row.status == "failed" && row.attempts == 1
+	})
+}
+
+// A kind declared wrong stops the worker's process where it is wired, not
+// at its first job.
 func TestAKindDeclaredWrongPanicsWhenItIsWired(t *testing.T) {
 	t.Parallel()
 	c := New(nil)
@@ -207,6 +258,9 @@ func TestAKindDeclaredWrongPanicsWhenItIsWired(t *testing.T) {
 	}
 	wirings := map[string]func(Kind[receipt], *Worker){
 		"Register": func(k Kind[receipt], w *Worker) { k.Register(w, handler) },
+		"Handle": func(k Kind[receipt], w *Worker) {
+			k.Handle(w, func(context.Context, *Job, receipt) error { return nil })
+		},
 		"Schedule": func(k Kind[receipt], w *Worker) { k.Schedule(w, "* * * * *", receipt{}) },
 		"Periodic": func(k Kind[receipt], w *Worker) { k.Periodic(w, time.Minute, receipt{}) },
 	}

@@ -63,7 +63,7 @@ Batteries:
 | `postgres/events` | A fact to several consumers, on the queue: `PublishTx`, `NewSubscribers`, `Subscribe` (one job per subscriber, retried on its own), `Attach(worker)` |
 | `postgres/flagstore` | Feature flags in a table: `Install`, `New(conn)`, `Load`, `Set`, `Delete`. The loader of the core's `flags` |
 | `postgres/idempotency` | The store of `middleware.Idempotency`: `Install`, `New(pool)`, `Purge` |
-| `postgres/queue` | Jobs on Postgres: `Install`, `New(conn)`, `Enqueue`/`EnqueueTx`, `Cancel`, `Worker(logger, queues)`, `Kind[T]` (a kind declared once: `Enqueue`, `EnqueueTx`, `Register`, `Schedule`, `Periodic`), `Register`, `Schedule` (cron), `Periodic`, `WithOnGiveUp`, `HoldsLease`, `Status`, `Stats`, `Failed`, `Retry` |
+| `postgres/queue` | Jobs on Postgres: `Install`, `New(conn)`, `Enqueue`/`EnqueueTx`, `Cancel`, `Worker(logger, queues)`, `Kind[T]` (a kind declared once: `Enqueue`, `EnqueueTx`, `Register`, `Handle`, `Schedule`, `Periodic`), `Register`, `Schedule` (cron), `Periodic`, `WithOnGiveUp`, `HoldsLease`, `Status`, `Stats`, `Failed`, `Retry` |
 | `auth` | `Principal` in the context: `Middleware(authenticators...)`, `Enrich`, `Require(scopes...)`, `PrincipalFrom(ctx)`, `SubjectFrom[S](ctx)`; authenticators `NewJWT[S]` (`Sign`, `Parse`, `WithScopes`, `WithTenant`) and `APIKeys(lookup)` (`X-API-Key`, and a bearer token with `AsBearer(prefix)`); `NewRefresher(store, ttl)` for opaque refresh tokens that rotate (`Issue`, `Rotate`, `Revoke`) over a `RefreshStore` the app implements |
 | `auth/password` | `New()`: `Hash` (argon2id, refuses what the policy rejects), `Verify` (also bcrypt, reports when to rehash), `Check`; errors `password.too_short`, `password.too_long`, `password.breached` |
 | `storage` | S3/R2 object storage: `NewFileStorage`, upload (sized, stream, presigned PUT), download, `Head`, `Copy`, `List`, bulk delete, key validation |
@@ -202,10 +202,10 @@ Work caused by a request (send the receipt, process the upload) or by the clock 
 
 1. In the feature, a file `jobs.go`: the payload as a struct, the kind as a value that says what holds for every job of it, and the handler `func(ctx context.Context, payload T) error`:
    ```go
-   // An export bills the customer: it runs once, and fails rather than repeat.
+   // An export bills the customer: a run that failed is not tried again.
    var KindExport = queue.Kind[ExportJob]{Name: "report.export", MaxAttempts: 1, Timeout: 10 * time.Minute}
    ```
-   The name is `<feature>.<job>`. A field left out keeps the queue's default: 3 attempts, the `default` queue (`Queue: "mail"` needs a worker that serves `mail`), no timeout. The handler has to be safe to run again: a job can run more than once, unless its kind declares `MaxAttempts: 1`.
+   The name is `<feature>.<job>`. A field left out keeps the queue's default: 3 attempts, the `default` queue (`Queue: "mail"` needs a worker that serves `mail`), no timeout. The handler has to be safe to run again: a job can run more than once. `MaxAttempts: 1` means a failed run is not tried again; a run cut short by a worker shutting down still starts over.
 2. Enqueue it where the cause is written, inside the same transaction:
    ```go
    err := s.store.WithTx(ctx, func(ctx context.Context) error {
@@ -214,7 +214,7 @@ Work caused by a request (send the receipt, process the upload) or by the clock 
    })
    ```
    The job gets the kind's queue and attempts, and a payload of another type does not compile. Options are for the enqueue that differs: `queue.After(time.Hour)`, `queue.Unique(key)` to enqueue an event once, `queue.In` and `queue.MaxAttempts` to override the kind.
-3. Register the handler in `registerJobs` in `bootstrap/worker.go`: `report.KindExport.Register(worker, ...)`. For the clock, also `kind.Schedule(worker, "35 6 * * *", payload)` (cron, UTC) or `kind.Periodic(worker, time.Hour, payload)`: either runs once per cluster. Give a schedule with few slots a day `queue.CatchUp(2*time.Hour)`, or a deploy that lands on its minute costs the run.
+3. Register the handler in `registerJobs` in `bootstrap/worker.go`: `report.KindExport.Register(worker, ...)`, or `KindExport.Handle(worker, ...)` for a handler `func(ctx, job *queue.Job, payload T) error` that needs the job (see below). For the clock, also `kind.Schedule(worker, "35 6 * * *", payload)` (cron, UTC) or `kind.Periodic(worker, time.Hour, payload)`: either runs once per cluster. Give a schedule with few slots a day `queue.CatchUp(2*time.Hour)`, or a deploy that lands on its minute costs the run.
 4. A test that runs the write and finds the job in `medusa_jobs`, after `queue.Install(ctx, pool)` on the test database (see `flow_test.go`).
 
 A handler returns an error to be retried later, and `queue.Permanent(err)` when no retry can help. A panic is retried like an error, unless the handler is registered with `queue.PanicIsPermanent()`. A job out of attempts stays in `medusa_jobs` with `status = 'failed'` and its `last_error`; `queue.Client.Failed` lists them and `Retry(id)` puts one back.

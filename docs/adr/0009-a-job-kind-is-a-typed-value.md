@@ -21,11 +21,11 @@ A kind is a value, `queue.Kind[T]`, declared once next to its payload type and i
 var KindExport = queue.Kind[ExportJob]{Name: "report.export", MaxAttempts: 1, Timeout: 10 * time.Minute}
 ```
 
-- **Everything goes through it.** `KindExport.Enqueue` and `EnqueueTx` add a job in the kind's queue with its attempts. `KindExport.Register` runs the handler under its timeout. `KindExport.Schedule` and `Periodic` put it on the clock. Any process that imports the declaration enqueues with it.
+- **Everything goes through it.** `KindExport.Enqueue` and `EnqueueTx` add a job in the kind's queue with its attempts. `KindExport.Register` runs the handler under its timeout, and `Handle` does the same for a handler that also needs the `*queue.Job`. `KindExport.Schedule` and `Periodic` put it on the clock. Any process that imports the declaration enqueues with it.
 - **The payload is checked by the compiler.** `T` ties the enqueue to the handler: a payload of another type does not build.
 - **An option still wins**, for the one enqueue or handler that differs: `queue.MaxAttempts`, `queue.In`, `queue.Timeout`.
 - **A zero field keeps the queue's default** (3 attempts, the `default` queue, no timeout). Fields can be added without breaking a declaration.
-- **A wrong declaration stops the process at startup**: `Register`, `Schedule` and `Periodic` panic on a kind with no name or a negative value, like the other wiring mistakes.
+- **A wrong declaration stops the worker at startup**: `Register`, `Handle`, `Schedule` and `Periodic` panic on a kind with no name or a negative value, like the other wiring mistakes. A process that only enqueues gets it as the error of its first enqueue.
 - **The string functions stay**, unchanged, as the layer under it: `Client.Enqueue`, `queue.Register`, `Worker.Schedule`. `postgres/events` uses them for its own kinds, and so does a kind that is only known at run time.
 
 The application's own wrapper follows: `store.Enqueue[T](ctx, kind, payload)` is a generic method, which Go has since 1.27.
@@ -39,8 +39,9 @@ The application's own wrapper follows: `store.Enqueue[T](ctx, kind, payload)` is
 
 ## Consequences
 
-- A kind declared as a `Kind` must be used through it everywhere. `jobs.Enqueue(ctx, KindExport.Name, ...)` compiles and carries none of what is declared: the name is exported for logs, filters and `Failed`, not for enqueueing.
-- A handler that needs the `*queue.Job` itself (its `LeaseToken`, for `HoldsLease`) still registers with `worker.Handle(KindExport.Name, fn, queue.Timeout(KindExport.Timeout))`. A typed form of it can be added when a second consumer asks.
+- A kind declared as a `Kind` must be used through it everywhere. `jobs.Enqueue(ctx, KindExport.Name, ...)` and `queue.Register(worker, KindExport.Name, ...)` compile and carry none of what is declared: the name is exported for logs, filters and `Failed`.
+- Nothing compares two declarations. Two `Kind` values with the same name and different fields compile, and each holds at its own call sites. Inside one application the kind is declared once, in the feature that owns the job, and the other features import it. A second service that enqueues the same kind cannot import an `internal` package: it declares the kind again, and keeping the two alike is on whoever changes one.
 - Changing `MaxAttempts` or `Queue` changes the jobs enqueued from then on. Those already waiting keep what they were enqueued with, so a queue that is renamed must be served until it is empty. A changed `Timeout` holds for every run after the deploy.
+- `MaxAttempts: 1` is not "at most once". It ends retries after a failure or a dead worker; a run interrupted by a shutdown gets its attempt back (ADR 0004) and starts over. The documentation of the option said "must never repeat", and now says what holds.
 - A kind is a package variable, so it can be assigned to. Nothing stops it but review.
-- Two modules that enqueue the same kind share the declaration by importing it, which the direction of dependencies between features already allows: the feature that owns the job is the one others import.
+- `Kind` has no priority. A field can be added when a kind needs one.
