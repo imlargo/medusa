@@ -4,9 +4,11 @@ All notable changes to `github.com/imlargo/medusa/redis`. The format follows [Ke
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-03
+
 ### Added
 
-- `OneTime`: values that are read once. `Put(ctx, key, value, ttl)` stores one and `Take(ctx, key)` returns and removes it in one step (`GETDEL`, Redis 6.2 or later), so of two readers only one gets it. It has the methods of the `auth` battery's `TicketStore`, for tickets every replica can redeem.
+- `OneTime`: values that are read once. `NewOneTime(client, prefix)` builds one, `Put(ctx, key, value, ttl)` stores a value, and refuses a ttl that is not positive, and `Take(ctx, key)` returns and removes it in one step (`GETDEL`, Redis 6.2 or later), so of two readers only one gets it. It has the methods of the `auth` battery's `TicketStore`, for tickets every replica can redeem.
 
 ## [0.1.0] - 2026-11-30
 
@@ -18,5 +20,6 @@ All notable changes to `github.com/imlargo/medusa/redis`. The format follows [Ke
 - `Publish` and `Subscribe`: messages to every replica subscribed at that moment. A `Subscriber` starts and stops with the application's lifecycle.
 - `redistest`: a client for tests on `TEST_REDIS_URL`, and a prefix per test.
 
-[Unreleased]: https://github.com/imlargo/medusa/compare/redis/v0.1.0...HEAD
+[Unreleased]: https://github.com/imlargo/medusa/compare/redis/v0.2.0...HEAD
+[0.2.0]: https://github.com/imlargo/medusa/releases/tag/redis/v0.2.0
 [0.1.0]: https://github.com/imlargo/medusa/releases/tag/redis/v0.1.0
