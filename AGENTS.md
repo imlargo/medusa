@@ -58,7 +58,7 @@ Batteries:
 
 | Module | Holds |
 |---|---|
-| `postgres` | `Open(ctx, url, logger, opts...)`, `Migrate(ctx, url, migrations, logger)`, `Conn`, `IsNoRows`, `IsUniqueViolation` |
+| `postgres` | `Open(ctx, url, logger, opts...)`, `Migrate(ctx, url, migrations, logger)`, `Conn`, `Transact`, `ConnFrom`, `AfterCommit`, `IsNoRows`, `IsUniqueViolation` |
 | `postgres/pgtest` | `New(t, migrations)`: a fresh database per test, cloned from a template migrated once per set of migrations |
 | `postgres/events` | A fact to several consumers, on the queue: `PublishTx`, `NewSubscribers`, `Subscribe` (one job per subscriber, retried on its own), `Attach(worker)` |
 | `postgres/flagstore` | Feature flags in a table: `Install`, `New(conn)`, `Load`, `Set`, `Delete`. The loader of the core's `flags` |
@@ -194,6 +194,8 @@ The transaction travels in that `ctx`: every repository called with it joins the
 
 A call made with any other context, the outer `ctx` or `context.Background()`, runs outside the transaction and is not rolled back with it.
 
+What must happen only if the write stays, and can be lost (dropping a cache entry, telling other replicas), goes in `postgres.AfterCommit(ctx, fn)`. `fn` runs once the outermost transaction has committed and never after a rollback; with no transaction in `ctx` it runs at once, so the method that writes registers it without knowing who called. Its failure is logged and changes nothing, and its context is not canceled with the request. What must not be lost is `Enqueue` or `Publish`, inside the transaction.
+
 ### Add a background job
 
 Work caused by a request (send the receipt, process the upload) or by the clock (every hour) is a job on the queue. It survives a crash, is retried, and runs on one worker however many replicas there are (ADR 0004).
@@ -270,7 +272,7 @@ To send one: `signer.NewRequest(ctx, url, id, body)` and an `httpclient.Client`,
 
 Both need Redis (`c.RedisClient`, nil when `REDIS_URL` is empty), so the feature works without it: the cache is skipped and the message has no other replica to reach.
 
-- **Cache:** one `redis.NewCache[T](client, logger, "<feature>.<what>", ttl)` per kind of value, built in `container.go`. Read with `cache.Remember(ctx, key, load)` in the service, and `cache.Delete(ctx, key)` where the source changes, after its transaction commits. Nothing lives only in a cache.
+- **Cache:** one `redis.NewCache[T](client, logger, "<feature>.<what>", ttl)` per kind of value, built in `container.go`. Read with `cache.Remember(ctx, key, load)` in the service. Where the source changes, drop the entry once the write is committed: `postgres.AfterCommit(ctx, func(ctx context.Context) error { return cache.Delete(ctx, key) })`, next to the write (see `forgetUser` in `account/service.go`). A `Delete` made inside the transaction lets a reader cache the old value again before the commit, and a `Remember` inside one caches a value that may roll back: read through the cache outside transactions. Nothing lives only in a cache.
 - **Tell every replica:** `redis.Publish(ctx, client, channel, message)`, and a `redis.Subscribe(client, logger, channel, handle)` given to `lifecycle.WithServer` in `app.go`. A replica that is not connected at that moment never gets the message: use it for what can be lost, such as dropping an entry of a cache the process holds. A fact that must not be lost is an event (`tx.Publish`).
 
 ### Send an email

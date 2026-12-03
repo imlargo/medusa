@@ -11,6 +11,8 @@ import (
 	"github.com/imlargo/medusa/apperr"
 	"github.com/imlargo/medusa/auth"
 	"github.com/imlargo/medusa/auth/password"
+	"github.com/imlargo/medusa/postgres"
+	"github.com/imlargo/medusa/redis"
 
 	"github.com/imlargo/medusa/app/internal/session"
 	"github.com/imlargo/medusa/app/internal/store"
@@ -38,6 +40,19 @@ type Service struct {
 	tokens    *auth.JWT[int64]
 	refresher *auth.Refresher
 	accessTTL time.Duration
+
+	// userCache holds the signed-in user Me answers with. nil without Redis.
+	userCache *redis.Cache[user.User]
+}
+
+// Option configures a Service.
+type Option func(*Service)
+
+// WithUserCache makes Me answer from cache: it is what a client asks first
+// on every page. The password's hash is never in the cached copy, since User
+// does not serialize it.
+func WithUserCache(cache *redis.Cache[user.User]) Option {
+	return func(s *Service) { s.userCache = cache }
 }
 
 // NewService signs access tokens with tokens, valid for accessTTL, and
@@ -48,8 +63,8 @@ type Service struct {
 // reuseGrace is how long after its first use a refresh token is still
 // accepted, for clients that refresh from several requests at once. Zero
 // treats every second use as a stolen token.
-func NewService(store *store.Store, users *user.Repository, sessions *session.Repository, tokens *auth.JWT[int64], accessTTL, refreshTTL, reuseGrace time.Duration) *Service {
-	return &Service{
+func NewService(store *store.Store, users *user.Repository, sessions *session.Repository, tokens *auth.JWT[int64], accessTTL, refreshTTL, reuseGrace time.Duration, opts ...Option) *Service {
+	s := &Service{
 		store:     store,
 		users:     users,
 		sessions:  sessions,
@@ -58,6 +73,10 @@ func NewService(store *store.Store, users *user.Repository, sessions *session.Re
 		refresher: auth.NewRefresher(sessions, refreshTTL, auth.WithReuseGrace(reuseGrace)),
 		accessTTL: accessTTL,
 	}
+	for _, opt := range opts {
+		opt(s)
+	}
+	return s
 }
 
 // Register creates an account and signs it in. A taken email is
@@ -119,7 +138,9 @@ func (s *Service) Login(ctx context.Context, email, plain string) (*Session, err
 		// this is the one moment the plain password is known. Failing to
 		// upgrade it must not fail the sign-in: it is tried again next time.
 		if upgraded, hashErr := s.passwords.Hash(ctx, plain); hashErr == nil {
-			_ = s.users.SetPassword(ctx, found.ID, upgraded)
+			if s.users.SetPassword(ctx, found.ID, upgraded) == nil {
+				s.forgetUser(ctx, found.ID)
+			}
 		}
 	}
 
@@ -160,9 +181,47 @@ func (s *Service) PurgeExpiredSessions(ctx context.Context) error {
 	return err
 }
 
-// Me returns the signed-in account. A deleted account is user.ErrNotFound.
+// Me returns the signed-in account, without its password's hash. A deleted
+// account is user.ErrNotFound.
 func (s *Service) Me(ctx context.Context, userID int64) (*user.User, error) {
-	return s.users.Get(ctx, userID)
+	load := func(ctx context.Context) (user.User, error) {
+		found, err := s.users.Get(ctx, userID)
+		if err != nil {
+			return user.User{}, err
+		}
+		// Not serialized, so a cached answer never has it: nor does this one.
+		found.Password = ""
+		return *found, nil
+	}
+
+	var (
+		me  user.User
+		err error
+	)
+	if s.userCache == nil {
+		me, err = load(ctx)
+	} else {
+		me, err = s.userCache.Remember(ctx, userCacheKey(userID), load)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &me, nil
+}
+
+func userCacheKey(userID int64) string { return strconv.FormatInt(userID, 10) }
+
+// forgetUser drops the cached copy of a user whose row was just written,
+// once that write is committed. Dropped any earlier, any request in between
+// would cache the old row again. A request that read the old row just before
+// the commit can still store it after this: the cache's lifetime bounds that.
+func (s *Service) forgetUser(ctx context.Context, userID int64) {
+	if s.userCache == nil {
+		return
+	}
+	postgres.AfterCommit(ctx, func(ctx context.Context) error {
+		return s.userCache.Delete(ctx, userCacheKey(userID))
+	})
 }
 
 func (s *Service) sessionFor(ctx context.Context, u *user.User) (*Session, error) {

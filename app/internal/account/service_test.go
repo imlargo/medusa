@@ -1,7 +1,10 @@
 package account_test
 
 import (
+	"context"
 	"errors"
+	"log/slog"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -12,6 +15,8 @@ import (
 	"github.com/imlargo/medusa/auth/password"
 	"github.com/imlargo/medusa/postgres/pgtest"
 	"github.com/imlargo/medusa/postgres/queue"
+	"github.com/imlargo/medusa/redis"
+	"github.com/imlargo/medusa/redis/redistest"
 
 	"github.com/imlargo/medusa/app/internal/account"
 	"github.com/imlargo/medusa/app/internal/database/migrations"
@@ -135,5 +140,71 @@ func TestLoginUpgradesAnOldHash(t *testing.T) {
 	}
 	if _, err := svc.Login(ctx, "old@example.com", "an old password"); err != nil {
 		t.Errorf("Login() after the upgrade = %v, want it to sign in", err)
+	}
+}
+
+// Me answers from a cache, and a write to the user drops the cached copy.
+// It is dropped when the write commits: a write that rolled back leaves the
+// copy, which is still right, and never a moment earlier.
+func TestMeForgetsACachedUserWhenItsWriteCommits(t *testing.T) {
+	t.Parallel()
+	pool := pgtest.New(t, migrations.FS)
+	if err := queue.Install(t.Context(), pool); err != nil {
+		t.Fatalf("install the job queue: %v", err)
+	}
+	cache := redis.NewCache[user.User](redistest.New(t), slog.New(slog.DiscardHandler), redistest.Prefix(t), time.Minute)
+	users := user.NewRepository(pool)
+	shared := store.New(pool)
+	svc := account.NewService(shared, users, session.NewRepository(pool), auth.MustNewJWT[int64](strings.Repeat("s", 32)), time.Minute, time.Hour, 0, account.WithUserCache(cache))
+	ctx := t.Context()
+
+	// A bcrypt hash, so that signing in rewrites the user's row.
+	legacy, err := bcrypt.GenerateFromPassword([]byte("an old password"), bcrypt.MinCost)
+	if err != nil {
+		t.Fatal(err)
+	}
+	created, err := users.Create(ctx, "cached@example.com", string(legacy))
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := strconv.FormatInt(created.ID, 10)
+
+	first, err := svc.Me(ctx, created.ID)
+	if err != nil {
+		t.Fatalf("Me() = %v", err)
+	}
+	if first.Password != "" {
+		t.Error("Me() returned the password's hash")
+	}
+	if _, found, err := cache.Get(ctx, key); err != nil || !found {
+		t.Fatalf("cache after Me(): found %v, %v; want the user", found, err)
+	}
+
+	rolledBack := errors.New("the rest of the transaction fails")
+	err = shared.WithTx(ctx, func(ctx context.Context) error {
+		if _, err := svc.Login(ctx, "cached@example.com", "an old password"); err != nil {
+			return err
+		}
+		return rolledBack
+	})
+	if !errors.Is(err, rolledBack) {
+		t.Fatalf("WithTx() = %v, want %v", err, rolledBack)
+	}
+	if _, found, _ := cache.Get(ctx, key); !found {
+		t.Error("the cached user was dropped for a write that rolled back")
+	}
+
+	if _, err := svc.Login(ctx, "cached@example.com", "an old password"); err != nil {
+		t.Fatalf("Login() = %v", err)
+	}
+	if _, found, _ := cache.Get(ctx, key); found {
+		t.Error("the cached user outlived the committed write")
+	}
+	after, err := svc.Me(ctx, created.ID)
+	if err != nil {
+		t.Fatalf("Me() = %v", err)
+	}
+	if !after.UpdatedAt.After(first.UpdatedAt) {
+		t.Errorf("Me() after the write has updated_at %v, want later than %v", after.UpdatedAt, first.UpdatedAt)
 	}
 }
