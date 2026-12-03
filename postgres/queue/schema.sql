@@ -36,6 +36,13 @@ ALTER TABLE medusa_jobs ADD COLUMN IF NOT EXISTS cancel_requested_at timestamptz
 -- A run reads it at its claim and skips those steps.
 ALTER TABLE medusa_jobs ADD COLUMN IF NOT EXISTS steps jsonb NOT NULL DEFAULT '{}';
 
+-- Added with ConcurrencyKey: the key a job shares with others, and how many
+-- of them run at once. A job with a key runs once it is admitted, which a
+-- worker does under a lock of the key after it claimed the job.
+ALTER TABLE medusa_jobs ADD COLUMN IF NOT EXISTS concurrency_key text;
+ALTER TABLE medusa_jobs ADD COLUMN IF NOT EXISTS concurrency_limit integer;
+ALTER TABLE medusa_jobs ADD COLUMN IF NOT EXISTS admitted boolean NOT NULL DEFAULT false;
+
 -- What a claim reads: the next due job of a queue, best priority first.
 CREATE INDEX IF NOT EXISTS medusa_jobs_claim
     ON medusa_jobs (queue, priority DESC, scheduled_for, id)

@@ -255,6 +255,8 @@ func TestAKindDeclaredWrongPanicsWhenItIsWired(t *testing.T) {
 		{"no name", Kind[receipt]{}},
 		{"negative attempts", Kind[receipt]{Name: "orders.receipt", MaxAttempts: -1}},
 		{"negative timeout", Kind[receipt]{Name: "orders.receipt", Timeout: -time.Second}},
+		{"a concurrency without a key", Kind[receipt]{Name: "orders.receipt", Concurrency: Concurrency{Limit: 2}}},
+		{"a concurrency that allows no job", Kind[receipt]{Name: "orders.receipt", Concurrency: Concurrency{Key: "mail"}}},
 	}
 	wirings := map[string]func(Kind[receipt], *Worker){
 		"Register": func(k Kind[receipt], w *Worker) { k.Register(w, handler) },

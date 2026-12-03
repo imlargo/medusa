@@ -508,7 +508,7 @@ func rateLimiterKeyDescription(cfg config.RateLimiterConfig) string {
 // initialization and handles errors per request, so a periodic check would only
 // add latency to the readiness probe.
 func (c *Container) buildHealthService() *health.Service {
-	svc := health.New(healthCheckTimeout)
+	svc := health.New(healthCheckTimeout, health.WithGrace(c.Config.Runtime.ReadinessGrace))
 	svc.Register("database", c.DB.Ping)
 
 	if c.RedisClient != nil {

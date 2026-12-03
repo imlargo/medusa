@@ -79,6 +79,11 @@ type Job struct {
 
 	// steps holds the value of each step that finished in an earlier run.
 	steps map[string]json.RawMessage
+
+	// concurrencyKey and concurrencyLimit are what ConcurrencyKey gave
+	// the job: the key is empty for a job without one.
+	concurrencyKey   string
+	concurrencyLimit int
 }
 
 // HandlerFunc runs a job. An error sends the job back to be retried; a
@@ -189,7 +194,12 @@ type Queues map[string]int
 // Worker claims and runs jobs. It satisfies lifecycle.Server: Start blocks
 // until Stop, which lets running jobs finish.
 type Worker struct {
-	client    *Client
+	client *Client
+
+	// wakes has one channel per queue this worker serves, made before its
+	// loops start. A send makes that queue's loop claim without waiting
+	// for its poll.
+	wakes     map[string]chan struct{}
 	logger    *slog.Logger
 	queues    Queues
 	handlers  map[string]handler
@@ -418,9 +428,14 @@ func (w *Worker) Start(ctx context.Context) error {
 
 	w.logger.InfoContext(ctx, "queue worker started", slog.String("owner", w.owner), slog.Any("queues", map[string]int(w.queues)))
 
+	w.wakes = make(map[string]chan struct{}, len(w.queues))
+	for name := range w.queues {
+		w.wakes[name] = make(chan struct{}, 1)
+	}
+
 	var loops sync.WaitGroup
 	for name, concurrency := range w.queues {
-		loops.Go(func() { w.runQueue(loopCtx, jobsCtx, name, concurrency) })
+		loops.Go(func() { w.runQueue(loopCtx, jobsCtx, name, concurrency, w.wakes[name]) })
 	}
 	loops.Go(func() { w.maintain(loopCtx) })
 	loops.Wait()
@@ -481,10 +496,26 @@ func (w *Worker) drain(ctx context.Context) {
 }
 
 // runQueue claims jobs of one queue, never holding more than concurrency.
-func (w *Worker) runQueue(loopCtx, jobsCtx context.Context, name string, concurrency int) {
+func (w *Worker) runQueue(loopCtx, jobsCtx context.Context, name string, concurrency int, wake <-chan struct{}) {
 	slots := make(chan struct{}, concurrency)
 	for range concurrency {
 		slots <- struct{}{}
+	}
+
+	// A job with a concurrency key that ends leaves a place, which a job
+	// that a loop of this worker passed over can take, in this queue or in
+	// another: a key is shared by the queues. They all claim again without
+	// waiting for their next poll.
+	start := func(job *Job) {
+		w.jobs.Go(func() {
+			defer func() {
+				slots <- struct{}{}
+				if job.concurrencyKey != "" {
+					w.wake()
+				}
+			}()
+			_ = w.run(jobsCtx, job)
+		})
 	}
 
 	for {
@@ -500,29 +531,60 @@ func (w *Worker) runQueue(loopCtx, jobsCtx context.Context, name string, concurr
 			free++
 		}
 
-		claimed, err := w.client.claim(loopCtx, name, free, w.owner, w.lease)
+		claimed, err := w.client.claimWith(loopCtx, claimDue, name, free, w.owner, w.lease)
 		if err != nil && loopCtx.Err() == nil {
 			w.logger.ErrorContext(loopCtx, "queue claim failed", slog.String("queue", name), slog.Any("error", err))
 		}
-		for range free - len(claimed) {
-			slots <- struct{}{}
-		}
+
+		// The jobs without a key start now. The others are admitted first,
+		// which can wait for another worker: nothing claimed waits with it.
+		var keyed []*Job
+		started := 0
 		for _, job := range claimed {
-			w.jobs.Go(func() {
-				defer func() { slots <- struct{}{} }()
-				_ = w.run(jobsCtx, job)
-			})
+			if job.concurrencyKey != "" {
+				keyed = append(keyed, job)
+				continue
+			}
+			start(job)
+			started++
+		}
+		admitted, held, admitErr := w.client.admit(loopCtx, keyed)
+		if admitErr != nil && loopCtx.Err() == nil {
+			w.logger.ErrorContext(loopCtx, "queue could not admit the jobs with a concurrency key", slog.String("queue", name), slog.Any("error", admitErr))
+			err = admitErr
+		}
+		for _, job := range admitted {
+			start(job)
+			started++
+		}
+		for range free - started {
+			slots <- struct{}{}
 		}
 
 		// A full batch means there is probably more: claim again as soon as a
-		// slot frees. Otherwise the queue is empty, or failing, and waits.
-		if len(claimed) == free && err == nil {
+		// slot frees. So does a job handed back for its concurrency key: it
+		// took the place of one that could have run, and the next claim
+		// leaves its key out. Otherwise the queue is empty, or failing, and
+		// waits.
+		if (started == free || held > 0) && err == nil {
 			continue
 		}
 		select {
 		case <-loopCtx.Done():
 			return
+		case <-wake:
 		case <-time.After(w.pollInterval):
+		}
+	}
+}
+
+// wake makes every queue loop of the worker claim now. A loop that is
+// already told is not told twice.
+func (w *Worker) wake() {
+	for _, wake := range w.wakes {
+		select {
+		case wake <- struct{}{}:
+		default:
 		}
 	}
 }

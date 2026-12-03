@@ -221,6 +221,10 @@ func (s *Server) Stop(ctx context.Context) error {
 
 		if shutdownErr := srv.Shutdown(shutdownCtx); shutdownErr != nil {
 			err = fmt.Errorf("shutdown http server: %w", shutdownErr)
+			// Shutdown gave up waiting and left the connections open, with
+			// their handlers running. Closing them cancels the context of
+			// each request, so a handler that watches it ends.
+			_ = srv.Close()
 			s.logger.Error("graceful shutdown failed, connections were closed", slog.Any("error", shutdownErr))
 			return
 		}

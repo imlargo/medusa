@@ -2,6 +2,7 @@ package httpserver
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"net"
 	"net/http"
@@ -269,4 +270,43 @@ func waitUntilServing(t *testing.T, addr string) {
 	}
 
 	t.Fatalf("server at %s never started accepting connections", addr)
+}
+
+// A request that outlasts the shutdown timeout is cut: its connection is
+// closed and its context canceled, so the handler does not run on in a
+// process that is stopping.
+func TestStopCutsTheRequestsThatOutlastTheTimeout(t *testing.T) {
+	router := http.NewServeMux()
+	entered := make(chan struct{})
+	ended := make(chan struct{})
+	router.HandleFunc("GET /endless", func(_ http.ResponseWriter, r *http.Request) {
+		close(entered)
+		<-r.Context().Done()
+		close(ended)
+	})
+
+	srv := New(router, quietLogger(t),
+		WithHost("127.0.0.1"),
+		WithPort(freePort(t)),
+		WithShutdownTimeout(50*time.Millisecond),
+	)
+	go func() { _ = srv.Start(context.Background()) }()
+	waitUntilServing(t, srv.Addr())
+
+	go func() {
+		resp, err := http.Get("http://" + srv.Addr() + "/endless")
+		if err == nil {
+			_ = resp.Body.Close()
+		}
+	}()
+	<-entered
+
+	if err := srv.Stop(context.Background()); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("Stop() = %v, want the timeout it ran into", err)
+	}
+	select {
+	case <-ended:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the handler was still running after Stop: its request was not canceled")
+	}
 }

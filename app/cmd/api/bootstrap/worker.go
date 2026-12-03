@@ -13,6 +13,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 
 	"github.com/imlargo/medusa"
+	"github.com/imlargo/medusa/admin"
 	"github.com/imlargo/medusa/auth"
 	"github.com/imlargo/medusa/httpserver"
 	"github.com/imlargo/medusa/lifecycle"
@@ -44,7 +45,7 @@ const publicConcurrency = 2
 // dependencies as the API, with the queue's worker where the HTTP API is.
 // Any number of them can run; a job is claimed by one.
 //
-// It also listens on WORKER_PORT for /metrics and /health, and for the queue
+// It also listens on WORKER_PORT for /metrics, /health and the profiler, and for the queue
 // admin at /queue/ when QUEUE_ADMIN_TOKEN is set: all the HTTP a worker
 // serves, on a port that stays off the public network.
 func NewWorker(ctx context.Context, name string) (*App, error) {
@@ -96,15 +97,16 @@ func NewWorker(ctx context.Context, name string) (*App, error) {
 	)
 	registerJobs(worker, jobs, container)
 
-	admin := httpserver.New(workerAdmin(registry, jobs, container.Logger, cfg.Server.QueueAdminToken), container.Logger,
+	listener := httpserver.New(workerAdmin(registry, jobs, container.Logger, cfg.Server.QueueAdminToken), container.Logger,
 		httpserver.WithHost(cfg.Server.Host),
 		httpserver.WithPort(cfg.Server.WorkerPort),
+		httpserver.WithShutdownTimeout(adminShutdownTimeout),
 	)
 
 	return &App{
 		App: lifecycle.New(
 			lifecycle.WithName(name),
-			lifecycle.WithServer(worker, admin),
+			lifecycle.WithServer(worker, listener),
 			lifecycle.WithLogger(container.Logger),
 		),
 		Container: container,
@@ -130,11 +132,14 @@ const changeEmailPath = "/change-email"
 // job, the way registerRoutes installs every route.
 func registerJobs(worker *queue.Worker, jobs *queue.Client, c *Container) {
 	subscribers := events.NewSubscribers(jobs)
-	events.Subscribe(subscribers, account.EventRegistered, account.SubscriberWelcome, account.Welcome(user.NewRepository(c.DB), c.Mail, c.MailTemplates))
-	events.Subscribe(subscribers, account.EventRegistered, account.SubscriberVerifyEmail, account.VerifyNewAccount(c.Services.Account, c.Mail, c.MailTemplates, c.Config.Mail.FrontendURL+verifyEmailPath))
-	events.Subscribe(subscribers, account.EventPasswordChanged, account.SubscriberPasswordNotice, account.PasswordNotice(user.NewRepository(c.DB), c.Mail, c.MailTemplates))
-	events.Subscribe(subscribers, account.EventEmailChanged, account.SubscriberEmailNotice, account.EmailNotice(user.NewRepository(c.DB), c.Mail, c.MailTemplates))
-	events.Subscribe(subscribers, account.EventProviderLinked, account.SubscriberProviderNotice, account.ProviderNotice(c.Mail, c.MailTemplates))
+	// Every subscriber below sends a message: they share the mail server
+	// with the kinds of account/jobs.go, and its limit.
+	mail := events.WithEnqueue(queue.ConcurrencyKey(account.MailConcurrency.Key, account.MailConcurrency.Limit))
+	events.Subscribe(subscribers, account.EventRegistered, account.SubscriberWelcome, account.Welcome(user.NewRepository(c.DB), c.Mail, c.MailTemplates), mail)
+	events.Subscribe(subscribers, account.EventRegistered, account.SubscriberVerifyEmail, account.VerifyNewAccount(c.Services.Account, c.Mail, c.MailTemplates, c.Config.Mail.FrontendURL+verifyEmailPath), mail)
+	events.Subscribe(subscribers, account.EventPasswordChanged, account.SubscriberPasswordNotice, account.PasswordNotice(user.NewRepository(c.DB), c.Mail, c.MailTemplates), mail)
+	events.Subscribe(subscribers, account.EventEmailChanged, account.SubscriberEmailNotice, account.EmailNotice(user.NewRepository(c.DB), c.Mail, c.MailTemplates), mail)
+	events.Subscribe(subscribers, account.EventProviderLinked, account.SubscriberProviderNotice, account.ProviderNotice(c.Mail, c.MailTemplates), mail)
 	subscribers.Attach(worker)
 
 	account.KindEmailVerification.Register(worker, account.SendEmailVerification(c.Services.Account, c.Mail, c.MailTemplates, c.Config.Mail.FrontendURL+verifyEmailPath))
@@ -184,17 +189,13 @@ const queueAdminPath = "/queue"
 // workerAdmin serves what an orchestrator and a metrics scraper ask a
 // worker, and with a token, what an operator asks of the queue.
 func workerAdmin(registry *prometheus.Registry, jobs *queue.Client, logger *slog.Logger, queueAdminToken string) http.Handler {
-	mux := http.NewServeMux()
-	mux.Handle("GET /metrics", promhttp.HandlerFor(registry, promhttp.HandlerOpts{}))
-	mux.HandleFunc("GET /health", func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusOK)
-	})
+	mux := admin.New(logger, admin.WithMetrics(promhttp.HandlerFor(registry, promhttp.HandlerOpts{})), admin.WithPprof())
 	if queueAdminToken != "" {
 		// Without payloads: some of this app's jobs carry an email address.
 		// Their errors are shown as the log has them: a mail server's
 		// rejection can quote the address it refused.
-		admin := queueadmin.New(jobs, logger, queueAdminToken, queueadmin.WithoutPayloads())
-		mux.Handle(queueAdminPath+"/", http.StripPrefix(queueAdminPath, admin))
+		operator := queueadmin.New(jobs, logger, queueAdminToken, queueadmin.WithoutPayloads())
+		mux.Handle(queueAdminPath+"/", http.StripPrefix(queueAdminPath, operator))
 	}
 	return mux
 }

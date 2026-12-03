@@ -27,7 +27,7 @@ The five `jobs_*` gauges describe the queue, not the process that reports them. 
 
 ## Scrape the API and the worker
 
-The API serves `/metrics` on its port and the worker on `WORKER_PORT` (8001). Neither asks for a credential: keep both off the public network, the API's at the ingress.
+The API serves `/metrics` on its port and the worker on `WORKER_PORT` (8001). Neither asks for a credential: keep both off the public network, the API's at the ingress. With `ADMIN_PORT` set, the API serves `/metrics` on that port and no longer on its own: scrape `api:9090` in place of `api:8000` below. Probes and scrapes that go to the admin port are not requests of the API and are not counted.
 
 ```yaml
 scrape_configs:
@@ -86,6 +86,8 @@ What to change for your application:
 `MedusaJobsGivenUp` fires for the 15 minutes after a job is given up and then ends, while the job stays failed until someone retries or deletes it. The "Failed" panel shows how many are waiting. It compares two counts, so it misses a job given up in the same 15 minutes in which someone retried as many: the count did not grow. It rides over scrapes missed for up to 10 minutes; after a longer gap it can fire once for failed jobs that were already there.
 
 `MedusaQueueAgeHigh` needs a worker that reports. If the workers of one queue are down and others run, it fires for that queue; if all are down, `MedusaWorkerDown` does.
+
+It also fires for jobs that wait for their concurrency key (`queue.ConcurrencyKey`): they are due, and the queue counts them as ready. A provider that takes four calls at a time and gets more work than that for five minutes pages like a queue nobody serves. The queue admin tells the two apart: its depth per kind shows a backlog in the kinds that share the key only, while "Runs by outcome" shows the workers running.
 
 Not covered by these rules, because it depends on how you deploy: an API replica that is down, restarts, memory, and the database itself.
 

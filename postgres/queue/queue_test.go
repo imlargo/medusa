@@ -273,7 +273,7 @@ func TestClaimOrderIsPriorityThenDueTime(t *testing.T) {
 	other, _, _ := c.Enqueue(ctx, "k", nil, In("other"))
 	later, _, _ := c.Enqueue(ctx, "k", nil, After(time.Hour))
 
-	claimed, err := c.claim(ctx, DefaultQueue, 10, "test", time.Minute)
+	claimed, _, err := c.claim(ctx, DefaultQueue, 10, "test", time.Minute)
 	if err != nil {
 		t.Fatalf("claim() = %v", err)
 	}
@@ -296,7 +296,7 @@ func TestAnExpiredLeaseIsTakenOverAndItsOldHolderIsFencedOut(t *testing.T) {
 
 	id, _, _ := c.Enqueue(ctx, "k", nil, MaxAttempts(2))
 
-	stalled, err := c.claim(ctx, DefaultQueue, 1, "stalled", time.Minute)
+	stalled, _, err := c.claim(ctx, DefaultQueue, 1, "stalled", time.Minute)
 	if err != nil || len(stalled) != 1 {
 		t.Fatalf("claim() = %v, %v", jobIDs(stalled), err)
 	}
@@ -307,7 +307,7 @@ func TestAnExpiredLeaseIsTakenOverAndItsOldHolderIsFencedOut(t *testing.T) {
 	if n, _, err := c.reap(ctx, []string{DefaultQueue}, nil); err != nil || n != 1 {
 		t.Fatalf("reap() = %d, %v, want 1 job requeued", n, err)
 	}
-	taken, err := c.claim(ctx, DefaultQueue, 1, "healthy", time.Minute)
+	taken, _, err := c.claim(ctx, DefaultQueue, 1, "healthy", time.Minute)
 	if err != nil || len(taken) != 1 || taken[0].Attempt != 2 {
 		t.Fatalf("second claim() = %v, %v, want the job on attempt 2", jobIDs(taken), err)
 	}
@@ -334,7 +334,7 @@ func TestAnInterruptedJobWithOneAttemptFails(t *testing.T) {
 	ctx := t.Context()
 
 	id, _, _ := c.Enqueue(ctx, "post_to_instagram", nil, MaxAttempts(1))
-	if _, err := c.claim(ctx, DefaultQueue, 1, "dies", time.Minute); err != nil {
+	if _, _, err := c.claim(ctx, DefaultQueue, 1, "dies", time.Minute); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := pool.Exec(ctx, "UPDATE medusa_jobs SET lease_expires = now() - interval '1 second' WHERE id = $1", id); err != nil {
@@ -854,7 +854,7 @@ func TestAFailingGiveUpHookRollsBackAndIsCalledAgainByTheReaper(t *testing.T) {
 		t.Fatal(err)
 	}
 	id, _, _ := c.Enqueue(ctx, "render", nil, UniqueWhileActive("render:8"), MaxAttempts(1))
-	claimed, err := c.claim(ctx, DefaultQueue, 1, "w", time.Minute)
+	claimed, _, err := c.claim(ctx, DefaultQueue, 1, "w", time.Minute)
 	if err != nil || len(claimed) != 1 {
 		t.Fatalf("claim() = %v, %v", jobIDs(claimed), err)
 	}
@@ -989,7 +989,7 @@ func TestTheLeaseTokenChangesOnEveryClaimAndFencesTheOldRun(t *testing.T) {
 	ctx := t.Context()
 
 	id, _, _ := c.Enqueue(ctx, "k", nil)
-	first, err := c.claim(ctx, DefaultQueue, 1, "a", time.Minute)
+	first, _, err := c.claim(ctx, DefaultQueue, 1, "a", time.Minute)
 	if err != nil || len(first) != 1 || first[0].LeaseToken == "" {
 		t.Fatalf("claim() = %v, %v, want a job with a lease token", jobIDs(first), err)
 	}
@@ -1001,7 +1001,7 @@ func TestTheLeaseTokenChangesOnEveryClaimAndFencesTheOldRun(t *testing.T) {
 	if _, err := c.release(ctx, first[0], 0); err != nil {
 		t.Fatal(err)
 	}
-	second, err := c.claim(ctx, DefaultQueue, 1, "b", time.Minute)
+	second, _, err := c.claim(ctx, DefaultQueue, 1, "b", time.Minute)
 	if err != nil || len(second) != 1 {
 		t.Fatalf("second claim() = %v, %v", jobIDs(second), err)
 	}
@@ -1056,7 +1056,7 @@ func TestCancelRemovesAJobThatHasNotStarted(t *testing.T) {
 
 	// A job that has started stays until its worker stops it.
 	running, _, _ := c.Enqueue(ctx, "render", nil, UniqueWhileActive("render:2"))
-	if _, err := c.claim(ctx, DefaultQueue, 2, "w", time.Minute); err != nil {
+	if _, _, err := c.claim(ctx, DefaultQueue, 2, "w", time.Minute); err != nil {
 		t.Fatal(err)
 	}
 	if canceled, err := c.Cancel(ctx, "render:2"); err != nil || !canceled {
@@ -1068,7 +1068,7 @@ func TestCancelRemovesAJobThatHasNotStarted(t *testing.T) {
 
 	// A job that ended is not there to cancel.
 	done, _, _ := c.Enqueue(ctx, "render", nil, Unique("render:done"))
-	finished, err := c.claim(ctx, DefaultQueue, 1, "w", time.Minute)
+	finished, _, err := c.claim(ctx, DefaultQueue, 1, "w", time.Minute)
 	if err != nil || len(finished) != 1 || finished[0].ID != done {
 		t.Fatalf("claim() = %v, %v", jobIDs(finished), err)
 	}
@@ -1105,7 +1105,7 @@ func TestStatusReportsJobsByID(t *testing.T) {
 
 	waiting, _, _ := c.Enqueue(ctx, "k", nil, After(time.Hour))
 	failing, _, _ := c.Enqueue(ctx, "k", nil, MaxAttempts(1))
-	claimed, err := c.claim(ctx, DefaultQueue, 1, "w", time.Minute)
+	claimed, _, err := c.claim(ctx, DefaultQueue, 1, "w", time.Minute)
 	if err != nil || len(claimed) != 1 {
 		t.Fatalf("claim() = %v, %v", jobIDs(claimed), err)
 	}
@@ -1276,7 +1276,7 @@ func TestACanceledJobIsNeverHandedBack(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		claimed, err := c.claim(ctx, DefaultQueue, 1, "w", time.Minute)
+		claimed, _, err := c.claim(ctx, DefaultQueue, 1, "w", time.Minute)
 		if err != nil || len(claimed) != 1 || claimed[0].ID != id {
 			t.Fatalf("claim() = %v, %v, want job %d", jobIDs(claimed), err, id)
 		}
