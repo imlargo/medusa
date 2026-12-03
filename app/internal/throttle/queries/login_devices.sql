@@ -31,6 +31,11 @@ AND login_devices.token_hash NOT IN (
 DELETE FROM login_devices
 WHERE key = $1;
 
+-- name: MoveLoginDevices :exec
+UPDATE login_devices
+SET key = sqlc.arg(to_key)
+WHERE key = sqlc.arg(from_key);
+
 -- name: DeleteExpiredLoginDevices :execrows
 DELETE FROM login_devices
 WHERE token_hash IN (
@@ -38,4 +43,7 @@ WHERE token_hash IN (
     FROM login_devices expired
     WHERE expired.expires_at < $1
     LIMIT $2
-);
+)
+-- Again, on the row as it is once its lock is had: a sign-in that committed
+-- meanwhile kept the device for longer.
+AND expires_at < $1;

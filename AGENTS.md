@@ -107,7 +107,7 @@ app/
   internal/account/             feature: register, login, refresh, logout, sessions, password reset, email verification, change of password and of address, sign-in at identity providers (ProviderHandler), me (Service, Handler, errors, jobs and events)
   internal/session/             feature, owns refresh_tokens: Session, Repository (the auth.RefreshStore of the app, and the list of a user's sessions)
   internal/identity/            feature, owns identities: which provider accounts sign in to which user (Repository)
-  internal/throttle/            feature, owns login_attempts and login_devices: Throttle (Attempt, Succeeded, Remember, Recovered), the wait of an account after failed sign-ins, counted apart for a client that signed in before
+  internal/throttle/            feature, owns login_attempts and login_devices: Throttle (Attempt, Reauth, Succeeded, Remember, Forget, Moved, Recovered), the wait of an account after failed sign-ins, counted apart for a client that signed in before
   internal/token/               feature, owns one_time_tokens: Repository, the auth.OneTimeTokenStore of the app
   internal/events/              feature: SSE stream and publish (Handler, errors)
   internal/device/              feature: the websocket of a user's device, and commands sent to it from any replica (Handler, errors)

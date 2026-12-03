@@ -19,6 +19,7 @@ WHERE token_hash IN (
     WHERE expired.expires_at < $1
     LIMIT $2
 )
+AND expires_at < $1
 `
 
 type DeleteExpiredLoginDevicesParams struct {
@@ -26,6 +27,8 @@ type DeleteExpiredLoginDevicesParams struct {
 	Limit     int32
 }
 
+// Again, on the row as it is once its lock is had: a sign-in that committed
+// meanwhile kept the device for longer.
 func (q *Queries) DeleteExpiredLoginDevices(ctx context.Context, arg DeleteExpiredLoginDevicesParams) (int64, error) {
 	result, err := q.db.Exec(ctx, deleteExpiredLoginDevices, arg.ExpiresAt, arg.Limit)
 	if err != nil {
@@ -97,6 +100,22 @@ func (q *Queries) LoginDeviceExists(ctx context.Context, arg LoginDeviceExistsPa
 	var exists bool
 	err := row.Scan(&exists)
 	return exists, err
+}
+
+const moveLoginDevices = `-- name: MoveLoginDevices :exec
+UPDATE login_devices
+SET key = $1
+WHERE key = $2
+`
+
+type MoveLoginDevicesParams struct {
+	ToKey   string
+	FromKey string
+}
+
+func (q *Queries) MoveLoginDevices(ctx context.Context, arg MoveLoginDevicesParams) error {
+	_, err := q.db.Exec(ctx, moveLoginDevices, arg.ToKey, arg.FromKey)
+	return err
 }
 
 const trimLoginDevices = `-- name: TrimLoginDevices :exec

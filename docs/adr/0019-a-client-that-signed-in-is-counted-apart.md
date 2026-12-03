@@ -18,11 +18,15 @@ That makes the count a way to keep the owner out. Someone who sends one sign-in 
 
 **It is not a credential.** A sign-in with the token and a wrong password fails, and is counted. The token of another account counts as none, so an attacker's own account buys nothing.
 
-**A reset forgets the clients, and its link's token becomes the next one.** Whoever knew the old password may hold a device token, so `throttle.Recovered` deletes them with the password. The owner still has to get in while the guesses go on, so the token of the reset link, which only the owner's client has, is stored as that client's device token: the page signs in with the new password and sends it as `device_token`.
+**A reset forgets the clients, and its link's token becomes the next one.** Whoever knew the old password may hold a device token, so `throttle.Recovered` deletes them with the password. The owner still has to get in while the guesses go on, so the token of the reset link is stored as the device token of the client that used it: the page signs in with the new password and sends it as `device_token`. That token is also in the mailbox and in the history of the browser. Whoever reads those could reset the password anyway, and gets one more count from it, not a way in.
+
+**A change of password forgets the clients too, and a change of address takes them along.** A signed-in owner who changes the password after a leak ends the thief's sessions and, with `Forget`, the thief's device tokens. The tokens are kept under the hash of the account's email, so `Moved` re-keys them when the address changes and deletes what was under the new address. Nothing stays under the old one, and a registration clears its address first: an address that became free brings no known client to whoever registers it next.
+
+**A client becomes known in the transaction of its session.** `Succeeded` and `Remember` run where the session is created, behind the lock a reset takes on the account. A sign-in with the old password that races a reset either commits first, and the reset forgets its client with its session, or gets neither.
 
 **A known client's success gives the strangers nothing back.** `Succeeded` forgets only the count the sign-in was in. Before, every sign-in of the owner gave whoever was guessing five free attempts again.
 
-**The guesses at the current password of a signed-in caller stay with the strangers.** `reauthenticate` (a change of password or of address) presents no device: its caller is in already, so no one is kept out by that wait.
+**The guesses at the current password of a signed-in caller have a count of their own.** `reauthenticate` (a change of password or of address) calls `Reauth`: one count per account, with the same waits. Counted with the strangers, it would stop an owner from changing the password while someone guesses at the sign-in, which is when they want to, and each success would give the strangers their free attempts back. The price is that a stolen access token gets its own 100 guesses a day, beside those at the sign-in.
 
 ## Alternatives considered
 
@@ -36,6 +40,6 @@ That makes the count a way to keep the owner out. Someone who sends one sign-in 
 
 - A frontend keeps `device_token` per account, where it keeps what outlives a session (not with the tokens it deletes at sign-out), and sends it at the next sign-in. One that does not is treated as before.
 - A stolen device token is about 100 more guesses a day at one account until it expires or the password is reset.
-- A change of address leaves the known clients under the old one: they are strangers once, and known again after that sign-in.
+- After a change of password by the signed-in owner, that client is a stranger at its next sign-in, once.
 - The daily purge deletes the tokens that expired.
 - `account_sign_ins_total` says how sign-ins end, by result and by whether the client was known, with no address.

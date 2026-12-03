@@ -426,3 +426,89 @@ func TestARecoveredAccountKnowsOnlyTheClientThatRecoveredIt(t *testing.T) {
 		t.Errorf("Attempt() with the proof of an earlier recovery = %+v, %v, want it forgotten", turn, err)
 	}
 }
+
+// The password checks of a signed-in caller have a count of their own: they
+// wait after their own failures, and neither slow the sign-ins nor are
+// slowed by them.
+func TestPasswordChecksOfASignedInCallerAreCountedApart(t *testing.T) {
+	t.Parallel()
+	logins, _ := newThrottle(t)
+	ctx := t.Context()
+	const email = "ada@example.com"
+
+	exhaust(t, logins, email)
+	var last throttle.Turn
+	for range throttle.FreeAttempts {
+		turn, err := logins.Reauth(ctx, email)
+		if err != nil || !turn.Allowed || turn.Known {
+			t.Fatalf("Reauth() while the sign-ins wait = %+v, %v, want it allowed", turn, err)
+		}
+		last = turn
+	}
+	if turn, err := logins.Reauth(ctx, email); err != nil || turn.Allowed {
+		t.Fatalf("Reauth() past its free attempts = %+v, %v, want it to wait", turn, err)
+	}
+	if turn, err := logins.Reauth(ctx, "grace@example.com"); err != nil || !turn.Allowed {
+		t.Errorf("Reauth() of another account = %+v, %v, want it allowed", turn, err)
+	}
+
+	// A right password starts that count over, and gives the strangers at
+	// the sign-in nothing back.
+	if err := logins.Succeeded(ctx, last); err != nil {
+		t.Fatalf("Succeeded() = %v", err)
+	}
+	if turn, err := logins.Reauth(ctx, email); err != nil || !turn.Allowed {
+		t.Errorf("Reauth() after a success = %+v, %v, want it allowed", turn, err)
+	}
+	if allowed, err := try(ctx, logins, email); err != nil || allowed {
+		t.Errorf("Attempt() of a stranger after a password check succeeded = %v, %v, want it still waiting", allowed, err)
+	}
+}
+
+// Forget makes every client of an account a stranger, and no other
+// account's. Moved takes them to a new address and leaves none behind, nor
+// any that was known under the new address before.
+func TestTheDevicesOfAnAccountAreForgottenOrMoved(t *testing.T) {
+	t.Parallel()
+	logins, _ := newThrottle(t)
+	ctx := t.Context()
+	known := func(email, device string) bool {
+		t.Helper()
+		turn, err := logins.Attempt(ctx, email, device)
+		if err != nil {
+			t.Fatalf("Attempt() = %v", err)
+		}
+		return turn.Known
+	}
+	remember := func(email string) string {
+		t.Helper()
+		device, err := logins.Remember(ctx, email)
+		if err != nil {
+			t.Fatalf("Remember() = %v", err)
+		}
+		return device
+	}
+
+	ada, grace := remember("ada@example.com"), remember("grace@example.com")
+	if err := logins.Forget(ctx, "ada@example.com"); err != nil {
+		t.Fatalf("Forget() = %v", err)
+	}
+	if known("ada@example.com", ada) || !known("grace@example.com", grace) {
+		t.Errorf("after Forget() the account's device is known, or another account's is not")
+	}
+
+	// Someone had the new address before and left a device under it.
+	stale := remember("grace@new.example.com")
+	if err := logins.Moved(ctx, "grace@example.com", "grace@new.example.com"); err != nil {
+		t.Fatalf("Moved() = %v", err)
+	}
+	if !known("grace@new.example.com", grace) {
+		t.Errorf("the device is not known under the new address")
+	}
+	if known("grace@example.com", grace) {
+		t.Errorf("the device is still known under the old address")
+	}
+	if known("grace@new.example.com", stale) {
+		t.Errorf("a device that was under the new address before the move is still known")
+	}
+}

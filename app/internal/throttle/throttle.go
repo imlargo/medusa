@@ -50,7 +50,9 @@ const (
 	DeviceTTL = 90 * 24 * time.Hour
 
 	// MaxDevices is how many clients an account keeps. Each is a count of
-	// its own, so each one that is stolen is as many guesses again.
+	// its own, so each one that is stolen is as many guesses again. Two
+	// first sign-ins that commit at the same moment can leave one more,
+	// until the next one trims it.
 	MaxDevices = 10
 
 	// MaxDeviceToken is the longest device token a client can present.
@@ -151,19 +153,16 @@ type Turn struct {
 // or of nobody: both are counted alike, so the answer says nothing about
 // which emails have accounts.
 func (t *Throttle) Attempt(ctx context.Context, email, device string) (Turn, error) {
-	now := t.now()
 	turn := Turn{account: keyOf(email)}
 	turn.count = turn.account
 
 	err := postgres.Transact(ctx, t.pool, func(ctx context.Context) error {
-		queries := db.New(postgres.ConnFrom(ctx, t.pool))
-
 		if device != "" && len(device) <= MaxDeviceToken {
 			hash := hashOf(device)
-			known, err := queries.LoginDeviceExists(ctx, db.LoginDeviceExistsParams{
+			known, err := db.New(postgres.ConnFrom(ctx, t.pool)).LoginDeviceExists(ctx, db.LoginDeviceExistsParams{
 				TokenHash: hash,
 				Key:       turn.account,
-				ExpiresAt: pgtype.Timestamptz{Time: now, Valid: true},
+				ExpiresAt: pgtype.Timestamptz{Time: t.now(), Valid: true},
 			})
 			if err != nil {
 				return err
@@ -173,37 +172,65 @@ func (t *Throttle) Attempt(ctx context.Context, email, device string) (Turn, err
 				turn.count = hashOf(turn.account + ":" + hash)
 			}
 		}
-
-		row, err := queries.LockLoginAttempts(ctx, db.LockLoginAttemptsParams{
-			Key:          turn.count,
-			LastFailedAt: pgtype.Timestamptz{Time: now, Valid: true},
-		})
-		if err != nil {
-			return err
-		}
-
-		failures := row.Failures
-		if now.Sub(row.LastFailedAt.Time) >= Quiet {
-			failures = 0
-		}
-		// Only a count that has a wait is compared with the clock: the
-		// last failure may carry the time of a replica whose clock is ahead
-		// of this one, and a free attempt must not be refused for that.
-		if wait := Delay(failures); wait > 0 && now.Before(row.LastFailedAt.Time.Add(wait)) {
-			return nil
-		}
-
-		turn.Allowed = true
-		return queries.SetLoginAttempts(ctx, db.SetLoginAttemptsParams{
-			Key:          turn.count,
-			Failures:     failures + 1,
-			LastFailedAt: pgtype.Timestamptz{Time: now, Valid: true},
-		})
+		return t.take(ctx, &turn)
 	})
 	if err != nil {
 		return Turn{}, fmt.Errorf("count a sign-in attempt: %w", err)
 	}
 	return turn, nil
+}
+
+// Reauth is Attempt for a caller that is already signed in to the account
+// with email and is asked for its password again, before a change that
+// takes the account over. Those guesses have a count of their own, one per
+// account: a stolen access token tries passwords no faster than a stranger
+// does, and the guesses of strangers do not stop the owner from changing a
+// password, nor does the owner's success give them attempts back.
+func (t *Throttle) Reauth(ctx context.Context, email string) (Turn, error) {
+	turn := Turn{account: keyOf(email)}
+	turn.count = hashOf(turn.account + ":reauth")
+
+	err := postgres.Transact(ctx, t.pool, func(ctx context.Context) error {
+		return t.take(ctx, &turn)
+	})
+	if err != nil {
+		return Turn{}, fmt.Errorf("count a password check: %w", err)
+	}
+	return turn, nil
+}
+
+// take counts one attempt under turn.count, or leaves it uncounted and not
+// Allowed when that count is waiting. It runs in a transaction, which holds
+// the count's row until it ends.
+func (t *Throttle) take(ctx context.Context, turn *Turn) error {
+	now := t.now()
+	queries := db.New(postgres.ConnFrom(ctx, t.pool))
+
+	row, err := queries.LockLoginAttempts(ctx, db.LockLoginAttemptsParams{
+		Key:          turn.count,
+		LastFailedAt: pgtype.Timestamptz{Time: now, Valid: true},
+	})
+	if err != nil {
+		return err
+	}
+
+	failures := row.Failures
+	if now.Sub(row.LastFailedAt.Time) >= Quiet {
+		failures = 0
+	}
+	// Only a count that has a wait is compared with the clock: the last
+	// failure may carry the time of a replica whose clock is ahead of this
+	// one, and a free attempt must not be refused for that.
+	if wait := Delay(failures); wait > 0 && now.Before(row.LastFailedAt.Time.Add(wait)) {
+		return nil
+	}
+
+	turn.Allowed = true
+	return queries.SetLoginAttempts(ctx, db.SetLoginAttemptsParams{
+		Key:          turn.count,
+		Failures:     failures + 1,
+		LastFailedAt: pgtype.Timestamptz{Time: now, Valid: true},
+	})
 }
 
 // Succeeded forgets the failures turn was counted with: the sign-in had the
@@ -235,7 +262,9 @@ func (t *Throttle) Succeeded(ctx context.Context, turn Turn) error {
 // Remember makes a client known to the account with email, the normalized
 // address, and returns the device token that client presents with its next
 // sign-ins. It is for a client that just proved the password: after a
-// sign-in that was not Known, or the registration.
+// sign-in that was not Known, or the registration. Call it in the
+// transaction that creates the session, so a reset that ends the session
+// also forgets the client.
 func (t *Throttle) Remember(ctx context.Context, email string) (string, error) {
 	raw := make([]byte, deviceTokenBytes)
 	if _, err := rand.Read(raw); err != nil {
@@ -269,6 +298,33 @@ func (t *Throttle) store(ctx context.Context, account, device string) error {
 	return nil
 }
 
+// Forget makes every client the account with email knew a stranger again.
+// It is for a change of password by a signed-in owner: whoever had the old
+// one may hold a device token.
+func (t *Throttle) Forget(ctx context.Context, email string) error {
+	if err := db.New(postgres.ConnFrom(ctx, t.pool)).DeleteLoginDevicesOfKey(ctx, keyOf(email)); err != nil {
+		return fmt.Errorf("forget the sign-in devices: %w", err)
+	}
+	return nil
+}
+
+// Moved is for an account whose address changed from one email to another:
+// the clients it knew stay known under the new address. Whatever was known
+// under that address before is forgotten first, and nothing stays under
+// the old one, which is free for someone else to register. Call it in the
+// transaction that changes the address.
+func (t *Throttle) Moved(ctx context.Context, from, to string) error {
+	queries := db.New(postgres.ConnFrom(ctx, t.pool))
+	if err := queries.DeleteLoginDevicesOfKey(ctx, keyOf(to)); err != nil {
+		return fmt.Errorf("forget the sign-in devices: %w", err)
+	}
+	err := queries.MoveLoginDevices(ctx, db.MoveLoginDevicesParams{FromKey: keyOf(from), ToKey: keyOf(to)})
+	if err != nil {
+		return fmt.Errorf("move the sign-in devices: %w", err)
+	}
+	return nil
+}
+
 // Recovered is for an account whose owner proved the address is theirs and
 // set a new password. Every client the account knew is forgotten, since
 // whoever had the old password may hold one; the strangers' count starts
@@ -276,8 +332,8 @@ func (t *Throttle) store(ctx context.Context, account, device string) error {
 // it, so the owner's next sign-in is counted apart from the guesses that
 // are still coming.
 //
-// proof is a secret only that client has, such as the token of the reset
-// link it just used. Call it in the transaction that sets the password.
+// proof is a secret that client has, such as the token of the reset link
+// it just used. Call it in the transaction that sets the password.
 func (t *Throttle) Recovered(ctx context.Context, email, proof string) error {
 	account := keyOf(email)
 	queries := db.New(postgres.ConnFrom(ctx, t.pool))

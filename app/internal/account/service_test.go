@@ -796,8 +796,10 @@ func (c *clock) Advance(d time.Duration) {
 	c.now = c.now.Add(d)
 }
 
-// The guesses of the current password count with the failed sign-ins of
-// the account: a stolen token tries passwords no faster than a stranger.
+// The guesses of the current password are slowed as failed sign-ins are: a
+// stolen token tries passwords no faster than a stranger. They have a count
+// of their own, so they do not slow the sign-ins, and the guesses of
+// strangers at the account do not stop its owner from changing a password.
 func TestTheCurrentPasswordIsGuessedNoFasterThanASignIn(t *testing.T) {
 	t.Parallel()
 	pool := pgtest.New(t, migrations.FS)
@@ -824,8 +826,79 @@ func TestTheCurrentPasswordIsGuessedNoFasterThanASignIn(t *testing.T) {
 	if err := svc.ChangePassword(ctx, userID, current, "correct horse", "a new passphrase"); !errors.Is(err, account.ErrWrongPassword) {
 		t.Errorf("ChangePassword() with the right password during the wait = %v, want ErrWrongPassword", err)
 	}
-	if _, err := svc.Login(ctx, "ada@example.com", "correct horse", ""); !errors.Is(err, account.ErrInvalidCredentials) {
-		t.Errorf("Login() during the wait = %v, want the sign-in slowed by the same count", err)
+	if _, err := svc.Login(ctx, "ada@example.com", "correct horse", ""); err != nil {
+		t.Errorf("Login() while the password checks wait = %v, want the sign-ins counted apart", err)
+	}
+
+	// The other way round, on another account: someone guesses at its
+	// sign-in, and the owner, who is signed in, still changes the password.
+	grace, err := svc.Register(ctx, "grace@example.com", "battery staple")
+	if err != nil {
+		t.Fatalf("Register() = %v", err)
+	}
+	for range throttle.FreeAttempts + 1 {
+		_, _ = svc.Login(ctx, "grace@example.com", "a wrong guess", "")
+	}
+	if err := svc.ChangePassword(ctx, grace.User.ID, sessionOf(t, grace.Tokens.AccessToken), "battery staple", "a new passphrase"); err != nil {
+		t.Errorf("ChangePassword() while someone guesses at the sign-in = %v, want the owner not slowed by it", err)
+	}
+	// Changing it gave the guesser no attempts back, and forgot the clients
+	// the account knew: whoever had the old password may hold one.
+	if _, err := svc.Login(ctx, "grace@example.com", "a new passphrase", grace.DeviceToken); !errors.Is(err, account.ErrInvalidCredentials) {
+		t.Errorf("Login() with a device token from before the change of password = %v, want it counted with the strangers, who wait", err)
+	}
+}
+
+// The clients an account knew follow it to its new address. Nothing stays
+// under the old one: whoever registers it next owes nothing to a device
+// token of the account that left.
+func TestTheKnownClientsFollowAnAccountToItsNewAddress(t *testing.T) {
+	t.Parallel()
+	pool := pgtest.New(t, migrations.FS)
+	if err := queue.Install(t.Context(), pool); err != nil {
+		t.Fatalf("install the job queue: %v", err)
+	}
+	// A clock that stands still: the wait never ends by itself.
+	started := time.Now()
+	svc := account.NewService(store.New(pool), user.NewRepository(pool), session.NewRepository(pool), token.NewRepository(pool), identity.NewRepository(pool), auth.MustNewJWT[int64](strings.Repeat("s", 32)), time.Minute, time.Hour, 0,
+		account.WithLoginThrottle(throttle.New(pool, throttle.WithClock(func() time.Time { return started }))))
+	ctx := t.Context()
+	guessAt := func(email string) {
+		t.Helper()
+		for range throttle.FreeAttempts + 1 {
+			if _, err := svc.Login(ctx, email, "a wrong guess", ""); !errors.Is(err, account.ErrInvalidCredentials) {
+				t.Fatalf("Login() with a wrong password = %v, want ErrInvalidCredentials", err)
+			}
+		}
+	}
+
+	ada, err := svc.Register(ctx, "ada@example.com", "correct horse")
+	if err != nil {
+		t.Fatalf("Register() = %v", err)
+	}
+	if err := svc.RequestEmailChange(ctx, ada.User.ID, "correct horse", "ada@new.example.com"); err != nil {
+		t.Fatalf("RequestEmailChange() = %v", err)
+	}
+	_, change, err := svc.IssueEmailChange(ctx, ada.User.ID)
+	if err != nil {
+		t.Fatalf("IssueEmailChange() = %v", err)
+	}
+	if err := svc.ConfirmEmailChange(ctx, ada.User.ID, change); err != nil {
+		t.Fatalf("ConfirmEmailChange() = %v", err)
+	}
+
+	guessAt("ada@new.example.com")
+	if _, err := svc.Login(ctx, "ada@new.example.com", "correct horse", ada.DeviceToken); err != nil {
+		t.Errorf("Login() at the new address with the device token from before the change = %v, want the client still known", err)
+	}
+
+	// Someone else registers the address that became free.
+	if _, err := svc.Register(ctx, "ada@example.com", "battery staple"); err != nil {
+		t.Fatalf("Register() of the freed address = %v", err)
+	}
+	guessAt("ada@example.com")
+	if _, err := svc.Login(ctx, "ada@example.com", "battery staple", ada.DeviceToken); !errors.Is(err, account.ErrInvalidCredentials) {
+		t.Errorf("Login() to the new account with a device token of the one that left = %v, want it counted with the strangers, who wait", err)
 	}
 }
 
