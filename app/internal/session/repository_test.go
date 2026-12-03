@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/imlargo/medusa/auth"
 	"github.com/imlargo/medusa/postgres"
@@ -119,6 +121,7 @@ func TestConsumeRetiresTheTokensSiblings(t *testing.T) {
 	create("root", "")
 	create("kept", "root")
 	create("sibling", "root")
+	create("other", "")
 	create("cousin", "other")
 	create("first", "") // no parent: nobody's sibling
 
@@ -319,7 +322,11 @@ func TestTheNextTokenIsNotStoredOnceItsSessionWasRevoked(t *testing.T) {
 			return nil
 		})
 	}()
-	<-deleted
+	select {
+	case <-deleted:
+	case err := <-revoked:
+		t.Fatalf("the revocation ended before it deleted: %v", err)
+	}
 	go func() {
 		created <- repo.Create(ctx, auth.RefreshToken{Hash: "h2", Family: "f", Parent: "h1", Subject: subject, ExpiresAt: expires})
 	}()
@@ -338,5 +345,129 @@ func TestTheNextTokenIsNotStoredOnceItsSessionWasRevoked(t *testing.T) {
 	}
 	if left, err := repo.List(ctx, owner.ID); err != nil || len(left) != 0 {
 		t.Errorf("List() = %+v, %v, want no session left", left, err)
+	}
+}
+
+// The other order: the next token is stored first, in a transaction that
+// has not committed when the revocation starts. The revocation waits for
+// it, and then deletes the new token with the rest.
+func TestARevocationWaitsForATokenBeingStoredAndDeletesIt(t *testing.T) {
+	t.Parallel()
+	pool := pgtest.New(t, migrations.FS)
+	owner, err := user.NewRepository(pool).Create(t.Context(), "ada@example.com", "hash")
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo := session.NewRepository(pool)
+	subject := strconv.FormatInt(owner.ID, 10)
+	ctx := t.Context()
+	expires := time.Now().Add(time.Hour)
+
+	if err := repo.Create(ctx, auth.RefreshToken{Hash: "h1", Family: "f", Subject: subject, ExpiresAt: expires}); err != nil {
+		t.Fatalf("Create() = %v", err)
+	}
+	if _, err := repo.Consume(ctx, "h1"); err != nil {
+		t.Fatalf("Consume() = %v", err)
+	}
+
+	stored, commit := make(chan struct{}), make(chan struct{})
+	release := sync.OnceFunc(func() { close(commit) })
+	defer release()
+	rotated, revoked := make(chan error, 1), make(chan error, 1)
+	go func() {
+		rotated <- postgres.Transact(ctx, pool, func(ctx context.Context) error {
+			if err := repo.Create(ctx, auth.RefreshToken{Hash: "h2", Family: "f", Parent: "h1", Subject: subject, ExpiresAt: expires}); err != nil {
+				return err
+			}
+			close(stored)
+			<-commit
+			return nil
+		})
+	}()
+	select {
+	case <-stored:
+	case err := <-rotated:
+		t.Fatalf("the rotation ended before it stored the token: %v", err)
+	}
+
+	for name, revoke := range map[string]func() error{
+		"RevokeUser":   func() error { return repo.RevokeUser(ctx, owner.ID) },
+		"RevokeFamily": func() error { return repo.RevokeFamily(ctx, "f") },
+		"Revoke":       func() error { return repo.Revoke(ctx, owner.ID, "f") },
+	} {
+		go func() { revoked <- revoke() }()
+		select {
+		case err := <-revoked:
+			t.Fatalf("%s returned %v while the rotation was open, want it to wait", name, err)
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
+
+	release()
+	if err := <-rotated; err != nil {
+		t.Fatalf("the rotation = %v", err)
+	}
+	// The first one to run deletes the session; Revoke may then find none.
+	for range 3 {
+		if err := <-revoked; err != nil && !errors.Is(err, session.ErrNotFound) {
+			t.Errorf("a revocation = %v", err)
+		}
+	}
+	if left, err := repo.List(ctx, owner.ID); err != nil || len(left) != 0 {
+		t.Errorf("List() = %+v, %v, want the token stored during the revocation gone with its session", left, err)
+	}
+	if _, err := repo.Consume(ctx, "h2"); !errors.Is(err, auth.ErrRefreshTokenNotFound) {
+		t.Errorf("Consume() of the token stored during the revocation = %v, want ErrRefreshTokenNotFound", err)
+	}
+}
+
+// A session whose token was used and never replaced cannot be refreshed: it
+// is not listed, and it is not one to keep.
+func TestASessionWithNoTokenLeftToUseIsNotListed(t *testing.T) {
+	t.Parallel()
+	repo, subject := newRepository(t)
+	userID, _ := strconv.ParseInt(subject, 10, 64)
+	ctx := t.Context()
+	expires := time.Now().Add(time.Hour)
+
+	for _, hash := range []string{"dead", "live"} {
+		if err := repo.Create(ctx, auth.RefreshToken{Hash: hash, Family: hash + "-session", Subject: subject, ExpiresAt: expires}); err != nil {
+			t.Fatalf("Create() = %v", err)
+		}
+	}
+	if _, err := repo.Consume(ctx, "dead"); err != nil {
+		t.Fatalf("Consume() = %v", err)
+	}
+
+	sessions, err := repo.List(ctx, userID)
+	if err != nil || len(sessions) != 1 || sessions[0].ID != "live-session" {
+		t.Errorf("List() = %+v, %v, want only the session that can be refreshed", sessions, err)
+	}
+	if err := repo.RevokeOthers(ctx, userID, "dead-session"); !errors.Is(err, session.ErrNotFound) {
+		t.Errorf("RevokeOthers() keeping a session that ended = %v, want ErrNotFound", err)
+	}
+	if sessions, err = repo.List(ctx, userID); err != nil || len(sessions) != 1 {
+		t.Errorf("List() = %+v, %v, want the live session untouched by the refused call", sessions, err)
+	}
+}
+
+// The User-Agent header is the client's bytes. What the database would
+// refuse is dropped, so a strange header does not fail a sign-in.
+func TestAUserAgentTheDatabaseWouldRefuseIsCleaned(t *testing.T) {
+	t.Parallel()
+	repo, subject := newRepository(t)
+	userID, _ := strconv.ParseInt(subject, 10, 64)
+
+	ctx := session.WithUserAgent(t.Context(), "curl\xff/8\x00.0 "+strings.Repeat("é", 400))
+	if err := repo.Create(ctx, auth.RefreshToken{Hash: "h", Family: "f", Subject: subject, ExpiresAt: time.Now().Add(time.Hour)}); err != nil {
+		t.Fatalf("Create() with a User-Agent that is not text = %v", err)
+	}
+	sessions, err := repo.List(ctx, userID)
+	if err != nil || len(sessions) != 1 {
+		t.Fatalf("List() = %+v, %v, want the session", sessions, err)
+	}
+	got := sessions[0].UserAgent
+	if !strings.HasPrefix(got, "curl/8.0 é") || !utf8.ValidString(got) || len(got) > 512 {
+		t.Errorf("the stored User-Agent = %q (%d bytes), want the text of it, cut to 512 bytes", got, len(got))
 	}
 }

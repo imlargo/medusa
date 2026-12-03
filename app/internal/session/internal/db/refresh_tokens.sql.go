@@ -94,7 +94,6 @@ SELECT $1::text, p.family, p.hash, p.user_id, $2::timestamptz,
        COALESCE($3::text, p.user_agent)
 FROM refresh_tokens p
 WHERE p.hash = $4::text
-FOR KEY SHARE
 `
 
 type CreateNextRefreshTokenParams struct {
@@ -104,10 +103,10 @@ type CreateNextRefreshTokenParams struct {
 	Parent    string
 }
 
-// The token that replaces its parent. It is inserted only while the parent
-// is still there, and the lock makes it wait for a revocation in progress:
-// a session that was revoked after its token was consumed gets no new one.
-// What describes the session is carried forward from the parent.
+// The token that replaces its parent, inserted only while the parent is
+// still there: a session that was revoked after its token was consumed gets
+// no new one. What describes the session is carried forward from the
+// parent.
 func (q *Queries) CreateNextRefreshToken(ctx context.Context, arg CreateNextRefreshTokenParams) (int64, error) {
 	result, err := q.db.Exec(ctx, createNextRefreshToken,
 		arg.Hash,
@@ -190,6 +189,94 @@ func (q *Queries) DeleteSessionOfUser(ctx context.Context, arg DeleteSessionOfUs
 	return result.RowsAffected(), nil
 }
 
+const holdSessionsOfFamily = `-- name: HoldSessionsOfFamily :many
+SELECT u.id FROM users u
+WHERE u.id IN (SELECT t.user_id FROM refresh_tokens t WHERE t.family = $1)
+FOR NO KEY UPDATE OF u
+`
+
+// HoldSessionsOfUser, for the user a session belongs to.
+func (q *Queries) HoldSessionsOfFamily(ctx context.Context, family string) ([]int64, error) {
+	rows, err := q.db.Query(ctx, holdSessionsOfFamily, family)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const holdSessionsOfUser = `-- name: HoldSessionsOfUser :many
+SELECT u.id FROM users u
+WHERE u.id = $1
+FOR NO KEY UPDATE OF u
+`
+
+// What a revocation runs first, as a statement of its own: it waits for the
+// rotations in progress of the user's sessions, whose new tokens the delete
+// that follows then sees, and makes later ones wait for it. The lock is on
+// the user's row, which this feature only reads: it is what a rotation and
+// a revocation can both name before either has written anything.
+func (q *Queries) HoldSessionsOfUser(ctx context.Context, id int64) ([]int64, error) {
+	rows, err := q.db.Query(ctx, holdSessionsOfUser, id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const joinSessionsOfToken = `-- name: JoinSessionsOfToken :many
+SELECT u.id FROM users u
+WHERE u.id IN (SELECT t.user_id FROM refresh_tokens t WHERE t.hash = $1)
+FOR SHARE OF u
+`
+
+// What a rotation runs first, as a statement of its own, in the transaction
+// of its insert: it waits for a revocation in progress, and holds
+// revocations back until the new token is committed. Rotations do not wait
+// for each other.
+func (q *Queries) JoinSessionsOfToken(ctx context.Context, hash string) ([]int64, error) {
+	rows, err := q.db.Query(ctx, joinSessionsOfToken, hash)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listSessionsOfUser = `-- name: ListSessionsOfUser :many
 SELECT DISTINCT ON (family)
        family,
@@ -197,8 +284,8 @@ SELECT DISTINCT ON (family)
        created_at AS last_used_at,
        COALESCE(user_agent, '')::text AS user_agent
 FROM refresh_tokens
-WHERE user_id = $1 AND expires_at > now()
-ORDER BY family, created_at DESC
+WHERE user_id = $1 AND expires_at > now() AND used_at IS NULL
+ORDER BY family, created_at DESC, hash
 `
 
 type ListSessionsOfUserRow struct {
@@ -208,7 +295,9 @@ type ListSessionsOfUserRow struct {
 	UserAgent  string
 }
 
-// One row per session that can still be refreshed: its latest token.
+// One row per session that can still be refreshed: its latest token that
+// was not used. A session whose last token was used and never replaced has
+// none, and is not listed.
 func (q *Queries) ListSessionsOfUser(ctx context.Context, userID int64) ([]ListSessionsOfUserRow, error) {
 	rows, err := q.db.Query(ctx, listSessionsOfUser, userID)
 	if err != nil {
@@ -232,4 +321,23 @@ func (q *Queries) ListSessionsOfUser(ctx context.Context, userID int64) ([]ListS
 		return nil, err
 	}
 	return items, nil
+}
+
+const sessionOfUserExists = `-- name: SessionOfUserExists :one
+SELECT EXISTS (
+    SELECT 1 FROM refresh_tokens
+    WHERE user_id = $1 AND family = $2 AND expires_at > now() AND used_at IS NULL
+)::boolean
+`
+
+type SessionOfUserExistsParams struct {
+	UserID int64
+	Family string
+}
+
+func (q *Queries) SessionOfUserExists(ctx context.Context, arg SessionOfUserExistsParams) (bool, error) {
+	row := q.db.QueryRow(ctx, sessionOfUserExists, arg.UserID, arg.Family)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
 }

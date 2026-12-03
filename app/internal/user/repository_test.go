@@ -128,7 +128,11 @@ func TestPasswordIsWaitsForAPasswordBeingReplaced(t *testing.T) {
 			return nil
 		})
 	}()
-	<-written
+	select {
+	case <-written:
+	case err := <-replaced:
+		t.Fatalf("the replacement ended before it wrote: %v", err)
+	}
 
 	type answer struct {
 		same bool
@@ -186,5 +190,25 @@ func TestMarkEmailVerifiedKeepsTheFirstDate(t *testing.T) {
 	second, err := repo.Get(ctx, created.ID)
 	if err != nil || !second.EmailVerifiedAt.Equal(*first.EmailVerifiedAt) {
 		t.Errorf("Get() after a second mark = %+v, %v, want the first date %v", second, err, first.EmailVerifiedAt)
+	}
+}
+
+func TestReplacePasswordOnlyReplacesTheOneThatWasProven(t *testing.T) {
+	t.Parallel()
+	repo := newUsers(t)
+	ctx := t.Context()
+
+	created, err := repo.Create(ctx, "ada@example.com", "old-hash")
+	if err != nil {
+		t.Fatalf("Create() = %v", err)
+	}
+	if replaced, err := repo.ReplacePassword(ctx, created.ID, "another-hash", "new-hash"); err != nil || replaced {
+		t.Errorf("ReplacePassword() of a hash that is not the stored one = %v, %v, want false", replaced, err)
+	}
+	if replaced, err := repo.ReplacePassword(ctx, created.ID, "old-hash", "new-hash"); err != nil || !replaced {
+		t.Errorf("ReplacePassword() = %v, %v, want true", replaced, err)
+	}
+	if got, err := repo.Get(ctx, created.ID); err != nil || got.Password != "new-hash" {
+		t.Errorf("Get() = %+v, %v, want the new hash", got, err)
 	}
 }

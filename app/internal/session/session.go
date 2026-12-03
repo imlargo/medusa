@@ -34,9 +34,11 @@ type userAgentKey struct{}
 // comes from. The repository stores it with the token it creates.
 func WithUserAgent(ctx context.Context, userAgent string) context.Context {
 	if len(userAgent) > maxUserAgentLength {
-		// The cut may fall inside a character, which the database refuses.
-		userAgent = strings.ToValidUTF8(userAgent[:maxUserAgentLength], "")
+		userAgent = userAgent[:maxUserAgentLength]
 	}
+	// A header is bytes, and the cut may fall inside a character: the
+	// database refuses text that is not UTF-8, and a zero byte.
+	userAgent = strings.ReplaceAll(strings.ToValidUTF8(userAgent, ""), "\x00", "")
 	return context.WithValue(ctx, userAgentKey{}, userAgent)
 }
 
