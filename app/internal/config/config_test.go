@@ -729,3 +729,29 @@ func TestTheSocketBackplane(t *testing.T) {
 		t.Errorf("Load() with an unknown backplane = %v, want an error that names %s", err, envSocketBackplane)
 	}
 }
+
+func TestTheTicketStore(t *testing.T) {
+	validEnv(t)
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load() = %v", err)
+	}
+	if cfg.Runtime.TicketStore != "" {
+		t.Errorf("the ticket store is %q by default, want none", cfg.Runtime.TicketStore)
+	}
+
+	t.Setenv(envTicketStore, TicketStorePostgres)
+	cfg, err = Load()
+	if err != nil {
+		t.Fatalf("Load() with postgres = %v", err)
+	}
+	if cfg.Runtime.TicketStore != TicketStorePostgres {
+		t.Errorf("the ticket store is %q, want %q", cfg.Runtime.TicketStore, TicketStorePostgres)
+	}
+
+	t.Setenv(envTicketStore, "memcached")
+	if _, err := Load(); err == nil || !strings.Contains(err.Error(), envTicketStore) {
+		t.Errorf("Load() with an unknown store = %v, want an error that names %s", err, envTicketStore)
+	}
+}

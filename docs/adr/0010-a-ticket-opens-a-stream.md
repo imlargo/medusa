@@ -49,6 +49,6 @@ A ticket was not bound to the client's address or origin. An address changes und
 - Opening a stream costs a request more.
 - The route that issues a ticket refuses an `Idempotency-Key` (400 `events.ticket_with_idempotency_key`). The protected group stores the answer of a request sent with one, which would keep the ticket in the clear in the idempotency table and hand a client that repeats its key a ticket that is already used.
 - Only users get a ticket for the event stream (403 `events.users_only`): the stream's topics are a user's.
-- With several replicas and no Redis, a ticket issued by one replica is unknown to the others, as with the app's rate limits and its event log: one replica without Redis, or Redis.
+- With several replicas and no Redis, a ticket issued by one replica is unknown to the others, as with the app's rate limits and its event log: one replica without Redis, or Redis. Since #178 the `postgres` battery has a third store, `onetime.New(pool, prefix)`, which the app uses with `TICKET_STORE=postgres`: the tickets cross replicas, the event log still does not.
 - When the ticket store is down, no browser can open a stream. Clients that send the header are not affected.
 - `access_token` in the URL of the example app's stream is no longer read. The app has no clients (context.md); an application copied from it that relies on the parameter moves its browser clients to tickets in the same release.

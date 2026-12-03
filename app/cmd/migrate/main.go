@@ -13,6 +13,7 @@ import (
 	"github.com/imlargo/medusa/postgres"
 	"github.com/imlargo/medusa/postgres/backplane"
 	"github.com/imlargo/medusa/postgres/idempotency"
+	"github.com/imlargo/medusa/postgres/onetime"
 	"github.com/imlargo/medusa/postgres/queue"
 
 	"github.com/imlargo/medusa/app/internal/config"
@@ -57,7 +58,10 @@ func run() error {
 	if err := idempotency.Install(ctx, pool); err != nil {
 		return err
 	}
-	// And what the replicas share about their websockets when there is no
-	// Redis for it.
-	return backplane.Install(ctx, pool)
+	// And what the replicas share when there is no Redis for it: who holds
+	// each websocket, and the tickets and sign-ins that are read once.
+	if err := backplane.Install(ctx, pool); err != nil {
+		return err
+	}
+	return onetime.Install(ctx, pool)
 }

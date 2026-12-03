@@ -170,6 +170,12 @@ type RuntimeConfig struct {
 	// when it is configured and nothing otherwise.
 	SocketBackplane string
 
+	// TicketStore is where the values that are read once are kept when it
+	// is not Redis: the tickets that open a stream or a socket, and the
+	// sign-ins in progress at an identity provider. TicketStorePostgres,
+	// or empty for Redis when it is configured and this process otherwise.
+	TicketStore string
+
 	// ReadinessGrace is how long a dependency may fail its check before
 	// /ready answers 503. It keeps a blip of the database from taking every
 	// replica out of the load balancer at once. Zero takes the instance out
@@ -335,6 +341,7 @@ func Load() (*Config, error) {
 			DrainDelay:      l.Duration(envDrainDelay, 0),
 			ScheduleZone:    scheduleZone,
 			SocketBackplane: l.String(envSocketBackplane, ""),
+			TicketStore:     l.String(envTicketStore, ""),
 			ReadinessGrace:  l.Duration(envReadinessGrace, defaultReadinessGrace),
 			RequestTimeout:  l.Duration(envRequestTimeout, defaultRequestTimeout),
 			MaxRequestBody:  int64(l.Int(envMaxRequestBody, defaultMaxRequestBody)),
@@ -431,6 +438,9 @@ func (c *Config) Validate() error {
 	}
 	if b := c.Runtime.SocketBackplane; b != "" && b != SocketBackplanePostgres {
 		errs = append(errs, fmt.Errorf("%s: %q is not a backplane, want %q or nothing", envSocketBackplane, b, SocketBackplanePostgres))
+	}
+	if s := c.Runtime.TicketStore; s != "" && s != TicketStorePostgres {
+		errs = append(errs, fmt.Errorf("%s: %q is not a ticket store, want %q or nothing", envTicketStore, s, TicketStorePostgres))
 	}
 	if c.Runtime.ReadinessGrace < 0 {
 		errs = append(errs, fmt.Errorf("%s: must not be negative, got %s", envReadinessGrace, c.Runtime.ReadinessGrace))
@@ -628,3 +638,7 @@ func (c StorageConfig) validate() error {
 // SocketBackplanePostgres is the value of SOCKET_BACKPLANE that makes the
 // replicas share their websockets through Postgres.
 const SocketBackplanePostgres = "postgres"
+
+// TicketStorePostgres is the value of TICKET_STORE that keeps the tickets
+// and the sign-ins in progress in Postgres, where every replica reads them.
+const TicketStorePostgres = "postgres"

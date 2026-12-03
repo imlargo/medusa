@@ -19,6 +19,7 @@ import (
 	"github.com/imlargo/medusa/lifecycle"
 	"github.com/imlargo/medusa/metrics"
 	"github.com/imlargo/medusa/postgres/events"
+	"github.com/imlargo/medusa/postgres/onetime"
 	"github.com/imlargo/medusa/postgres/queue"
 	"github.com/imlargo/medusa/postgres/queue/queueadmin"
 	"github.com/imlargo/medusa/tracing"
@@ -32,6 +33,10 @@ import (
 // kindPurgeIdempotencyKeys runs daily and deletes expired Idempotency-Key
 // rows. It belongs to no feature: the table is the middleware's.
 var kindPurgeIdempotencyKeys = queue.Kind[struct{}]{Name: "idempotency.purge", Timeout: 5 * time.Minute}
+
+// kindPurgeOneTime runs daily and deletes the tickets and sign-ins nobody
+// took before they expired, when they are kept in Postgres (TICKET_STORE).
+var kindPurgeOneTime = queue.Kind[struct{}]{Name: "onetime.purge", Timeout: 5 * time.Minute}
 
 // workerConcurrency is how many jobs of the default queue one worker process
 // runs at once.
@@ -162,6 +167,13 @@ func registerJobs(worker *queue.Worker, jobs *queue.Client, c *Container) {
 		return err
 	}, queue.Coalesce())
 	kindPurgeIdempotencyKeys.Schedule(worker, "47 3 * * *", struct{}{}, queue.CatchUp(6*time.Hour), night)
+
+	// A ticket nobody used is a row until this deletes it.
+	kindPurgeOneTime.Register(worker, func(ctx context.Context, _ struct{}) error {
+		_, err := onetime.Purge(ctx, c.DB)
+		return err
+	}, queue.Coalesce())
+	kindPurgeOneTime.Schedule(worker, "53 3 * * *", struct{}{}, queue.CatchUp(6*time.Hour), night)
 }
 
 // queueStats adapts the queue's state to what the metrics package exports.
