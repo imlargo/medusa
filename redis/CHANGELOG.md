@@ -4,6 +4,10 @@ All notable changes to `github.com/imlargo/medusa/redis`. The format follows [Ke
 
 ## [Unreleased]
 
+### Added
+
+- `OneTime`: values that are read once. `Put(ctx, key, value, ttl)` stores one and `Take(ctx, key)` returns and removes it in one step (`GETDEL`, Redis 6.2 or later), so of two readers only one gets it. It has the methods of the `auth` battery's `TicketStore`, for tickets every replica can redeem.
+
 ## [0.1.0] - 2026-11-30
 
 ### Added
