@@ -58,7 +58,7 @@ const (
 	eventRetention = 5 * time.Minute
 
 	// userCachePrefix and userCacheTTL are where and for how long the
-	// signed-in user of GET /v1/auth/me is cached. The time is also how long
+	// signed-in user of GET /v1/auth/user is cached. The time is also how long
 	// a change the cache was not told about stays hidden.
 	userCachePrefix = redisKeyPrefix + ":account.user"
 	userCacheTTL    = 5 * time.Minute

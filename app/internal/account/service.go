@@ -48,8 +48,9 @@ type Service struct {
 // Option configures a Service.
 type Option func(*Service)
 
-// WithUserCache makes Me answer from cache, which every client asks on each
-// page it loads. The cached copy never holds the password's hash.
+// WithUserCache makes Me answer from cache: it is what a client asks first
+// on every page. The password's hash is never in the cached copy, since User
+// does not serialize it.
 func WithUserCache(cache *redis.Cache[user.User]) Option {
 	return func(s *Service) { s.userCache = cache }
 }
@@ -188,6 +189,7 @@ func (s *Service) Me(ctx context.Context, userID int64) (*user.User, error) {
 		if err != nil {
 			return user.User{}, err
 		}
+		// Not serialized, so a cached answer never has it: nor does this one.
 		found.Password = ""
 		return *found, nil
 	}
@@ -210,8 +212,9 @@ func (s *Service) Me(ctx context.Context, userID int64) (*user.User, error) {
 func userCacheKey(userID int64) string { return strconv.FormatInt(userID, 10) }
 
 // forgetUser drops the cached copy of a user whose row was just written,
-// once that write is committed. Dropped any earlier, a request in between
-// would cache the old row again, for the cache's whole lifetime.
+// once that write is committed. Dropped any earlier, any request in between
+// would cache the old row again. A request that read the old row just before
+// the commit can still store it after this: the cache's lifetime bounds that.
 func (s *Service) forgetUser(ctx context.Context, userID int64) {
 	if s.userCache == nil {
 		return

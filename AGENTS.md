@@ -194,7 +194,7 @@ The transaction travels in that `ctx`: every repository called with it joins the
 
 A call made with any other context, the outer `ctx` or `context.Background()`, runs outside the transaction and is not rolled back with it.
 
-What must happen only if the write stays, and can be lost (dropping a cache entry, telling other replicas), goes in `postgres.AfterCommit(ctx, fn)`. `fn` runs once the outermost transaction has committed and never after a rollback; with no transaction in `ctx` it runs at once, so the method that writes registers it without knowing who called. Its failure is logged and changes nothing. What must not be lost is `Enqueue` or `Publish`, inside the transaction.
+What must happen only if the write stays, and can be lost (dropping a cache entry, telling other replicas), goes in `postgres.AfterCommit(ctx, fn)`. `fn` runs once the outermost transaction has committed and never after a rollback; with no transaction in `ctx` it runs at once, so the method that writes registers it without knowing who called. Its failure is logged and changes nothing, and its context is not canceled with the request. What must not be lost is `Enqueue` or `Publish`, inside the transaction.
 
 ### Add a background job
 
@@ -263,7 +263,7 @@ To send one: `signer.NewRequest(ctx, url, id, body)` and an `httpclient.Client`,
 
 Both need Redis (`c.RedisClient`, nil when `REDIS_URL` is empty), so the feature works without it: the cache is skipped and the message has no other replica to reach.
 
-- **Cache:** one `redis.NewCache[T](client, logger, "<feature>.<what>", ttl)` per kind of value, built in `container.go`. Read with `cache.Remember(ctx, key, load)` in the service. Where the source changes, drop the entry once the write is committed: `postgres.AfterCommit(ctx, func(ctx context.Context) error { return cache.Delete(ctx, key) })`, next to the write (see `forgetUser` in `account/service.go`). A `Delete` made inside the transaction lets a reader cache the old value again before the commit. Nothing lives only in a cache.
+- **Cache:** one `redis.NewCache[T](client, logger, "<feature>.<what>", ttl)` per kind of value, built in `container.go`. Read with `cache.Remember(ctx, key, load)` in the service. Where the source changes, drop the entry once the write is committed: `postgres.AfterCommit(ctx, func(ctx context.Context) error { return cache.Delete(ctx, key) })`, next to the write (see `forgetUser` in `account/service.go`). A `Delete` made inside the transaction lets a reader cache the old value again before the commit, and a `Remember` inside one caches a value that may roll back: read through the cache outside transactions. Nothing lives only in a cache.
 - **Tell every replica:** `redis.Publish(ctx, client, channel, message)`, and a `redis.Subscribe(client, logger, channel, handle)` given to `lifecycle.WithServer` in `app.go`. A replica that is not connected at that moment never gets the message: use it for what can be lost, such as dropping an entry of a cache the process holds. A fact that must not be lost is an event (`tx.Publish`).
 
 ### Send an email

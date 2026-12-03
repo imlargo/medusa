@@ -15,23 +15,40 @@ type txKey struct{}
 // txScope is one Transact call: its transaction or savepoint, and the work
 // waiting for the outermost commit.
 type txScope struct {
-	tx pgx.Tx
+	tx     pgx.Tx
+	parent *txScope // nil for the outermost transaction
 
-	// mu guards afterCommit: a transaction is used by one goroutine at a
+	// mu guards what follows: a transaction is used by one goroutine at a
 	// time, but nothing stops two from registering work.
 	mu          sync.Mutex
+	state       txState
 	afterCommit []func(ctx context.Context) error
 }
 
-func (s *txScope) add(fns ...func(ctx context.Context) error) {
+type txState int
+
+const (
+	txOpen txState = iota
+	txCommitted
+	txRolledBack
+)
+
+// register takes fn if the scope is still open, and otherwise reports how
+// it ended.
+func (s *txScope) register(fn func(ctx context.Context) error) txState {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.afterCommit = append(s.afterCommit, fns...)
+	if s.state == txOpen {
+		s.afterCommit = append(s.afterCommit, fn)
+	}
+	return s.state
 }
 
-func (s *txScope) take() []func(ctx context.Context) error {
+// end closes the scope and returns the work it held.
+func (s *txScope) end(state txState) []func(ctx context.Context) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.state = state
 	fns := s.afterCommit
 	s.afterCommit = nil
 	return fns
@@ -62,25 +79,24 @@ func (s *txScope) take() []func(ctx context.Context) error {
 // Work registered with [AfterCommit] runs before Transact returns, once the
 // outermost transaction has committed.
 func Transact(ctx context.Context, conn Conn, fn func(ctx context.Context) error) error {
-	parent, nested := ctx.Value(txKey{}).(*txScope)
-	scope := &txScope{}
+	parent, _ := ctx.Value(txKey{}).(*txScope)
+	scope := &txScope{parent: parent}
 
 	err := pgx.BeginFunc(ctx, ConnFrom(ctx, conn), func(tx pgx.Tx) error {
 		scope.tx = tx
 		return fn(context.WithValue(ctx, txKey{}, scope))
 	})
 	if err != nil {
+		scope.end(txRolledBack)
 		return fmt.Errorf("transaction: %w", err)
 	}
 
-	// A savepoint that held hands its work to the transaction around it,
-	// which may still roll back.
-	if nested {
-		parent.add(scope.take()...)
-		return nil
-	}
-	for _, after := range scope.take() {
-		runAfterCommit(ctx, after)
+	// The context fn had still carries the scope, and a closure may have
+	// kept it: from here on work registered with it follows the outcome.
+	for _, after := range scope.end(txCommitted) {
+		// A savepoint that held hands its work to the transaction around
+		// it, which may still roll back.
+		AfterCommit(ctx, after)
 	}
 	return nil
 }
@@ -110,26 +126,41 @@ func ConnFrom(ctx context.Context, fallback Conn) Conn {
 // dropped if its savepoint, or any transaction around it, rolls back. With a
 // context that carries no transaction the write before it is already
 // committed, so fn runs at once: a method can call AfterCommit without
-// knowing whether its caller opened a transaction.
+// knowing whether its caller opened a transaction. Only a transaction opened
+// by Transact counts. One opened with pgx.BeginFunc is not in the context:
+// fn would run at once, before its commit.
 //
-// fn receives the context the outermost Transact was called with, which
-// carries no transaction and may already be canceled. Functions run in the
-// order they were registered, before Transact returns.
+// Functions run in the order they were registered, before Transact returns.
+// Each receives a context with the values of the one Transact was called
+// with (the request ID, the trace) and no transaction. It has no deadline
+// and is not canceled when the caller's is: the write is committed whether
+// or not the caller is still waiting, so fn bounds its own work.
 //
 // The transaction is committed by then and nothing can undo it, so an error
 // or a panic of fn is logged through [slog.Default] and Transact still
-// returns nil. A process that dies right after the commit never runs fn.
-// Work that must not be lost is a job or an event written inside the
-// transaction, not this.
+// returns nil. fn does not run when the process dies right after the commit,
+// or when the commit's answer is lost with the connection and Transact
+// returns an error for a transaction that did commit. Work that must not be
+// lost is a job or an event written inside the transaction, not this.
 func AfterCommit(ctx context.Context, fn func(ctx context.Context) error) {
-	if scope, ok := ctx.Value(txKey{}).(*txScope); ok {
-		scope.add(fn)
-		return
+	scope, _ := ctx.Value(txKey{}).(*txScope)
+	for ; scope != nil; scope = scope.parent {
+		switch scope.register(fn) {
+		case txOpen, txRolledBack:
+			// Waiting for the commit, or dropped with what was rolled back.
+			return
+		case txCommitted:
+			// A context kept past its Transact call: the work has the fate
+			// of the transaction around that one, if there is one.
+		}
 	}
 	runAfterCommit(ctx, fn)
 }
 
 func runAfterCommit(ctx context.Context, fn func(ctx context.Context) error) {
+	// No transaction, which is over if there was one, and no cancellation.
+	ctx = context.WithoutCancel(context.WithValue(ctx, txKey{}, nil))
+
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			slog.Default().ErrorContext(ctx, "postgres: work after a commit panicked",

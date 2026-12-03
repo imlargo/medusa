@@ -6,7 +6,7 @@ All notable changes to `github.com/imlargo/medusa/postgres`. The format follows 
 
 ### Added
 
-- `AfterCommit(ctx, fn)`: `fn` runs once the transaction `ctx` carries has committed, and never after a rollback. Inside nested `Transact` calls it waits for the outermost commit and is dropped with its savepoint; with no transaction it runs at once. An error or a panic of `fn` is logged through `slog.Default()` and does not change what `Transact` returns. It is for work that can be lost, such as dropping a cache entry: work that cannot is still a job or an event enqueued inside the transaction.
+- `AfterCommit(ctx, fn)`: `fn` runs once the transaction `ctx` carries has committed, and never after a rollback. Inside nested `Transact` calls it waits for the outermost commit and is dropped with its savepoint; with no transaction it runs at once. `fn` gets a context with the caller's values and without its cancellation. An error or a panic of `fn` is logged through `slog.Default()` and does not change what `Transact` returns. It is for work that can be lost, such as dropping a cache entry: work that cannot is still a job or an event enqueued inside the transaction.
 
 ## [0.7.0] - 2026-11-30
 
