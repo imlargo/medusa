@@ -11,6 +11,7 @@ package org
 import (
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -109,11 +110,13 @@ type Member struct {
 // MaxNameLength is the longest name of an organization, in characters.
 const MaxNameLength = 80
 
-// NormalizeName is the name as it is stored: without the space around it.
-// A name that is then empty is ErrNameRequired, and one longer than
-// MaxNameLength is ErrNameTooLong.
+// NormalizeName is the name as it is stored: on one line, without the
+// space around it, and with one space where it had several or a control
+// character. A name goes into the subject of a mail. A name that is then
+// empty is ErrNameRequired, and one longer than MaxNameLength is
+// ErrNameTooLong.
 func NormalizeName(name string) (string, error) {
-	name = strings.TrimSpace(name)
+	name = strings.Join(strings.FieldsFunc(name, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }), " ")
 	if name == "" {
 		return "", ErrNameRequired
 	}

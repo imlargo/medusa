@@ -73,7 +73,8 @@ func (s *Service) Invite(ctx context.Context, id, actorID int64, email string, r
 		if member {
 			return ErrAlreadyMember
 		}
-		waiting, err := s.orgs.CountInvitations(ctx, id)
+		// Inviting an address again takes no new place.
+		waiting, err := s.orgs.CountOtherInvitations(ctx, id, email)
 		if err != nil {
 			return err
 		}
@@ -134,9 +135,13 @@ func (s *Service) IssueInvitation(ctx context.Context, invitationID int64) (*Inv
 // organization as they now see it. The token is
 // auth.ErrInvalidOneTimeToken when it is unknown, used, revoked or
 // expired. An account with another address is
-// ErrInvitationForAnotherAddress, and the link keeps working: the token
-// proves the mailbox, and the membership is for the account of that
-// mailbox.
+// ErrInvitationForAnotherAddress, and one that has not verified the
+// address is ErrAddressNotVerified. The link keeps working after both.
+//
+// The link alone does not prove who holds it: mail is forwarded. The
+// membership is for whoever proved the mailbox to the account, and
+// registering an address proves nothing, so an account made with the
+// invited address by someone who only has the link joins nothing.
 func (s *Service) Accept(ctx context.Context, userID int64, token string) (*Organization, error) {
 	var joined *Organization
 	err := s.store.WithTx(ctx, func(ctx context.Context) error {
@@ -144,18 +149,24 @@ func (s *Service) Accept(ctx context.Context, userID int64, token string) (*Orga
 		if err != nil {
 			return err
 		}
-		email, err := s.orgs.EmailOf(ctx, userID)
+		email, verified, err := s.orgs.AddressOf(ctx, userID)
 		if err != nil && !errors.Is(err, ErrMemberNotFound) {
 			return err
 		}
 		if email != invitation.Email {
 			return ErrInvitationForAnotherAddress
 		}
+		if !verified {
+			return ErrAddressNotVerified
+		}
 
 		// No lock of the organization: a new member takes no owner away, and
 		// an address has one invitation, whose token this transaction
-		// holds. A member already, by another way: the invitation is
-		// answered and the role stays what it is.
+		// holds. Service.Delete removes the invitations before the
+		// organization for this: it then waits here for the invitation and
+		// not for the organization, which the new membership references.
+		// A member already, by another way: the invitation is answered and
+		// the role stays what it is.
 		_, err = s.orgs.Role(ctx, invitation.OrganizationID, userID)
 		switch {
 		case errors.Is(err, ErrMemberNotFound):

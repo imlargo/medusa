@@ -230,9 +230,10 @@ func (r *Repository) Invitations(ctx context.Context, id, after int64, limit int
 	return invitations, nil
 }
 
-// CountInvitations returns how many invitations of the organization wait.
-func (r *Repository) CountInvitations(ctx context.Context, id int64) (int64, error) {
-	count, err := r.queries(ctx).CountInvitations(ctx, id)
+// CountOtherInvitations returns how many invitations of the organization
+// wait for an address other than email.
+func (r *Repository) CountOtherInvitations(ctx context.Context, id int64, email string) (int64, error) {
+	count, err := r.queries(ctx).CountOtherInvitations(ctx, db.CountOtherInvitationsParams{OrganizationID: id, Email: email})
 	if err != nil {
 		return 0, classify("count invitations", err, ErrInvitationNotFound)
 	}
@@ -256,6 +257,14 @@ func (r *Repository) RevokeInvitation(ctx context.Context, id, invitationID int6
 func (r *Repository) DeleteInvitation(ctx context.Context, invitationID int64) error {
 	if _, err := r.queries(ctx).DeleteInvitation(ctx, invitationID); err != nil {
 		return classify("delete invitation", err, ErrInvitationNotFound)
+	}
+	return nil
+}
+
+// DeleteInvitations removes every invitation of the organization.
+func (r *Repository) DeleteInvitations(ctx context.Context, id int64) error {
+	if err := r.queries(ctx).DeleteInvitationsOfOrganization(ctx, id); err != nil {
+		return classify("delete the invitations of an organization", err, ErrInvitationNotFound)
 	}
 	return nil
 }
@@ -289,14 +298,14 @@ func (r *Repository) Name(ctx context.Context, id int64) (string, error) {
 	return name, nil
 }
 
-// EmailOf returns the address of a user, and ErrMemberNotFound when there
-// is no such user.
-func (r *Repository) EmailOf(ctx context.Context, userID int64) (string, error) {
-	email, err := r.queries(ctx).GetUserEmail(ctx, userID)
+// AddressOf returns the address of a user and whether the user verified
+// it. It is ErrMemberNotFound when there is no such user.
+func (r *Repository) AddressOf(ctx context.Context, userID int64) (email string, verified bool, err error) {
+	row, err := r.queries(ctx).GetUserAddress(ctx, userID)
 	if err != nil {
-		return "", classify("get the email of a user", err, ErrMemberNotFound)
+		return "", false, classify("get the address of a user", err, ErrMemberNotFound)
 	}
-	return email, nil
+	return row.Email, row.EmailVerifiedAt.Valid, nil
 }
 
 // invitationTokens is the auth.OneTimeTokenStore of the links of
@@ -309,20 +318,23 @@ type invitationTokens struct {
 var _ auth.OneTimeTokenStore = invitationTokens{}
 
 // Replace stores token as the link of its invitation, in the place of the
-// one before. An invitation that is gone gets none, without an error: the
-// link would open nothing.
+// one before. It is ErrInvitationNotFound for an invitation that is gone:
+// nothing was stored, and a link mailed with the token would open nothing.
 func (s invitationTokens) Replace(ctx context.Context, token auth.OneTimeToken) error {
 	invitationID, err := strconv.ParseInt(token.Subject, 10, 64)
 	if err != nil {
 		return fmt.Errorf("replace invitation token: subject %q is not an invitation ID", token.Subject)
 	}
-	_, err = s.r.queries(ctx).SetInvitationToken(ctx, db.SetInvitationTokenParams{
+	stored, err := s.r.queries(ctx).SetInvitationToken(ctx, db.SetInvitationTokenParams{
 		ID:             invitationID,
 		TokenHash:      pgtype.Text{String: token.Hash, Valid: true},
 		TokenExpiresAt: pgtype.Timestamptz{Time: token.ExpiresAt, Valid: true},
 	})
 	if err != nil {
 		return fmt.Errorf("replace invitation token: %w", err)
+	}
+	if stored == 0 {
+		return ErrInvitationNotFound
 	}
 	return nil
 }

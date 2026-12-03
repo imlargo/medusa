@@ -133,8 +133,6 @@ var ProviderLinked = mail.Template[ProviderLinkedData]{
 	Sample: ProviderLinkedData{Email: "ada@example.com", Provider: "google"},
 }
 
-// declared lists every message. A template file that none of them names
-// keeps the app from starting.
 // InvitationData is what the invitation to an organization says.
 type InvitationData struct {
 	// Organization is the name of the organization.
@@ -154,6 +152,8 @@ var Invitation = mail.Template[InvitationData]{
 	Sample: InvitationData{Organization: "Analytical Engines", Role: "member", Link: "https://app.example.com/invitation#token=EXAMPLETOKENEXAMPLETOKEN23", Days: 7},
 }
 
+// declared lists every message. A template file that none of them names
+// keeps the app from starting.
 var declared = []mail.Declaration{
 	Welcome,
 	VerifyEmail,

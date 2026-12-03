@@ -22,6 +22,8 @@ CREATE TABLE invitations (
 
 CREATE UNIQUE INDEX invitations_token_hash ON invitations (token_hash);
 CREATE INDEX invitations_expires_at ON invitations (expires_at);
+-- For the SET NULL of a user who is deleted.
+CREATE INDEX invitations_invited_by ON invitations (invited_by);
 
 -- +goose Down
 DROP TABLE invitations;

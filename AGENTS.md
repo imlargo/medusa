@@ -414,7 +414,7 @@ Mail is sent from a job or a subscriber, never from a request: an SMTP server ta
    - `templates/receipt.html`, with what goes inside the layout. Optional: a message without it is text only.
    - In `mails.go`, the data the template reads and its declaration, added to `declared`:
      `var Receipt = mail.Template[ReceiptData]{Name: "receipt", Sample: ReceiptData{Total: "12.00 USD"}}`. Fill every field of the sample: it is what the template is checked with and what the preview shows.
-3. In the handler of the job, render it and send it: `msg, err := mails.Receipt.Render(templates, mails.ReceiptData{...})`, then `msg.To = []string{u.Email}` and `sender.Send(ctx, msg)`. `From` defaults to `MAIL_FROM`. A render that fails is returned in `queue.Permanent`: the same data fails the same way.
+3. In the handler of the job, render it and send it: `msg, err := mails.Receipt.Render(templates, mails.ReceiptData{...})`, then `msg.To = []string{u.Email}` and `sender.Send(ctx, msg)`. The kind of the job takes `Concurrency: mails.Concurrency`, so every job that sends mail shares the limit of the mail server. `From` defaults to `MAIL_FROM`. A render that fails is returned in `queue.Permanent`: the same data fails the same way.
 4. Return the error of the send, wrapped with `queue.Permanent` when `mail.IsPermanent(err)` says no retry can help (see `account.Welcome`).
 5. Test the handler with a `mailtest.Sender`: assert on `outbox.Sent().To(address).Subject(subject)`, and use `outbox.FailWith(err)` for a server that is down (see `account/jobs_test.go`).
 

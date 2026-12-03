@@ -505,8 +505,8 @@ func registerInvitationRoutes(g apiGroups, c *Container) {
 	// The answers are outside any organization: the token names it.
 	api.Post(g.protected, "/invitations/accept", h.Accept,
 		api.Summary("Accept an invitation"),
-		api.Description("Makes the caller a member of the organization that invited their address, with the token of the link mailed to it. The caller's account has that address: someone invited before they had an account creates one with it first. An account with another address is refused, and the link keeps working."),
-		api.Errors(auth.ErrInvalidToken, auth.ErrInvalidOneTimeToken, org.ErrInvitationForAnotherAddress),
+		api.Description("Makes the caller a member of the organization that invited their address, with the token of the link mailed to it. The caller's account has that address: someone invited before they had an account creates one with it first. An account with another address is refused, and so is one that has not verified the address: the link keeps working after both."),
+		api.Errors(auth.ErrInvalidToken, auth.ErrInvalidOneTimeToken, org.ErrInvitationForAnotherAddress, org.ErrAddressNotVerified, org.ErrAlreadyMember),
 	)
 	// Public: whoever has the link may say no, with or without an account.
 	api.Post(g.public, "/invitations/decline", h.Decline,

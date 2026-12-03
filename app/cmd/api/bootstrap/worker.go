@@ -163,13 +163,13 @@ func registerJobs(worker *queue.Worker, jobs *queue.Client, c *Container) {
 	account.KindEmailChange.Register(worker, account.SendEmailChange(c.Services.Account, c.Mail, c.MailTemplates, c.Config.Mail.FrontendURL+changeEmailPath))
 	account.KindPasswordReset.Register(worker, account.SendPasswordReset(c.Services.Account, c.Mail, c.MailTemplates, c.Config.Mail.FrontendURL+passwordResetPath))
 
+	org.KindInvitation.Register(worker, org.SendInvitation(c.Services.Org, c.Mail, c.MailTemplates, c.Config.Mail.FrontendURL+invitationPath))
+	org.KindPurgeInvitations.Register(worker, org.PurgeInvitations(c.Services.Org))
+
 	// Daily, at a quiet hour. With CatchUp a deploy at that minute delays the
 	// run instead of skipping it. Not coalesced: the job runs in steps, and
 	// a run that skips the steps an earlier attempt finished must not stand
 	// in for the job of another day.
-	org.KindInvitation.Register(worker, org.SendInvitation(c.Services.Org, c.Mail, c.MailTemplates, c.Config.Mail.FrontendURL+invitationPath))
-	org.KindPurgeInvitations.Register(worker, org.PurgeInvitations(c.Services.Org))
-
 	account.KindPurgeSessions.Register(worker, account.PurgeSessions(c.Services.Account))
 	// At night where the deployment's users are (SCHEDULE_TIME_ZONE).
 	night := queue.TimeZone(c.Config.Runtime.ScheduleZone)

@@ -11,14 +11,21 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-const countInvitations = `-- name: CountInvitations :one
+const countOtherInvitations = `-- name: CountOtherInvitations :one
 SELECT count(*)
 FROM invitations
-WHERE organization_id = $1 AND expires_at > now()
+WHERE organization_id = $1 AND email <> $2 AND expires_at > now()
 `
 
-func (q *Queries) CountInvitations(ctx context.Context, organizationID int64) (int64, error) {
-	row := q.db.QueryRow(ctx, countInvitations, organizationID)
+type CountOtherInvitationsParams struct {
+	OrganizationID int64
+	Email          string
+}
+
+// The invitations that wait for other addresses: inviting an address again
+// adds none.
+func (q *Queries) CountOtherInvitations(ctx context.Context, arg CountOtherInvitationsParams) (int64, error) {
+	row := q.db.QueryRow(ctx, countOtherInvitations, arg.OrganizationID, arg.Email)
 	var count int64
 	err := row.Scan(&count)
 	return count, err
@@ -51,6 +58,16 @@ func (q *Queries) DeleteInvitation(ctx context.Context, id int64) (int64, error)
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const deleteInvitationsOfOrganization = `-- name: DeleteInvitationsOfOrganization :exec
+DELETE FROM invitations
+WHERE organization_id = $1
+`
+
+func (q *Queries) DeleteInvitationsOfOrganization(ctx context.Context, organizationID int64) error {
+	_, err := q.db.Exec(ctx, deleteInvitationsOfOrganization, organizationID)
+	return err
 }
 
 const getInvitation = `-- name: GetInvitation :one
@@ -99,17 +116,22 @@ func (q *Queries) GetOrganizationName(ctx context.Context, id int64) (string, er
 	return name, err
 }
 
-const getUserEmail = `-- name: GetUserEmail :one
-SELECT email
+const getUserAddress = `-- name: GetUserAddress :one
+SELECT email, email_verified_at
 FROM users
 WHERE id = $1
 `
 
-func (q *Queries) GetUserEmail(ctx context.Context, id int64) (string, error) {
-	row := q.db.QueryRow(ctx, getUserEmail, id)
-	var email string
-	err := row.Scan(&email)
-	return email, err
+type GetUserAddressRow struct {
+	Email           string
+	EmailVerifiedAt pgtype.Timestamptz
+}
+
+func (q *Queries) GetUserAddress(ctx context.Context, id int64) (GetUserAddressRow, error) {
+	row := q.db.QueryRow(ctx, getUserAddress, id)
+	var i GetUserAddressRow
+	err := row.Scan(&i.Email, &i.EmailVerifiedAt)
+	return i, err
 }
 
 const isMemberByEmail = `-- name: IsMemberByEmail :one
@@ -283,8 +305,8 @@ type UpsertInvitationRow struct {
 }
 
 // An address has one invitation per organization: inviting it again
-// replaces the role and the expiry, and the link mailed before stops
-// working.
+// starts it over, with the new role, inviter and expiry, and the link
+// mailed before stops working.
 func (q *Queries) UpsertInvitation(ctx context.Context, arg UpsertInvitationParams) (UpsertInvitationRow, error) {
 	row := q.db.QueryRow(ctx, upsertInvitation,
 		arg.OrganizationID,

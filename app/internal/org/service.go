@@ -95,7 +95,16 @@ func (s *Service) Rename(ctx context.Context, id, userID int64, name string) (*O
 // the route's to say, from the role read when the request came in: unlike
 // a change of members, nothing here depends on a role staying what it was.
 func (s *Service) Delete(ctx context.Context, id int64) error {
-	return s.orgs.Delete(ctx, id)
+	// The invitations first, and not by the cascade: an accept holds its
+	// invitation and then needs the organization for the membership, so a
+	// delete that held the organization and waited for the invitation
+	// would meet it in a deadlock.
+	return s.changeMembers(ctx, id, func(ctx context.Context) error {
+		if err := s.orgs.DeleteInvitations(ctx, id); err != nil {
+			return err
+		}
+		return s.orgs.Delete(ctx, id)
+	})
 }
 
 // Members returns up to limit members of the organization, by user ID,

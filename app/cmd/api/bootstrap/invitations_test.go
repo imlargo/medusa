@@ -33,17 +33,26 @@ func TestInvitationRoutes(t *testing.T) {
 	})
 	router := newRouter(container)
 
-	signedIn := func(email string) (int64, string) {
+	account := func(email string, verified bool) (int64, string) {
 		t.Helper()
 		created, err := user.NewRepository(pool).Create(t.Context(), email, "hash")
 		if err != nil {
 			t.Fatalf("create %s: %v", email, err)
+		}
+		if verified {
+			if err := user.NewRepository(pool).MarkEmailVerified(t.Context(), created.ID); err != nil {
+				t.Fatalf("verify %s: %v", email, err)
+			}
 		}
 		access, err := container.JWT.Sign(created.ID, time.Now().Add(time.Minute))
 		if err != nil {
 			t.Fatalf("sign a token: %v", err)
 		}
 		return created.ID, access
+	}
+	signedIn := func(email string) (int64, string) {
+		t.Helper()
+		return account(email, true)
 	}
 	send := func(method, path, body, access string) (int, map[string]any) {
 		t.Helper()
@@ -128,6 +137,13 @@ func TestInvitationRoutes(t *testing.T) {
 	}
 	status, body = send(http.MethodPost, "/v1/invitations/accept", answer(token), grace)
 	refused("accept a second time", status, body, http.StatusBadRequest, auth.ErrInvalidOneTimeToken.Code())
+
+	// An account made with the invited address proves nothing until the
+	// address is verified.
+	_, invited = send(http.MethodPost, invitations, `{"email":"judy@example.com","role":"member"}`, ada)
+	_, judy := account("judy@example.com", false)
+	status, body = send(http.MethodPost, "/v1/invitations/accept", answer(link(invited)), judy)
+	refused("accept with an address that is not verified", status, body, http.StatusForbidden, org.ErrAddressNotVerified.Code())
 
 	// Declining needs only the link.
 	_, invited = send(http.MethodPost, invitations, `{"email":"heidi@example.com","role":"admin"}`, ada)

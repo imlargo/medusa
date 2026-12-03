@@ -15,6 +15,7 @@ import (
 	"github.com/imlargo/medusa/app/internal/database/migrations"
 	"github.com/imlargo/medusa/app/internal/identity"
 	"github.com/imlargo/medusa/app/internal/mails"
+	"github.com/imlargo/medusa/app/internal/org"
 	"github.com/imlargo/medusa/app/internal/session"
 	"github.com/imlargo/medusa/app/internal/store"
 	"github.com/imlargo/medusa/app/internal/token"
@@ -63,6 +64,10 @@ func TestEveryMailJobSharesTheMailServersLimit(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	if err := shared.Enqueue(t.Context(), org.KindInvitation, org.InvitationJob{InvitationID: 1}); err != nil {
+		t.Fatal(err)
+	}
+
 	var limited, unlimited int
 	err = pool.QueryRow(t.Context(), `
 		SELECT count(*) FILTER (WHERE concurrency_key = $1 AND concurrency_limit = $2),
@@ -72,7 +77,7 @@ func TestEveryMailJobSharesTheMailServersLimit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if limited != 5 || unlimited != 0 {
-		t.Errorf("%d waiting jobs share the mail limit and %d do not, want all 5: two subscribers and three kinds", limited, unlimited)
+	if limited != 6 || unlimited != 0 {
+		t.Errorf("%d waiting jobs share the mail limit and %d do not, want all 6: two subscribers and four kinds", limited, unlimited)
 	}
 }
