@@ -182,6 +182,74 @@ jobs:
           done
           exit $status
 
+  # A migration can be correct and still stop production: an index built
+  # without CONCURRENTLY, a constraint validated in place or a column
+  # rewritten holds a lock that every request on the table waits behind.
+  # squawk reads the migrations this branch adds and fails on those. The ones
+  # already on the base are not read, and the job fails when one of them is
+  # edited, renamed or removed: an applied migration is never changed.
+  squawk:
+    name: migration lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: New migrations take no lock that stops the app
+        env:
+          BEFORE: ${{ github.event.before }}
+          SQUAWK_VERSION: v2.74.0
+          SQUAWK_SHA256: 62e2df12169cfdc77bb5f151261cdce419db9b72c49816d6fbcc421314bf1083
+        run: |
+          # A branch is compared with main; a push to main with what main was.
+          if [ "$GITHUB_REF_NAME" = "main" ]; then base="$BEFORE"; else base="origin/main"; fi
+          if ! git cat-file -e "$base^{commit}" 2>/dev/null; then
+            echo "no base commit to compare with"
+            exit 0
+          fi
+
+          set -o pipefail
+          from="$(git merge-base "$base" HEAD)"
+
+          # A migration on the base may be applied somewhere: goose would
+          # not run an edited one again, and nothing here would read it.
+          git -c core.quotePath=false diff --no-renames --name-only --diff-filter=MD "$from" HEAD > "$RUNNER_TEMP/changed.txt"
+          if grep -E '/migrations/[^/]+\.sql$' "$RUNNER_TEMP/changed.txt"; then
+            echo "::error::a migration that is on the base was edited, renamed or removed (listed above). Leave it as it is and add a new migration"
+            exit 1
+          fi
+
+          git -c core.quotePath=false diff --no-renames --name-only --diff-filter=A "$from" HEAD > "$RUNNER_TEMP/added.txt"
+          if ! grep -E '/migrations/[^/]+\.sql$' "$RUNNER_TEMP/added.txt" > "$RUNNER_TEMP/migrations.txt"; then
+            echo "no new migration"
+            exit 0
+          fi
+
+          curl --fail --silent --show-error --location --output "$RUNNER_TEMP/squawk" \
+            "https://github.com/sbdchd/squawk/releases/download/$SQUAWK_VERSION/squawk-linux-x64"
+          echo "$SQUAWK_SHA256  $RUNNER_TEMP/squawk" | sha256sum --check --quiet
+          chmod +x "$RUNNER_TEMP/squawk"
+
+          status=0
+          while IFS= read -r file; do
+            # Only what a deploy runs: the Up section, which goose puts
+            # first. A file goose runs outside a transaction says so to
+            # goose, and here the same line says it to squawk; replaced in
+            # place, so the line numbers squawk reports are the file's.
+            # goose reads its annotations in any case, so this does too.
+            if ! awk 'tolower($0) ~ /^-- \+goose down/ { exit } { print }' "$file" \
+              | sed 's/^-- +goose NO TRANSACTION.*/-- squawk-disable-assume-in-transaction/I' \
+              | "$RUNNER_TEMP/squawk" --stdin-filepath "$file"; then
+              status=1
+            fi
+          done < "$RUNNER_TEMP/migrations.txt"
+
+          if [ "$status" -ne 0 ]; then
+            echo "::error::squawk refused a new migration (above). AGENTS.md, 'Change a table the app is using', has the form that passes for each kind of change"
+          fi
+          exit "$status"
+
   # The OpenAPI document is built from the routes and is not in the repo, so
   # a field renamed or a route dropped shows in no diff. This builds the
   # document of the branch and of the commit it left main at, and fails on a
@@ -298,7 +366,7 @@ jobs:
   # matrices never needs a settings change.
   ci:
     if: always()
-    needs: [test, lint, vulncheck, docker, migrations, contract]
+    needs: [test, lint, vulncheck, docker, migrations, squawk, contract]
     runs-on: ubuntu-latest
     steps:
       - name: Every job passed
