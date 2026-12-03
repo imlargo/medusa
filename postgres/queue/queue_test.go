@@ -106,8 +106,7 @@ func TestInstallIsIdempotent(t *testing.T) {
 }
 
 // Install changes the table under a lock every claim would wait behind. It
-// gives up, with nothing changed, when a transaction holds the table for
-// longer than its timeout.
+// gives up when a transaction holds the table for longer than its timeout.
 func TestInstallGivesUpBehindATransactionThatHoldsTheTable(t *testing.T) {
 	t.Parallel()
 	c, pool := newClient(t)
