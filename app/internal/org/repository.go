@@ -87,7 +87,8 @@ func (r *Repository) Rename(ctx context.Context, id int64, name string) error {
 	return nil
 }
 
-// Delete removes the organization and its memberships.
+// Delete removes the organization, and by the cascade its memberships and
+// what is left of its invitations.
 func (r *Repository) Delete(ctx context.Context, id int64) error {
 	deleted, err := r.queries(ctx).DeleteOrganization(ctx, id)
 	if err != nil {
