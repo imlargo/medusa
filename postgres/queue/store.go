@@ -61,17 +61,6 @@ const (
 	claimOfKind = claimHead + `kind = $1 AND status = 'queued'` + claimTail
 )
 
-// claim takes up to limit due jobs of queue for owner, and returns the ones
-// to run. held is how many more it took and handed back, because their
-// concurrency key was full after all.
-func (c *Client) claim(ctx context.Context, queue string, limit int, owner string, lease time.Duration) (run []*Job, held int, err error) {
-	claimed, err := c.claimWith(ctx, claimDue, queue, limit, owner, lease)
-	if err != nil {
-		return nil, 0, err
-	}
-	return c.admit(ctx, claimed)
-}
-
 // concurrencyLocks is the first key of the advisory locks that admissions
 // take, one per concurrency key: the second is the hash of the key. The
 // locks with two keys are apart from the ones with a single 64-bit key,
@@ -79,7 +68,9 @@ func (c *Client) claim(ctx context.Context, queue string, limit int, owner strin
 const concurrencyLocks = 0x6d6a6f62
 
 // admit decides which of the claimed jobs with a concurrency key run, and
-// hands the others back to the queue as if they had not been claimed.
+// hands the others back to the queue as if they had not been claimed. held
+// is how many it handed back because their key was full after all. A job
+// without a key is returned as it came.
 //
 // The claim leaves out a key that is full, but it counts in the snapshot of
 // its statement: two workers that claim at once both see the last place
@@ -100,9 +91,26 @@ func (c *Client) admit(ctx context.Context, claimed []*Job) (run []*Job, held in
 		return claimed, 0, nil
 	}
 
+	// A worker that froze in the middle of an admission holds the locks of
+	// its keys for as long as its connection lives. The others give up
+	// waiting for it and hand their jobs back, here and in the database.
+	admitCtx, cancelAdmit := context.WithTimeout(ctx, writeTimeout)
+	defer cancelAdmit()
+
 	admitted := make(map[int64]bool, len(keys))
-	err = postgres.Transact(ctx, c.conn, func(ctx context.Context) error {
+	err = postgres.Transact(admitCtx, c.conn, func(ctx context.Context) error {
 		conn := postgres.ConnFrom(ctx, c.conn)
+
+		// The count below is exact because its statement starts after the
+		// locks are held. Under REPEATABLE READ, which a role or a database
+		// can make the default, the whole transaction would count in a
+		// snapshot older than the locks.
+		if _, err := conn.Exec(ctx, "SET TRANSACTION ISOLATION LEVEL READ COMMITTED"); err != nil {
+			return fmt.Errorf("set the isolation of the admission: %w", err)
+		}
+		if _, err := conn.Exec(ctx, "SET LOCAL lock_timeout = '5s'"); err != nil {
+			return fmt.Errorf("bound the wait for the concurrency keys: %w", err)
+		}
 
 		// In the order of the hashes, so that two admissions with the same
 		// keys never wait for each other.
@@ -142,7 +150,7 @@ func (c *Client) admit(ctx context.Context, claimed []*Job) (run []*Job, held in
 	if err != nil {
 		// Nothing was admitted. The jobs with a key would hold their places
 		// until their leases expire, and pay an attempt for it: give them
-		// back, also when it is the worker that is stopping.
+		// back where they were, also when it is the worker that is stopping.
 		releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), writeTimeout)
 		defer cancel()
 		for _, job := range claimed {
@@ -150,7 +158,7 @@ func (c *Client) admit(ctx context.Context, claimed []*Job) (run []*Job, held in
 				run = append(run, job)
 				continue
 			}
-			if _, releaseErr := c.release(releaseCtx, job, 0); releaseErr != nil {
+			if releaseErr := handBack(releaseCtx, c.conn, job); releaseErr != nil {
 				err = errors.Join(err, releaseErr)
 			}
 		}

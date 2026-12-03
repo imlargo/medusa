@@ -13,6 +13,17 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
+// claim is what a worker's loop does with a queue: it takes up to limit due
+// jobs and admits the ones with a concurrency key. held is how many it
+// handed back.
+func (c *Client) claim(ctx context.Context, queue string, limit int, owner string, lease time.Duration) (run []*Job, held int, err error) {
+	claimed, err := c.claimWith(ctx, claimDue, queue, limit, owner, lease)
+	if err != nil {
+		return nil, 0, err
+	}
+	return c.admit(ctx, claimed)
+}
+
 // keyed reads what the queue knows of a job's place among those of its key.
 func keyed(t *testing.T, pool *pgxpool.Pool, id int64) (status string, attempts int, admitted bool) {
 	t.Helper()
@@ -192,8 +203,9 @@ func TestAClaimAdmitsAsManyJobsAsTheKeyHasPlaces(t *testing.T) {
 }
 
 // Two workers that claim at the same moment both read the last place of a
-// key as free. Each then asks for it under the key's lock, and one gets it.
-func TestTwoClaimsOfTheLastPlaceAdmitOne(t *testing.T) {
+// key as free. Each then asks for it under the key's lock: the second waits
+// for the first to commit, and counts what the first admitted.
+func TestAnAdmissionWaitsForTheOneBeforeItAndCountsWhatItAdmitted(t *testing.T) {
 	t.Parallel()
 	c, pool := newClient(t)
 	ctx := t.Context()
@@ -209,37 +221,174 @@ func TestTwoClaimsOfTheLastPlaceAdmitOne(t *testing.T) {
 	if err != nil || len(claimed) != 2 {
 		t.Fatalf("claimWith() = %d jobs, %v, want both", len(claimed), err)
 	}
+	mine, theirs := claimed[0], claimed[1]
 
-	var (
-		wg      sync.WaitGroup
-		ran     atomic.Int64
-		handed  atomic.Int64
-		failure atomic.Value
-	)
-	for _, job := range claimed {
-		wg.Go(func() {
-			run, held, err := c.admit(ctx, []*Job{job})
-			if err != nil {
-				failure.Store(err)
-			}
-			ran.Add(int64(len(run)))
-			handed.Add(int64(held))
-		})
-	}
-	wg.Wait()
-
-	if err, _ := failure.Load().(error); err != nil {
-		t.Fatalf("admit() = %v", err)
-	}
-	if ran.Load() != 1 || handed.Load() != 1 {
-		t.Fatalf("%d admitted and %d handed back, want one of each", ran.Load(), handed.Load())
-	}
-	var running, queued int
-	if err := pool.QueryRow(ctx, "SELECT count(*) FILTER (WHERE status = 'running' AND admitted), count(*) FILTER (WHERE status = 'queued') FROM medusa_jobs").Scan(&running, &queued); err != nil {
+	// The other worker is in the middle of its admission: it holds the lock.
+	other, err := pool.Begin(ctx)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if running != 1 || queued != 1 {
-		t.Errorf("%d running and %d queued, want one of each", running, queued)
+	defer func() { _ = other.Rollback(context.WithoutCancel(ctx)) }()
+	if _, err := other.Exec(ctx, "SELECT pg_advisory_xact_lock($1::integer, hashtext($2))", concurrencyLocks, "provider:acme"); err != nil {
+		t.Fatal(err)
+	}
+
+	type outcome struct {
+		run  []*Job
+		held int
+		err  error
+	}
+	done := make(chan outcome, 1)
+	go func() {
+		run, held, err := c.admit(ctx, []*Job{mine})
+		done <- outcome{run, held, err}
+	}()
+
+	eventually(t, "the admission to wait for the lock of the key", func() bool {
+		var waiting int
+		err := pool.QueryRow(ctx, `
+			SELECT count(*) FROM pg_locks
+			WHERE locktype = 'advisory' AND classid::bigint = $1::bigint AND NOT granted
+			  AND database = (SELECT oid FROM pg_database WHERE datname = current_database())`, concurrencyLocks).Scan(&waiting)
+		return err == nil && waiting == 1
+	})
+	select {
+	case got := <-done:
+		t.Fatalf("admit() = %+v before the other admission committed", got)
+	default:
+	}
+
+	// The other worker admits its job and commits.
+	if _, err := other.Exec(ctx, "UPDATE medusa_jobs SET admitted = true WHERE id = $1", theirs.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := other.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	got := <-done
+	if got.err != nil || len(got.run) != 0 || got.held != 1 {
+		t.Fatalf("admit() = %d jobs, %d held back, %v, want its job handed back: the key was full when it got the lock", len(got.run), got.held, got.err)
+	}
+	if status, attempts, _ := keyed(t, pool, mine.ID); status != "queued" || attempts != 0 {
+		t.Errorf("the job handed back is %s after %d attempts, want queued with none spent", status, attempts)
+	}
+}
+
+// A worker that froze in its admission keeps the lock. The others stop
+// waiting, and their jobs go back where they were.
+func TestAnAdmissionThatCannotGetTheLockHandsItsJobsBack(t *testing.T) {
+	t.Parallel()
+	c, pool := newClient(t)
+	ctx := t.Context()
+
+	id, _, err := c.Enqueue(ctx, "provider.call", struct{}{}, ConcurrencyKey("provider:acme", 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var due time.Time
+	if err := pool.QueryRow(ctx, "SELECT scheduled_for FROM medusa_jobs WHERE id = $1", id).Scan(&due); err != nil {
+		t.Fatal(err)
+	}
+	claimed, err := c.claimWith(ctx, claimDue, DefaultQueue, 1, "w", time.Minute)
+	if err != nil || len(claimed) != 1 {
+		t.Fatalf("claimWith() = %d jobs, %v", len(claimed), err)
+	}
+
+	frozen, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = frozen.Rollback(context.WithoutCancel(ctx)) }()
+	if _, err := frozen.Exec(ctx, "SELECT pg_advisory_xact_lock($1::integer, hashtext($2))", concurrencyLocks, "provider:acme"); err != nil {
+		t.Fatal(err)
+	}
+
+	// The caller's deadline stands in for the lock timeout, which is longer.
+	short, cancel := context.WithTimeout(ctx, 200*time.Millisecond)
+	defer cancel()
+	run, held, err := c.admit(short, claimed)
+	if err == nil || len(run) != 0 || held != 0 {
+		t.Fatalf("admit() = %d jobs, %d held back, %v, want an error and nothing to run", len(run), held, err)
+	}
+
+	var (
+		status   string
+		attempts int
+		dueNow   time.Time
+	)
+	if err := pool.QueryRow(ctx, "SELECT status, attempts, scheduled_for FROM medusa_jobs WHERE id = $1", id).Scan(&status, &attempts, &dueNow); err != nil {
+		t.Fatal(err)
+	}
+	if status != "queued" || attempts != 0 || !dueNow.Equal(due) {
+		t.Errorf("the job is %s after %d attempts, due %s, want queued, none spent and due when it was (%s)", status, attempts, dueNow, due)
+	}
+}
+
+// A worker does not wait for its next poll when a job of a key ends on it:
+// the place is taken at once.
+func TestAPlaceThatFreesIsTakenWithoutWaitingForThePoll(t *testing.T) {
+	t.Parallel()
+	c, _ := newClient(t)
+
+	var ran atomic.Int64
+	w := c.Worker(slog.New(slog.DiscardHandler), Queues{DefaultQueue: 4}, WithPollInterval(time.Hour))
+	w.Handle("provider.call", func(context.Context, *Job) error {
+		ran.Add(1)
+		return nil
+	})
+	for range 5 {
+		if _, _, err := c.Enqueue(t.Context(), "provider.call", struct{}{}, ConcurrencyKey("provider:acme", 1)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	startWorker(t, w)
+
+	eventually(t, "the five jobs to run one after the other within one poll", func() bool { return ran.Load() == 5 })
+}
+
+// The limit is of the key, whatever the queue.
+func TestAKeyIsSharedByTheQueues(t *testing.T) {
+	t.Parallel()
+	c, _ := newClient(t)
+	ctx := t.Context()
+
+	for _, queue := range []string{"mail", "bulk"} {
+		if _, _, err := c.Enqueue(ctx, "provider.call", struct{}{}, In(queue), ConcurrencyKey("provider:acme", 1)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if run, _, err := c.claim(ctx, "mail", 5, "w", time.Minute); err != nil || len(run) != 1 {
+		t.Fatalf("claim(mail) = %d jobs, %v, want the job", len(run), err)
+	}
+	if run, held, err := c.claim(ctx, "bulk", 5, "w", time.Minute); err != nil || len(run) != 0 || held != 0 {
+		t.Fatalf("claim(bulk) = %d jobs, %d held back, %v, want none while the key's place is taken in the other queue", len(run), held, err)
+	}
+}
+
+// Each job is held by its own limit: with two values for one key, the
+// smaller waits for the others.
+func TestJobsOfAKeyWithDifferentLimits(t *testing.T) {
+	t.Parallel()
+	c, _ := newClient(t)
+	ctx := t.Context()
+
+	wide, _, err := c.Enqueue(ctx, "provider.call", struct{}{}, ConcurrencyKey("provider:acme", 2))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := c.Enqueue(ctx, "provider.call", struct{}{}, ConcurrencyKey("provider:acme", 1)); err != nil {
+		t.Fatal(err)
+	}
+	second, _, err := c.Enqueue(ctx, "provider.call", struct{}{}, ConcurrencyKey("provider:acme", 2))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	run, held, err := c.claim(ctx, DefaultQueue, 5, "w", time.Minute)
+	if err != nil || len(run) != 2 || run[0].ID != wide || run[1].ID != second || held != 1 {
+		t.Fatalf("claim() = %d jobs, %d held back, %v, want the two that allow two and the one that allows one held back", len(run), held, err)
 	}
 }
 
@@ -278,9 +427,8 @@ func TestAJobCanceledBeforeItIsAdmittedIsRemoved(t *testing.T) {
 	}
 }
 
-// A job whose run ended any way at all gives its place up, and a retried
-// one asks for a place again.
-func TestAPlaceIsFreedHoweverTheRunEnds(t *testing.T) {
+// A run that fails gives its place up, and its retry asks for one again.
+func TestAFailedRunFreesItsPlace(t *testing.T) {
 	t.Parallel()
 	c, pool := newClient(t)
 

@@ -75,6 +75,9 @@ const (
 //go:embed schema.sql
 var schema string
 
+//go:embed schema_indexes.sql
+var schemaIndexes string
+
 // installLock serializes Install across the replicas of a deploy.
 const installLock = "medusa_jobs_install"
 
@@ -91,6 +94,18 @@ func Install(ctx context.Context, conn postgres.Conn) error {
 	})
 	if err != nil {
 		return fmt.Errorf("queue: install schema: %w", err)
+	}
+
+	// Writes to the table wait while an index is built, reads do not.
+	err = pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", installLock); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, schemaIndexes)
+		return err
+	})
+	if err != nil {
+		return fmt.Errorf("queue: install indexes: %w", err)
 	}
 	return nil
 }
@@ -215,15 +230,27 @@ type Concurrency struct {
 //
 // A job whose key is full waits in the queue as a job that is not due
 // does, and the jobs behind it run: it holds no worker. It starts when a
-// job of its key ends, in the order of the queue.
+// job of its key ends, in the order of the queue: at once on the worker
+// where that job ran, at their next poll on the others.
 //
 //   - Give every job of a key the same n. A job is held while n or more
 //     jobs of its key run, by its own n: with different values the smallest
-//     waits for the others.
+//     waits for the others. The n is stored with the job, so a deploy that
+//     changes it changes the jobs enqueued from then on; the ones that wait
+//     or retry keep theirs.
+//   - The limit holds once every worker runs a version that knows it. A
+//     worker from before runs a job with a key as any other, and the new
+//     ones do not count that run: deploy the workers before the code that
+//     enqueues with a key.
 //   - A job that waits for its key counts as ready in [Client.Stats], and
 //     its age grows: an alert on the age of a queue reads a full key as a
 //     queue nobody serves.
-//   - A job whose worker died holds its place until its lease expires.
+//   - A job whose worker died holds its place until its lease expires. If
+//     it died after claiming the job and before running it, the attempt is
+//     spent all the same, as for any job claimed by a worker that dies.
+//   - The limit is on the runs the queue knows. A handler that goes on
+//     after its lease was lost (see [ErrLeaseLost]) is beyond it until it
+//     returns.
 //   - A claim reads past the jobs it holds back. Thousands of them at the
 //     head of a queue make every claim slower: give such a backlog a queue
 //     of its own.

@@ -43,11 +43,6 @@ ALTER TABLE medusa_jobs ADD COLUMN IF NOT EXISTS concurrency_key text;
 ALTER TABLE medusa_jobs ADD COLUMN IF NOT EXISTS concurrency_limit integer;
 ALTER TABLE medusa_jobs ADD COLUMN IF NOT EXISTS admitted boolean NOT NULL DEFAULT false;
 
--- What a claim and an admission count: the running jobs of a key.
-CREATE INDEX IF NOT EXISTS medusa_jobs_concurrency
-    ON medusa_jobs (concurrency_key)
-    WHERE status = 'running' AND concurrency_key IS NOT NULL;
-
 -- What a claim reads: the next due job of a queue, best priority first.
 CREATE INDEX IF NOT EXISTS medusa_jobs_claim
     ON medusa_jobs (queue, priority DESC, scheduled_for, id)

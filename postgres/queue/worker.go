@@ -478,6 +478,25 @@ func (w *Worker) runQueue(loopCtx, jobsCtx context.Context, name string, concurr
 		slots <- struct{}{}
 	}
 
+	// A job with a concurrency key that ends leaves a place, which a job
+	// this loop passed over can take: it claims again without waiting for
+	// its next poll.
+	wake := make(chan struct{}, 1)
+	start := func(job *Job) {
+		w.jobs.Go(func() {
+			defer func() {
+				slots <- struct{}{}
+				if job.concurrencyKey != "" {
+					select {
+					case wake <- struct{}{}:
+					default:
+					}
+				}
+			}()
+			_ = w.run(jobsCtx, job)
+		})
+	}
+
 	for {
 		// Wait for one free slot, then take every other free one too.
 		select {
@@ -491,18 +510,34 @@ func (w *Worker) runQueue(loopCtx, jobsCtx context.Context, name string, concurr
 			free++
 		}
 
-		claimed, held, err := w.client.claim(loopCtx, name, free, w.owner, w.lease)
+		claimed, err := w.client.claimWith(loopCtx, claimDue, name, free, w.owner, w.lease)
 		if err != nil && loopCtx.Err() == nil {
 			w.logger.ErrorContext(loopCtx, "queue claim failed", slog.String("queue", name), slog.Any("error", err))
 		}
-		for range free - len(claimed) {
-			slots <- struct{}{}
-		}
+
+		// The jobs without a key start now. The others are admitted first,
+		// which can wait for another worker: nothing claimed waits with it.
+		var keyed []*Job
+		started := 0
 		for _, job := range claimed {
-			w.jobs.Go(func() {
-				defer func() { slots <- struct{}{} }()
-				_ = w.run(jobsCtx, job)
-			})
+			if job.concurrencyKey != "" {
+				keyed = append(keyed, job)
+				continue
+			}
+			start(job)
+			started++
+		}
+		admitted, held, admitErr := w.client.admit(loopCtx, keyed)
+		if admitErr != nil && loopCtx.Err() == nil {
+			w.logger.ErrorContext(loopCtx, "queue could not admit the jobs with a concurrency key", slog.String("queue", name), slog.Any("error", admitErr))
+			err = admitErr
+		}
+		for _, job := range admitted {
+			start(job)
+			started++
+		}
+		for range free - started {
+			slots <- struct{}{}
 		}
 
 		// A full batch means there is probably more: claim again as soon as a
@@ -510,12 +545,13 @@ func (w *Worker) runQueue(loopCtx, jobsCtx context.Context, name string, concurr
 		// took the place of one that could have run, and the next claim
 		// leaves its key out. Otherwise the queue is empty, or failing, and
 		// waits.
-		if (len(claimed) == free || held > 0) && err == nil {
+		if (started == free || held > 0) && err == nil {
 			continue
 		}
 		select {
 		case <-loopCtx.Done():
 			return
+		case <-wake:
 		case <-time.After(w.pollInterval):
 		}
 	}
