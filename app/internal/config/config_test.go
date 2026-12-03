@@ -15,7 +15,7 @@ func validEnv(t *testing.T) {
 	t.Helper()
 	t.Setenv(envDatabaseURL, "postgres://user:pass@localhost:5432/medusa")
 	t.Setenv(envJWTSecret, strings.Repeat("s", minJWTSecretLength))
-	// Production does not start without a mail server.
+	// Only development starts without a mail server.
 	t.Setenv(envMailURL, "smtp://localhost:1025")
 	t.Setenv(envMailFrom, "no-reply@example.com")
 	// Nor with links that would carry a token over plain http.
