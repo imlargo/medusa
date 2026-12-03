@@ -4,9 +4,12 @@ package events
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/imlargo/sse"
@@ -16,8 +19,18 @@ import (
 	"github.com/imlargo/medusa/auth"
 )
 
-// ErrPublishFailed: the event could not be appended to the log.
-var ErrPublishFailed = apperr.Internal("events.publish_failed", "could not publish the event")
+var (
+	// ErrPublishFailed: the event could not be appended to the log.
+	ErrPublishFailed = apperr.Internal("events.publish_failed", "could not publish the event")
+
+	// ErrUsersOnly: the caller is not a user, and the stream is a user's.
+	ErrUsersOnly = apperr.PermissionDenied("events.users_only", "only a signed-in user has an event stream")
+
+	// ErrTicketWithIdempotencyKey: a ticket was asked for with an
+	// Idempotency-Key. The answer would be stored to be sent again, and a
+	// ticket that is sent again is one that was already used.
+	ErrTicketWithIdempotencyKey = apperr.Invalid("events.ticket_with_idempotency_key", "a ticket cannot be requested with an Idempotency-Key: every request gets a new one")
+)
 
 // Handler streams server-sent events to authenticated users.
 //
@@ -28,15 +41,24 @@ type Handler struct {
 	broker    *sse.Broker
 	lifecycle *sse.Lifecycle
 	jwt       *auth.JWT[int64]
+	tickets   *auth.Tickets
+
+	// ticketSession is how long a stream opened with a ticket lasts.
+	ticketSession time.Duration
 }
 
 // NewHandler wires a handler onto an existing broker. The lifecycle is
-// what lets shutdown drain open streams instead of severing them.
-func NewHandler(broker *sse.Broker, lifecycle *sse.Lifecycle, jwtAuth *auth.JWT[int64]) *Handler {
+// what lets shutdown drain open streams instead of severing them. A stream
+// opened with a ticket ends after ticketSession, the lifetime of an access
+// token: the ticket does not carry the expiry of the token that bought it,
+// so such a stream can outlast that token by up to one lifetime.
+func NewHandler(broker *sse.Broker, lifecycle *sse.Lifecycle, jwtAuth *auth.JWT[int64], tickets *auth.Tickets, ticketSession time.Duration) *Handler {
 	return &Handler{
-		broker:    broker,
-		lifecycle: lifecycle,
-		jwt:       jwtAuth,
+		broker:        broker,
+		lifecycle:     lifecycle,
+		jwt:           jwtAuth,
+		tickets:       tickets,
+		ticketSession: ticketSession,
 	}
 }
 
@@ -46,43 +68,143 @@ func UserTopic(userID int64, kind string) sse.Topic {
 	return sse.MustTopic(fmt.Sprintf("user.%d.%s", userID, kind))
 }
 
-// Stream is the SSE endpoint: GET /v1/events
-//
-// It is registered without the JWT middleware on purpose. The library's
-// Authorizer runs on the raw request, which is what lets it authenticate,
-// decide the subscriber's filters in one place, and set a Deadline from the
-// token's own expiry, so a session ends when the credential does instead of
-// outliving it.
-func (h *Handler) Stream() gin.HandlerFunc {
-	return gin.WrapH(h.broker.Handler(
-		sse.WithAuthorizer(h.authorize),
-		sse.WithLifecycle(h.lifecycle),
-	))
+// TicketInput is the input of a ticket request. It takes no body.
+type TicketInput struct {
+	IdempotencyKey string `header:"Idempotency-Key" doc:"Not accepted on this route: every request gets a new ticket"`
 }
 
-// authorize resolves the caller's identity from their token and confines them to
-// their own topics. A subscriber asking for anything outside user.<id>.> gets it
-// reported as denied rather than silently dropped.
-func (h *Handler) authorize(r *http.Request) (sse.Grant, error) {
-	token, err := bearerToken(r)
+// StreamTicket is what a client trades for one stream.
+type StreamTicket struct {
+	Ticket    string    `json:"ticket" doc:"Send it once, as the ticket query parameter of the stream"`
+	ExpiresAt time.Time `json:"expires_at" doc:"When the ticket stops working if it was not used"`
+}
+
+// Ticket returns a ticket that opens one stream as the signed-in user:
+// POST /v1/events/ticket
+//
+// A browser's EventSource cannot send an Authorization header, and an
+// access token in the URL stays in logs and histories for as long as it
+// works. The ticket is in the URL instead: it works once, for seconds.
+func (h *Handler) Ticket(ctx context.Context, in *TicketInput) (*StreamTicket, error) {
+	// The protected group stores the answer of a request that carries the
+	// header, to send it again: the ticket would sit in that table in the
+	// clear, and a client that repeated its key would get a spent one.
+	if in.IdempotencyKey != "" {
+		return nil, ErrTicketWithIdempotencyKey
+	}
+
+	principal, ok := auth.PrincipalFrom(ctx)
+	if !ok {
+		// Only reachable if the route is registered without auth.Middleware.
+		return nil, medusa.ErrMissingCredentials
+	}
+	if principal.Kind != auth.KindUser {
+		return nil, ErrUsersOnly
+	}
+
+	ticket, err := h.tickets.Issue(ctx, principal)
 	if err != nil {
-		return sse.Grant{}, sse.Unauthorized(err.Error())
+		return nil, err
+	}
+	return &StreamTicket{Ticket: ticket.Value, ExpiresAt: ticket.ExpiresAt}, nil
+}
+
+type grantKey struct{}
+
+// Where a client says which event it saw last: the header an EventSource
+// sends when it reconnects by itself, and the query parameter for a new
+// EventSource, which cannot set headers.
+const (
+	lastEventIDHeader = "Last-Event-ID"
+	lastEventIDParam  = "last_event_id"
+)
+
+// Stream is the SSE endpoint: GET /v1/events
+//
+// It is registered without the JWT middleware on purpose: it also takes a
+// ticket, and it needs the credential's own expiry to end the stream when
+// the credential does. It authenticates before the stream starts, so a
+// request that is refused gets the same problem document as any other
+// route, and hands the grant to the library through the request's context.
+func (h *Handler) Stream() gin.HandlerFunc {
+	stream := h.broker.Handler(
+		sse.WithAuthorizer(func(r *http.Request) (sse.Grant, error) {
+			grant, ok := r.Context().Value(grantKey{}).(sse.Grant)
+			if !ok {
+				return sse.Grant{}, sse.Unauthorized("not authenticated")
+			}
+			return grant, nil
+		}),
+		sse.WithLifecycle(h.lifecycle),
+	)
+
+	return func(c *gin.Context) {
+		userID, deadline, err := h.authenticate(c.Request)
+		if err != nil {
+			medusa.AbortWithError(c, err)
+			return
+		}
+
+		// A ticket opens one connection, so a browser cannot let its
+		// EventSource reconnect by itself: it opens a new one with a new
+		// ticket, and a new EventSource sends no Last-Event-ID. The cursor
+		// comes in the URL then, and resuming works as with the header.
+		if c.Request.Header.Get(lastEventIDHeader) == "" {
+			if cursor := c.Query(lastEventIDParam); cursor != "" {
+				c.Request.Header.Set(lastEventIDHeader, cursor)
+			}
+		}
+
+		// The caller is confined to their own topics. A subscriber asking
+		// for anything outside user.<id>.> gets it reported as denied
+		// rather than silently dropped.
+		grant := sse.Grant{
+			Identity: fmt.Sprintf("user:%d", userID),
+			Filters:  []sse.Filter{sse.MustFilter(fmt.Sprintf("user.%d.>", userID))},
+			// End the stream when the credential expires. The client
+			// reconnects with a fresh one and resumes from its cursor, so
+			// nothing is missed.
+			Deadline: deadline,
+		}
+		stream.ServeHTTP(c.Writer, c.Request.WithContext(context.WithValue(c.Request.Context(), grantKey{}, grant)))
+	}
+}
+
+// authenticate says who opens the stream and until when: from the access
+// token in the Authorization header, or from a ticket in the query string
+// for a client that cannot set headers. An access token in the URL is not
+// accepted: a URL ends up in logs, histories and Referer headers.
+func (h *Handler) authenticate(r *http.Request) (userID int64, deadline time.Time, err error) {
+	// Another scheme (the Basic of a proxy in front of a staging site) is
+	// not this app's credential: the ticket is still looked at.
+	scheme, token, found := strings.Cut(r.Header.Get("Authorization"), " ")
+	if found && strings.EqualFold(scheme, "bearer") {
+		claims, parseErr := h.jwt.Parse(strings.TrimSpace(token))
+		if parseErr != nil {
+			return 0, time.Time{}, auth.ErrInvalidToken.WithCause(parseErr)
+		}
+		return claims.Subject, claims.ExpiresAt, nil
 	}
 
-	claims, err := h.jwt.Parse(token)
+	principal, err := h.tickets.Authenticate(r)
+	switch {
+	case errors.Is(err, auth.ErrNoCredentials) && r.Header.Get("Authorization") != "":
+		return 0, time.Time{}, medusa.ErrMalformedCredentials
+	case errors.Is(err, auth.ErrNoCredentials):
+		return 0, time.Time{}, medusa.ErrMissingCredentials
+	case err != nil:
+		return 0, time.Time{}, err
+	}
+
+	// A ticket issued to something that is not one of this app's users.
+	if principal.Kind != auth.KindUser {
+		return 0, time.Time{}, auth.ErrInvalidTicket.WithCause(fmt.Errorf("the ticket belongs to a %s, not a user", principal.Kind))
+	}
+	userID, err = strconv.ParseInt(principal.Subject, 10, 64)
 	if err != nil {
-		return sse.Grant{}, sse.Unauthorized("invalid or expired token")
+		return 0, time.Time{}, auth.ErrInvalidTicket.WithCause(fmt.Errorf("the ticket's subject %q is not a user ID: %w", principal.Subject, err))
 	}
-
-	grant := sse.Grant{
-		Identity: fmt.Sprintf("user:%d", claims.Subject),
-		Filters:  []sse.Filter{sse.MustFilter(fmt.Sprintf("user.%d.>", claims.Subject))},
-		// End the stream when the access token expires. The client reconnects
-		// with a fresh token and resumes from its cursor, so nothing is missed.
-		Deadline: claims.ExpiresAt,
-	}
-
-	return grant, nil
+	return userID, time.Now().Add(h.ticketSession), nil
 }
 
 // PublishInput is the input of a publish call.
@@ -115,26 +237,4 @@ func (h *Handler) Publish(ctx context.Context, in *PublishInput) (*Published, er
 	}
 
 	return &Published{Offset: uint64(offset)}, nil
-}
-
-// bearerToken reads the token from the Authorization header, falling back to an
-// access_token query parameter.
-//
-// The fallback exists because the browser EventSource API cannot set headers.
-// A token in a URL is easy to leak through logs and referrers, so prefer the
-// header wherever the client can send one.
-func bearerToken(r *http.Request) (string, error) {
-	if header := r.Header.Get("Authorization"); header != "" {
-		scheme, token, found := strings.Cut(header, " ")
-		if !found || !strings.EqualFold(scheme, "bearer") {
-			return "", fmt.Errorf("authorization header must be in format 'Bearer <token>'")
-		}
-		return strings.TrimSpace(token), nil
-	}
-
-	if token := r.URL.Query().Get("access_token"); token != "" {
-		return token, nil
-	}
-
-	return "", fmt.Errorf("authorization header is missing")
 }

@@ -62,6 +62,13 @@ const (
 	// a change the cache was not told about stays hidden.
 	userCachePrefix = redisKeyPrefix + ":account.user"
 	userCacheTTL    = 5 * time.Minute
+
+	// streamTicketPrefix is where the tickets that open an event stream
+	// are kept until they are used, and streamTicketPurpose what they are
+	// issued for: a ticket for another kind of connection does not open
+	// the stream.
+	streamTicketPrefix  = redisKeyPrefix + ":events.tickets"
+	streamTicketPurpose = "events.stream"
 )
 
 // Container holds every dependency of the application.
@@ -440,8 +447,20 @@ func (c *Container) buildHandlers() *Handlers {
 	return &Handlers{
 		Health:  health.NewHandler(c.HealthService),
 		Account: account.NewHandler(c.Services.Account),
-		Events:  events.NewHandler(c.Events, c.EventsLifecycle, c.JWT),
+		Events:  events.NewHandler(c.Events, c.EventsLifecycle, c.JWT, c.streamTickets(), c.Config.Auth.TokenExpiration),
 	}
+}
+
+// streamTickets issues the tickets that open an event stream. With Redis
+// every replica knows them, so the stream can be opened on another replica
+// than the one that issued the ticket; without it they live in this
+// process, which is right for one replica only.
+func (c *Container) streamTickets() *auth.Tickets {
+	var store auth.TicketStore = auth.NewMemoryTicketStore()
+	if c.RedisClient != nil {
+		store = redis.NewOneTime(c.RedisClient, streamTicketPrefix)
+	}
+	return auth.NewTickets(store, streamTicketPurpose, auth.DefaultTicketTTL)
 }
 
 // newMailSender picks the SMTP server when one is configured. Without one the
