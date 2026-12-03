@@ -393,13 +393,13 @@ func TestTheOwnerOfAMailboxDoesNotVerifyAnAccountSomeoneElseRegistered(t *testin
 	if err := svc.ResetPassword(ctx, reset, "grace's new password"); err != nil {
 		t.Fatalf("ResetPassword() = %v", err)
 	}
-	if _, err := svc.Login(ctx, "grace@example.com", "the registrant's own"); !errors.Is(err, account.ErrInvalidCredentials) {
+	if _, err := svc.Login(ctx, "grace@example.com", "the registrant's own", ""); !errors.Is(err, account.ErrInvalidCredentials) {
 		t.Errorf("Login() by the registrant after the reset = %v, want ErrInvalidCredentials", err)
 	}
 	if _, err := svc.Refresh(ctx, registrant.Tokens.RefreshToken); !errors.Is(err, auth.ErrInvalidRefreshToken) {
 		t.Errorf("Refresh() of the registrant's session after the reset = %v, want auth.ErrInvalidRefreshToken", err)
 	}
-	owner, err := svc.Login(ctx, "grace@example.com", "grace's new password")
+	owner, err := svc.Login(ctx, "grace@example.com", "grace's new password", "")
 	if err != nil {
 		t.Fatalf("Login() by the owner after the reset = %v", err)
 	}
