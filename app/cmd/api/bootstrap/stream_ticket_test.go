@@ -265,6 +265,7 @@ func TestANewTicketStreamResumesFromTheLastEventSeen(t *testing.T) {
 	client.publish("while-away")
 
 	resumed := client.open(http.MethodGet, client.ticket()+"&"+url.Values{"last_event_id": {seen.id}}.Encode(), nil)
+	defer func() { _ = resumed.Body.Close() }()
 	if resumed.StatusCode != http.StatusOK {
 		t.Fatalf("open the stream again = %d, want 200", resumed.StatusCode)
 	}
