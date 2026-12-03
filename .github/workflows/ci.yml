@@ -290,6 +290,58 @@ jobs:
           fi
           echo "::warning::#$pr breaks the API contract and accepts it with the label breaking-api"
 
+  # TEMPORARY: exercises the comparison on this branch, whose base cannot
+  # build a document yet. Removed before the merge.
+  contract-trial:
+    name: api contract (trial)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: "**/go.sum"
+      - run: GOBIN="$RUNNER_TEMP/bin" go install github.com/oasdiff/oasdiff@v1.41.0
+      - run: |
+          cd app && go run ./cmd/openapi > "$RUNNER_TEMP/base.json"
+          cd "$RUNNER_TEMP"
+          head -c 300 base.json; echo
+          jq -r '.paths | keys[]' base.json
+          login="$(jq -r '.paths["/v1/auth/login"].post.requestBody.content["application/json"].schema["$ref"] | split("/") | last' base.json)"
+          user="$(jq -r '.paths["/v1/auth/user"].get.responses["200"].content["application/json"].schema["$ref"] | split("/") | last' base.json)"
+          echo "login body: $login, user: $user"
+          jq --arg s "$user" '.components.schemas[$s]' base.json
+
+          cp base.json same.json
+          jq 'del(.paths["/v1/auth/login"])' base.json > route-removed.json
+          jq --arg s "$login" 'del(.components.schemas[$s].properties.password) | .components.schemas[$s].required -= ["password"]' base.json > request-field-removed.json
+          jq --arg s "$user" 'del(.components.schemas[$s].properties.email) | .components.schemas[$s].required -= ["email"]' base.json > response-field-removed.json
+          jq --arg s "$user" '.components.schemas[$s].required -= ["email"]' base.json > optional-base.json
+          jq --arg s "$user" 'del(.components.schemas[$s].properties.email) | .components.schemas[$s].required -= ["email"]' base.json > optional-removed.json
+          echo "not json" > broken.json
+
+          try() {
+            set +e
+            bin/oasdiff breaking "$1" "$2" --fail-on WARN --severity-levels "$GITHUB_WORKSPACE/.github/oasdiff-levels.txt" > out.txt 2> err.txt
+            status=$?
+            set -e
+            echo "=== $1 -> $2: exit $status"; cat out.txt; cat err.txt
+          }
+          try base.json same.json
+          try base.json route-removed.json
+          try base.json request-field-removed.json
+          try base.json response-field-removed.json
+          try optional-base.json optional-removed.json
+          try base.json broken.json
+
+          printf '## Summary\r\n\r\ntext\r\n\r\n## Migration\r\n\r\nClients send `name`.\r\n' > body-ok.txt
+          printf '## Summary\n\n## Migration\n\n## Verification\n\ntext\n' > body-empty.txt
+          for f in body-ok.txt body-empty.txt; do
+            if tr -d '\r' < "$f" | awk '/^## Migration[[:space:]]*$/ { on = 1; next } /^## / { on = 0 } on && NF { found = 1 } END { exit !found }'; then echo "$f: has a migration section"; else echo "$f: no migration section"; fi
+          done
+          echo '{"number":7,"labels":[{"name":"breaking-api"}]}' | jq -e '[.labels[].name] | index("breaking-api")' > /dev/null && echo "label found"
+          echo '{"number":7,"labels":[{"name":"bug"}]}' | jq -e '[.labels[].name] | index("breaking-api")' > /dev/null || echo "label missing"
+
   # The one check main's protection requires, so adding a module to the
   # matrices never needs a settings change.
   ci:
