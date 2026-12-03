@@ -11,7 +11,16 @@ import (
 	"io/fs"
 
 	"github.com/imlargo/medusa/mail"
+	"github.com/imlargo/medusa/postgres/queue"
 )
+
+// Concurrency is shared by every job that sends a message, of whichever
+// feature: the mail server takes a few connections from one sender, and a
+// burst of sign-ups on many workers would otherwise have all of them
+// refused together. The kinds that send mail declare it, and the
+// subscribers that do are given it where they are subscribed (registerJobs
+// in bootstrap/worker.go).
+var Concurrency = queue.Concurrency{Key: "mail", Limit: 4}
 
 //go:embed templates/*.txt templates/*.html
 var files embed.FS
@@ -126,6 +135,25 @@ var ProviderLinked = mail.Template[ProviderLinkedData]{
 
 // declared lists every message. A template file that none of them names
 // keeps the app from starting.
+// InvitationData is what the invitation to an organization says.
+type InvitationData struct {
+	// Organization is the name of the organization.
+	Organization string
+	// Role is what the address is invited as.
+	Role string
+	// Link opens the page that accepts or declines. It carries the token.
+	Link string
+	// Days is how long the link works.
+	Days int
+}
+
+// Invitation is sent to an address that was invited to an organization,
+// which may have no account yet.
+var Invitation = mail.Template[InvitationData]{
+	Name:   "invitation",
+	Sample: InvitationData{Organization: "Analytical Engines", Role: "member", Link: "https://app.example.com/invitation#token=EXAMPLETOKENEXAMPLETOKEN23", Days: 7},
+}
+
 var declared = []mail.Declaration{
 	Welcome,
 	VerifyEmail,
@@ -134,6 +162,7 @@ var declared = []mail.Declaration{
 	EmailChange,
 	EmailChanged,
 	ProviderLinked,
+	Invitation,
 }
 
 // Load parses every template and renders each with its sample, so a

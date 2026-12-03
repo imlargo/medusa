@@ -68,7 +68,7 @@ func TestEveryMailJobSharesTheMailServersLimit(t *testing.T) {
 		SELECT count(*) FILTER (WHERE concurrency_key = $1 AND concurrency_limit = $2),
 		       count(*) FILTER (WHERE concurrency_key IS DISTINCT FROM $1)
 		FROM medusa_jobs WHERE status = 'queued'`,
-		account.MailConcurrency.Key, account.MailConcurrency.Limit).Scan(&limited, &unlimited)
+		mails.Concurrency.Key, mails.Concurrency.Limit).Scan(&limited, &unlimited)
 	if err != nil {
 		t.Fatal(err)
 	}

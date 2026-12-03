@@ -228,6 +228,7 @@ func registerRoutes(router *gin.Engine, c *Container) *api.API {
 	registerEventRoutes(groups, c)
 	registerDeviceRoutes(groups, c)
 	registerOrgRoutes(groups, c)
+	registerInvitationRoutes(groups, c)
 
 	return contract
 }
@@ -475,6 +476,43 @@ func registerOrgRoutes(g apiGroups, c *Container) {
 		api.Summary("Remove a member"),
 		api.Scopes(auth.Require, org.ScopeWriteMembers),
 		api.Errors(auth.ErrInvalidToken, org.ErrNotFound, org.ErrMemberNotFound, org.ErrRoleNotAllowed, org.ErrLastOwner, auth.ErrInsufficientScope),
+	)
+}
+
+func registerInvitationRoutes(g apiGroups, c *Container) {
+	h := c.Handlers.Org
+
+	const invitations = "/organizations/{" + org.PathParam + "}/invitations"
+	api.Post(g.tenant, invitations, h.Invite,
+		api.Summary("Invite an address to an organization"),
+		api.Description("Mails the address a link that accepts or declines, which works for seven days. Inviting an address again replaces its invitation, and the link mailed before stops working. Nobody invites to a role above their own."),
+		api.Status(http.StatusCreated),
+		api.Scopes(auth.Require, org.ScopeWriteMembers),
+		api.Errors(auth.ErrInvalidToken, org.ErrNotFound, org.ErrRoleNotAllowed, org.ErrAlreadyMember, org.ErrTooManyInvitations, auth.ErrInsufficientScope),
+	)
+	api.Get(g.tenant, invitations, h.Invitations,
+		api.Summary("List the invitations of an organization that wait"),
+		api.Scopes(auth.Require, org.ScopeWriteMembers),
+		api.Errors(auth.ErrInvalidToken, org.ErrNotFound, api.ErrInvalidCursor, auth.ErrInsufficientScope),
+	)
+	api.Delete(g.tenant, invitations+"/{invitation_id}", h.Revoke,
+		api.Summary("Revoke an invitation"),
+		api.Description("Its link stops working."),
+		api.Scopes(auth.Require, org.ScopeWriteMembers),
+		api.Errors(auth.ErrInvalidToken, org.ErrNotFound, org.ErrInvitationNotFound, auth.ErrInsufficientScope),
+	)
+
+	// The answers are outside any organization: the token names it.
+	api.Post(g.protected, "/invitations/accept", h.Accept,
+		api.Summary("Accept an invitation"),
+		api.Description("Makes the caller a member of the organization that invited their address, with the token of the link mailed to it. The caller's account has that address: someone invited before they had an account creates one with it first. An account with another address is refused, and the link keeps working."),
+		api.Errors(auth.ErrInvalidToken, auth.ErrInvalidOneTimeToken, org.ErrInvitationForAnotherAddress),
+	)
+	// Public: whoever has the link may say no, with or without an account.
+	api.Post(g.public, "/invitations/decline", h.Decline,
+		api.Summary("Decline an invitation"),
+		api.Description("With the token of the link mailed with the invitation. It needs no account."),
+		api.Errors(auth.ErrInvalidOneTimeToken),
 	)
 }
 

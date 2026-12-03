@@ -3,8 +3,13 @@ package org
 import (
 	"context"
 	"fmt"
+	"strconv"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/imlargo/medusa/apperr"
+	"github.com/imlargo/medusa/auth"
 	"github.com/imlargo/medusa/postgres"
 
 	"github.com/imlargo/medusa/app/internal/org/internal/db"
@@ -178,6 +183,181 @@ func (r *Repository) CountWithRole(ctx context.Context, id int64, role Role) (in
 		return 0, classify("count members", err, ErrMemberNotFound)
 	}
 	return count, nil
+}
+
+// Invite stores an invitation of email to the organization, in the place
+// of the one the address had there.
+func (r *Repository) Invite(ctx context.Context, id int64, email string, role Role, invitedBy int64, expiresAt time.Time) (*Invitation, error) {
+	if !role.Valid() {
+		return nil, fmt.Errorf("invite: %q is not a role", role)
+	}
+	row, err := r.queries(ctx).UpsertInvitation(ctx, db.UpsertInvitationParams{
+		OrganizationID: id,
+		Email:          email,
+		Role:           string(role),
+		InvitedBy:      pgtype.Int8{Int64: invitedBy, Valid: true},
+		ExpiresAt:      pgtype.Timestamptz{Time: expiresAt, Valid: true},
+	})
+	if err != nil {
+		return nil, classify("invite", err, ErrNotFound)
+	}
+	return toInvitation(row.ID, row.OrganizationID, row.Email, row.Role, row.InvitedBy, row.ExpiresAt, row.CreatedAt), nil
+}
+
+// Invitation returns the invitation with the ID, of whichever
+// organization: the ID comes from the token of its link or from the job
+// that mails it, never from a request.
+func (r *Repository) Invitation(ctx context.Context, invitationID int64) (*Invitation, error) {
+	row, err := r.queries(ctx).GetInvitation(ctx, invitationID)
+	if err != nil {
+		return nil, classify("get invitation", err, ErrInvitationNotFound)
+	}
+	return toInvitation(row.ID, row.OrganizationID, row.Email, row.Role, row.InvitedBy, row.ExpiresAt, row.CreatedAt), nil
+}
+
+// Invitations returns up to limit invitations of the organization that
+// still wait, by ID, starting after the one with the ID after.
+func (r *Repository) Invitations(ctx context.Context, id, after int64, limit int) ([]Invitation, error) {
+	rows, err := r.queries(ctx).ListInvitations(ctx, db.ListInvitationsParams{OrganizationID: id, After: after, PageSize: int64(limit)})
+	if err != nil {
+		return nil, classify("list invitations", err, ErrInvitationNotFound)
+	}
+
+	invitations := make([]Invitation, len(rows))
+	for i, row := range rows {
+		invitations[i] = *toInvitation(row.ID, row.OrganizationID, row.Email, row.Role, row.InvitedBy, row.ExpiresAt, row.CreatedAt)
+	}
+	return invitations, nil
+}
+
+// CountInvitations returns how many invitations of the organization wait.
+func (r *Repository) CountInvitations(ctx context.Context, id int64) (int64, error) {
+	count, err := r.queries(ctx).CountInvitations(ctx, id)
+	if err != nil {
+		return 0, classify("count invitations", err, ErrInvitationNotFound)
+	}
+	return count, nil
+}
+
+// RevokeInvitation removes an invitation of the organization. It is
+// ErrInvitationNotFound for one of another organization.
+func (r *Repository) RevokeInvitation(ctx context.Context, id, invitationID int64) error {
+	revoked, err := r.queries(ctx).RevokeInvitation(ctx, db.RevokeInvitationParams{OrganizationID: id, ID: invitationID})
+	if err != nil {
+		return classify("revoke invitation", err, ErrInvitationNotFound)
+	}
+	if revoked == 0 {
+		return ErrInvitationNotFound
+	}
+	return nil
+}
+
+// DeleteInvitation removes the invitation its link answered.
+func (r *Repository) DeleteInvitation(ctx context.Context, invitationID int64) error {
+	if _, err := r.queries(ctx).DeleteInvitation(ctx, invitationID); err != nil {
+		return classify("delete invitation", err, ErrInvitationNotFound)
+	}
+	return nil
+}
+
+// DeleteExpiredInvitations removes the invitations nobody answered in
+// time, and returns how many.
+func (r *Repository) DeleteExpiredInvitations(ctx context.Context) (int64, error) {
+	deleted, err := r.queries(ctx).DeleteExpiredInvitations(ctx)
+	if err != nil {
+		return 0, classify("delete expired invitations", err, ErrInvitationNotFound)
+	}
+	return deleted, nil
+}
+
+// IsMemberByEmail reports whether the user with the address belongs to the
+// organization.
+func (r *Repository) IsMemberByEmail(ctx context.Context, id int64, email string) (bool, error) {
+	member, err := r.queries(ctx).IsMemberByEmail(ctx, db.IsMemberByEmailParams{OrganizationID: id, Email: email})
+	if err != nil {
+		return false, classify("find a member by email", err, ErrMemberNotFound)
+	}
+	return member, nil
+}
+
+// Name returns the name of the organization.
+func (r *Repository) Name(ctx context.Context, id int64) (string, error) {
+	name, err := r.queries(ctx).GetOrganizationName(ctx, id)
+	if err != nil {
+		return "", classify("get the name of an organization", err, ErrNotFound)
+	}
+	return name, nil
+}
+
+// EmailOf returns the address of a user, and ErrMemberNotFound when there
+// is no such user.
+func (r *Repository) EmailOf(ctx context.Context, userID int64) (string, error) {
+	email, err := r.queries(ctx).GetUserEmail(ctx, userID)
+	if err != nil {
+		return "", classify("get the email of a user", err, ErrMemberNotFound)
+	}
+	return email, nil
+}
+
+// invitationTokens is the auth.OneTimeTokenStore of the links of
+// invitations: a token's subject is the ID of its invitation, and its hash
+// a column of that row. An invitation has one link at a time.
+type invitationTokens struct {
+	r *Repository
+}
+
+var _ auth.OneTimeTokenStore = invitationTokens{}
+
+// Replace stores token as the link of its invitation, in the place of the
+// one before. An invitation that is gone gets none, without an error: the
+// link would open nothing.
+func (s invitationTokens) Replace(ctx context.Context, token auth.OneTimeToken) error {
+	invitationID, err := strconv.ParseInt(token.Subject, 10, 64)
+	if err != nil {
+		return fmt.Errorf("replace invitation token: subject %q is not an invitation ID", token.Subject)
+	}
+	_, err = s.r.queries(ctx).SetInvitationToken(ctx, db.SetInvitationTokenParams{
+		ID:             invitationID,
+		TokenHash:      pgtype.Text{String: token.Hash, Valid: true},
+		TokenExpiresAt: pgtype.Timestamptz{Time: token.ExpiresAt, Valid: true},
+	})
+	if err != nil {
+		return fmt.Errorf("replace invitation token: %w", err)
+	}
+	return nil
+}
+
+// Take removes the token with hash from its invitation and returns it. An
+// unknown hash is auth.ErrOneTimeTokenNotFound.
+func (s invitationTokens) Take(ctx context.Context, hash string) (auth.OneTimeToken, error) {
+	row, err := s.r.queries(ctx).TakeInvitationToken(ctx, pgtype.Text{String: hash, Valid: true})
+	if postgres.IsNoRows(err) {
+		return auth.OneTimeToken{}, auth.ErrOneTimeTokenNotFound
+	}
+	if err != nil {
+		return auth.OneTimeToken{}, fmt.Errorf("take invitation token: %w", err)
+	}
+	return auth.OneTimeToken{
+		Hash:      hash,
+		Purpose:   purposeInvitation,
+		Subject:   strconv.FormatInt(row.ID, 10),
+		ExpiresAt: row.TokenExpiresAt.Time,
+	}, nil
+}
+
+func toInvitation(id, organizationID int64, email, role string, invitedBy pgtype.Int8, expiresAt, createdAt pgtype.Timestamptz) *Invitation {
+	invitation := &Invitation{
+		ID:             id,
+		OrganizationID: organizationID,
+		Email:          email,
+		Role:           Role(role),
+		ExpiresAt:      expiresAt.Time,
+		CreatedAt:      createdAt.Time,
+	}
+	if invitedBy.Valid {
+		invitation.InvitedBy = &invitedBy.Int64
+	}
+	return invitation
 }
 
 // classify maps a missing row to what it means to op, notFound, and wraps

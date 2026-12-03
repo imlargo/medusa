@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 
+	"github.com/imlargo/medusa/auth"
+
 	"github.com/imlargo/medusa/app/internal/store"
 )
 
@@ -11,11 +13,18 @@ import (
 type Service struct {
 	store *store.Store
 	orgs  *Repository
+
+	// invitations are the tokens of the links of invitations.
+	invitations *auth.OneTimeTokens
 }
 
 // NewService builds the service on its repository.
 func NewService(store *store.Store, orgs *Repository) *Service {
-	return &Service{store: store, orgs: orgs}
+	return &Service{
+		store:       store,
+		orgs:        orgs,
+		invitations: auth.NewOneTimeTokens(invitationTokens{r: orgs}, purposeInvitation, InvitationTTL),
+	}
 }
 
 // Create starts an organization that the user owns.

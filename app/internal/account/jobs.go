@@ -29,16 +29,9 @@ const SubscriberWelcome = "account.welcome"
 // EventRegistered with the link that verifies the new account's address.
 const SubscriberVerifyEmail = "account.verify_email"
 
-// MailConcurrency is shared by every job that sends a message: the mail
-// server takes a few connections from one sender, and a burst of sign-ups
-// on many workers would otherwise have all of them refused together. The
-// kinds below declare it, and the subscribers that send mail are given it
-// where they are subscribed (registerJobs in bootstrap/worker.go).
-var MailConcurrency = queue.Concurrency{Key: "mail", Limit: 4}
-
 // KindEmailVerification mails the verification link again, when the
 // account asks for it.
-var KindEmailVerification = queue.Kind[EmailVerificationJob]{Name: "account.email_verification", Timeout: time.Minute, Concurrency: MailConcurrency}
+var KindEmailVerification = queue.Kind[EmailVerificationJob]{Name: "account.email_verification", Timeout: time.Minute, Concurrency: mails.Concurrency}
 
 // EmailVerificationJob is the payload of a KindEmailVerification job.
 type EmailVerificationJob struct {
@@ -67,7 +60,7 @@ type PasswordChanged struct {
 
 // KindEmailChange mails the link that confirms the address an account
 // asked to change to.
-var KindEmailChange = queue.Kind[EmailChangeJob]{Name: "account.email_change", Timeout: time.Minute, Concurrency: MailConcurrency}
+var KindEmailChange = queue.Kind[EmailChangeJob]{Name: "account.email_change", Timeout: time.Minute, Concurrency: mails.Concurrency}
 
 // EmailChangeJob is the payload of a KindEmailChange job. The address is
 // not in it: the handler mails the one that is pending when it runs.
@@ -120,7 +113,7 @@ const SubscriberPasswordNotice = "account.password_notice"
 //
 // It has a queue of its own: anyone can cause these without signing in, and
 // a flood of them must not delay the jobs of the default queue.
-var KindPasswordReset = queue.Kind[PasswordResetJob]{Name: "account.password_reset", Queue: QueuePublic, Timeout: time.Minute, Concurrency: MailConcurrency}
+var KindPasswordReset = queue.Kind[PasswordResetJob]{Name: "account.password_reset", Queue: QueuePublic, Timeout: time.Minute, Concurrency: mails.Concurrency}
 
 // QueuePublic holds the jobs a request without credentials can cause.
 const QueuePublic = "public"

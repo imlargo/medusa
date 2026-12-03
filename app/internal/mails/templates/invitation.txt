@@ -1,0 +1,10 @@
+{{define "subject"}}You are invited to {{.Organization}}{{end}}
+You were invited to join {{.Organization}} as {{.Role}}.
+
+Open this link to accept or decline:
+
+{{.Link}}
+
+The link works once, for {{.Days}} days. Accepting asks you to sign in with this address, or to create an account with it first.
+
+If you do not know {{.Organization}}, ignore this message.
