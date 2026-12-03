@@ -45,3 +45,4 @@ main
 
 # Written by `make openapi` in app/.
 /app/openapi.json
+/app/openapi.json.tmp

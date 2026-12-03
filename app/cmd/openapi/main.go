@@ -8,7 +8,6 @@
 package main
 
 import (
-	"flag"
 	"fmt"
 	"os"
 
@@ -23,10 +22,7 @@ func main() {
 }
 
 func run() error {
-	downgrade := flag.Bool("downgrade", false, "print the OpenAPI 3.0.3 form of the document, for tools that do not read 3.1")
-	flag.Parse()
-
-	document, err := bootstrap.OpenAPI(*downgrade)
+	document, err := bootstrap.OpenAPI()
 	if err != nil {
 		return err
 	}

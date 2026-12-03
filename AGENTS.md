@@ -153,11 +153,13 @@ A client that sends an `Idempotency-Key` header with a POST, PUT, PATCH or DELET
 
 ### Change the API contract
 
-The contract is the OpenAPI document, built from the routes. CI's `api contract` job builds it for the branch and for the commit the branch left `main` at, and fails on a change that breaks a client: a route or a response field removed, a field renamed or made required, a type or a status changed, a new required parameter.
+The contract is the OpenAPI document, built from the routes. CI's `api contract` job builds it for the branch and for the commit the branch left `main` at, and fails on a change that can break a client: a route, a parameter, a request field or a response field removed (a rename is a removal), a field or a parameter made required, a type, a format or a status changed.
 
 1. Make the change additive when it can be: a new optional field, a new route, a new error on a route that could already fail. Additive changes pass.
-2. To remove or rename something, add the new form first, and remove the old one in a later PR, once no client uses it.
-3. A breaking change that is wanted is accepted on its PR: the label `breaking-api`, and a `## Migration` section in the description that says what a client changes. The job reads both when it runs: run it again after adding them.
+2. To remove or rename something, add the new form first and move the clients to it. The PR that then removes the old form still fails the job, and is accepted like any other breaking change.
+3. A breaking change that is wanted is accepted on its PR: the label `breaking-api`, and a `## Migration` section in the description that says what a client changes. The job reads both when it runs: run it again after adding them. A branch with a breaking change and no open PR fails.
+
+The job compares with `main`, so a PR stacked on another branch also answers for that branch's changes. A route is in the comparison only if it is registered whatever the configuration says: never register one inside an `if` on a dependency.
 
 `make openapi` in `app/` writes the document to `openapi.json` to look at or to diff by hand. It is not committed.
 

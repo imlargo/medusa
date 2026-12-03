@@ -184,11 +184,11 @@ jobs:
 
   # The OpenAPI document is built from the routes and is not in the repo, so
   # a field renamed or a route dropped shows in no diff. This builds the
-  # document of the branch and of the commit it started from, and fails on a
-  # change that breaks a client of the API, unless the pull request accepts
-  # it: the label breaking-api, and a "## Migration" section in its
-  # description that says what clients change. The label is read when the job
-  # runs: after adding it, run the job again.
+  # document of the branch and of the commit it left main at, and fails on a
+  # change that can break a client of the API, unless the pull request
+  # accepts it: the label breaking-api, and a "## Migration" section in its
+  # description that says what clients change. Both are read when the job
+  # runs: after adding them, run the job again.
   contract:
     name: api contract
     runs-on: ubuntu-latest
@@ -222,19 +222,28 @@ jobs:
             exit 0
           fi
 
-          # The 3.0 form: what oasdiff reads in full.
-          (cd app && go run ./cmd/openapi -downgrade > "$RUNNER_TEMP/head.json")
+          (cd app && go run ./cmd/openapi > "$RUNNER_TEMP/head.json")
           git worktree add --detach "$RUNNER_TEMP/base" "$base"
-          (cd "$RUNNER_TEMP/base/app" && go run ./cmd/openapi -downgrade > "$RUNNER_TEMP/base.json")
+          (cd "$RUNNER_TEMP/base/app" && go run ./cmd/openapi > "$RUNNER_TEMP/base.json")
           echo "built=true" >> "$GITHUB_OUTPUT"
+
+      # Installed and run as a binary: `go run` answers 1 for any failure of
+      # the program, and a comparison that could not be made must not read as
+      # a breaking change.
+      - name: Install oasdiff
+        if: steps.documents.outputs.built == 'true'
+        run: GOBIN="$RUNNER_TEMP/bin" go install github.com/oasdiff/oasdiff@v1.41.0
 
       - name: No change breaks a client, or the pull request accepts it
         if: steps.documents.outputs.built == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          # WARN and not ERR: the API refuses a body field it does not know,
+          # so a request field removed or renamed breaks whoever sends it.
           set +e
-          go run github.com/oasdiff/oasdiff@v1.41.0 breaking "$RUNNER_TEMP/base.json" "$RUNNER_TEMP/head.json" --fail-on ERR > "$RUNNER_TEMP/breaking.txt"
+          "$RUNNER_TEMP/bin/oasdiff" breaking "$RUNNER_TEMP/base.json" "$RUNNER_TEMP/head.json" \
+            --fail-on WARN --severity-levels .github/oasdiff-levels.txt > "$RUNNER_TEMP/breaking.txt"
           status=$?
           set -e
           cat "$RUNNER_TEMP/breaking.txt"
@@ -244,8 +253,8 @@ jobs:
             exit 0
           fi
           if [ "$status" -ne 1 ]; then
-            echo "::error::oasdiff could not compare the two documents"
-            exit "$status"
+            echo "::error::oasdiff could not compare the two documents (exit status $status)"
+            exit 1
           fi
 
           {
@@ -260,16 +269,22 @@ jobs:
             exit 0
           fi
 
-          pr="$(gh pr list --repo "$GITHUB_REPOSITORY" --head "$GITHUB_REF_NAME" --state open --json number --jq '.[0].number // empty')"
+          # The open pull request this commit is the head of. Read whole and
+          # then searched: a lookup that fails must not read as "no label".
+          gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" \
+            --jq '[.[] | select(.state == "open")][0] // {}' > "$RUNNER_TEMP/pr.json"
+          pr="$(jq -r '.number // empty' "$RUNNER_TEMP/pr.json")"
           if [ -z "$pr" ]; then
-            echo "::error::the API contract has breaking changes (listed above) and the branch has no open pull request to accept them"
+            echo "::error::the API contract has breaking changes (listed above) and this commit has no open pull request to accept them. Open one and run this job again"
             exit 1
           fi
-          if ! gh pr view "$pr" --repo "$GITHUB_REPOSITORY" --json labels --jq '.labels[].name' | grep -qx 'breaking-api'; then
+          if ! jq -e '[.labels[].name] | index("breaking-api")' "$RUNNER_TEMP/pr.json" > /dev/null; then
             echo "::error::the API contract has breaking changes (listed above). Make the change additive, or accept it: add the label breaking-api to #$pr, say what clients change under '## Migration' in its description, and run this job again"
             exit 1
           fi
-          if ! gh pr view "$pr" --repo "$GITHUB_REPOSITORY" --json body --jq '.body' | grep -q '^## Migration'; then
+          # A section with something in it, up to the next heading.
+          if ! jq -r '.body // ""' "$RUNNER_TEMP/pr.json" | tr -d '\r' \
+            | awk '/^## Migration[[:space:]]*$/ { on = 1; next } /^## / { on = 0 } on && NF { found = 1 } END { exit !found }'; then
             echo "::error::#$pr accepts a breaking change with the label breaking-api, and its description has no '## Migration' section that says what clients change"
             exit 1
           fi

@@ -294,7 +294,7 @@ func TestTheDocumentBuiltWithoutTheAPIIsTheOneItServes(t *testing.T) {
 		t.Fatalf("the served document is not JSON: %v", err)
 	}
 
-	built, err := OpenAPI(false)
+	built, err := OpenAPI()
 	if err != nil {
 		t.Fatalf("OpenAPI() = %v", err)
 	}
@@ -304,24 +304,5 @@ func TestTheDocumentBuiltWithoutTheAPIIsTheOneItServes(t *testing.T) {
 	}
 	if !reflect.DeepEqual(standalone, served) {
 		t.Errorf("the document built without the API differs from the one it serves:\nbuilt:  %s\nserved: %s", built, rec.Body)
-	}
-
-	// The form the comparison reads.
-	downgraded, err := OpenAPI(true)
-	if err != nil {
-		t.Fatalf("OpenAPI(downgrade) = %v", err)
-	}
-	var document struct {
-		OpenAPI string         `json:"openapi"`
-		Paths   map[string]any `json:"paths"`
-	}
-	if err := json.Unmarshal(downgraded, &document); err != nil {
-		t.Fatalf("the downgraded document is not JSON: %v", err)
-	}
-	if !strings.HasPrefix(document.OpenAPI, "3.0.") {
-		t.Errorf("the downgraded document is OpenAPI %q, want 3.0", document.OpenAPI)
-	}
-	if _, listed := document.Paths["/v1/auth/login"]; !listed {
-		t.Errorf("the downgraded document does not list /v1/auth/login: %v", document.Paths)
 	}
 }

@@ -21,21 +21,13 @@ import (
 // nothing behind them: no database, no Redis and no environment, so it runs
 // anywhere the code compiles, CI included.
 //
-// With downgrade it returns the OpenAPI 3.0.3 form of the document, for
-// tools that do not read 3.1.
-func OpenAPI(downgrade bool) ([]byte, error) {
+// It is the whole contract only while every route is registered whatever
+// the configuration says: a route behind `if c.Storage != nil` would be
+// missing here, and from the comparison CI makes.
+func OpenAPI() ([]byte, error) {
 	_, contract := newRouterAndContract(documentContainer())
-	document := contract.OpenAPI()
 
-	if downgrade {
-		encoded, err := document.Downgrade()
-		if err != nil {
-			return nil, fmt.Errorf("downgrade the document to OpenAPI 3.0: %w", err)
-		}
-		return indent(encoded)
-	}
-
-	encoded, err := json.Marshal(document)
+	encoded, err := json.Marshal(contract.OpenAPI())
 	if err != nil {
 		return nil, fmt.Errorf("encode the document: %w", err)
 	}

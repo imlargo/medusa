@@ -34,7 +34,8 @@ migrate:
 # starting the API. The file is not committed: CI builds its own to compare a
 # pull request with its base.
 openapi:
-	go run ./cmd/openapi > openapi.json
+	go run ./cmd/openapi > openapi.json.tmp
+	mv openapi.json.tmp openapi.json
 
 test:
 	go test ./...
