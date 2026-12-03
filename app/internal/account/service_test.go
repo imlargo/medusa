@@ -348,6 +348,100 @@ func TestSessionsAreListedAndEnded(t *testing.T) {
 	}
 }
 
+// Someone registers an address that is not theirs. The owner of the mailbox
+// gets the link, and following it verifies nothing: they have no session of
+// that account, and the session of another account does not count. A
+// sign-in at a provider with that address links nothing meanwhile. The
+// owner takes the account with a reset, which ends the registrant's
+// password and sessions and verifies the address.
+func TestTheOwnerOfAMailboxDoesNotVerifyAnAccountSomeoneElseRegistered(t *testing.T) {
+	t.Parallel()
+	svc, _ := newService(t)
+	ctx := t.Context()
+
+	registrant, err := svc.Register(ctx, "grace@example.com", "the registrant's own")
+	if err != nil {
+		t.Fatalf("Register() = %v", err)
+	}
+	_, link, err := svc.IssueEmailVerification(ctx, registrant.User.ID)
+	if err != nil {
+		t.Fatalf("IssueEmailVerification() = %v", err)
+	}
+
+	// Grace reads the mail, signed in to an account of her own.
+	grace, err := svc.Register(ctx, "grace@work.example", "correct horse")
+	if err != nil {
+		t.Fatalf("Register() = %v", err)
+	}
+	if err := svc.VerifyEmail(ctx, grace.User.ID, link); !errors.Is(err, auth.ErrInvalidOneTimeToken) {
+		t.Fatalf("VerifyEmail() with the link of another account = %v, want auth.ErrInvalidOneTimeToken", err)
+	}
+	for _, id := range []int64{registrant.User.ID, grace.User.ID} {
+		if me, err := svc.Me(ctx, id); err != nil || me.EmailVerified() {
+			t.Fatalf("Me(%d) = %+v, %v, want an address nobody verified", id, me, err)
+		}
+	}
+	if _, err := svc.SignInWith(ctx, atGoogle("g-grace", "grace@example.com", true)); !errors.Is(err, account.ErrProviderNotLinked) {
+		t.Fatalf("SignInWith() for an address nobody verified = %v, want ErrProviderNotLinked", err)
+	}
+
+	// She takes the account that has her address with a reset.
+	_, reset, err := svc.IssuePasswordReset(ctx, "grace@example.com")
+	if err != nil {
+		t.Fatalf("IssuePasswordReset() = %v", err)
+	}
+	if err := svc.ResetPassword(ctx, reset, "grace's new password"); err != nil {
+		t.Fatalf("ResetPassword() = %v", err)
+	}
+	if _, err := svc.Login(ctx, "grace@example.com", "the registrant's own"); !errors.Is(err, account.ErrInvalidCredentials) {
+		t.Errorf("Login() by the registrant after the reset = %v, want ErrInvalidCredentials", err)
+	}
+	if _, err := svc.Refresh(ctx, registrant.Tokens.RefreshToken); !errors.Is(err, auth.ErrInvalidRefreshToken) {
+		t.Errorf("Refresh() of the registrant's session after the reset = %v, want auth.ErrInvalidRefreshToken", err)
+	}
+	owner, err := svc.Login(ctx, "grace@example.com", "grace's new password")
+	if err != nil {
+		t.Fatalf("Login() by the owner after the reset = %v", err)
+	}
+	if owner.User.ID != registrant.User.ID || !owner.User.EmailVerified() {
+		t.Errorf("the owner signed in to %+v, want the account of the reset with its address verified", owner.User)
+	}
+}
+
+// A link refused for the session of another account is not used up: its
+// own account still verifies with it.
+func TestALinkRefusedForAnotherAccountStaysGoodForItsOwn(t *testing.T) {
+	t.Parallel()
+	svc, _ := newService(t)
+	ctx := t.Context()
+
+	ada, err := svc.Register(ctx, "ada@example.com", "correct horse")
+	if err != nil {
+		t.Fatalf("Register() = %v", err)
+	}
+	other, err := svc.Register(ctx, "grace@example.com", "battery staple")
+	if err != nil {
+		t.Fatalf("Register() = %v", err)
+	}
+	_, link, err := svc.IssueEmailVerification(ctx, ada.User.ID)
+	if err != nil {
+		t.Fatalf("IssueEmailVerification() = %v", err)
+	}
+
+	if err := svc.VerifyEmail(ctx, other.User.ID, link); !errors.Is(err, auth.ErrInvalidOneTimeToken) {
+		t.Fatalf("VerifyEmail() by another account = %v, want auth.ErrInvalidOneTimeToken", err)
+	}
+	if err := svc.VerifyEmail(ctx, ada.User.ID, link); err != nil {
+		t.Fatalf("VerifyEmail() by its account, after the refusal = %v", err)
+	}
+	if me, err := svc.Me(ctx, ada.User.ID); err != nil || !me.EmailVerified() {
+		t.Errorf("Me() = %+v, %v, want a verified address", me, err)
+	}
+	if me, err := svc.Me(ctx, other.User.ID); err != nil || me.EmailVerified() {
+		t.Errorf("Me() of the other account = %+v, %v, want an address nobody verified", me, err)
+	}
+}
+
 // Sending the verification again voids the link sent before, and an
 // account that is gone gets none.
 func TestANewVerificationLinkVoidsTheOneBefore(t *testing.T) {
@@ -368,10 +462,10 @@ func TestANewVerificationLinkVoidsTheOneBefore(t *testing.T) {
 		t.Fatalf("second IssueEmailVerification() = %v", err)
 	}
 
-	if err := svc.VerifyEmail(ctx, first); !errors.Is(err, auth.ErrInvalidOneTimeToken) {
+	if err := svc.VerifyEmail(ctx, registered.User.ID, first); !errors.Is(err, auth.ErrInvalidOneTimeToken) {
 		t.Errorf("VerifyEmail() with the older link = %v, want auth.ErrInvalidOneTimeToken", err)
 	}
-	if err := svc.VerifyEmail(ctx, second); err != nil {
+	if err := svc.VerifyEmail(ctx, registered.User.ID, second); err != nil {
 		t.Errorf("VerifyEmail() with the newer link = %v", err)
 	}
 
@@ -414,7 +508,7 @@ func TestVerifyingAnAddressForgetsTheCachedUser(t *testing.T) {
 	if err != nil {
 		t.Fatalf("IssueEmailVerification() = %v", err)
 	}
-	if err := svc.VerifyEmail(ctx, verification); err != nil {
+	if err := svc.VerifyEmail(ctx, userID, verification); err != nil {
 		t.Fatalf("VerifyEmail() = %v", err)
 	}
 	if err := svc.RequireVerifiedEmail(ctx, userID); err != nil {

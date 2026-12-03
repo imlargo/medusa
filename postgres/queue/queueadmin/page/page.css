@@ -16,3 +16,5 @@ th { color: var(--muted); font-weight: 500; white-space: nowrap; }
 #notice { color: var(--muted); min-height: 1.45em; }
 #notice.bad { color: #c0392b; }
 .hidden-label { clip-path: inset(50%); height: 1px; overflow: hidden; position: absolute; white-space: nowrap; width: 1px; }
+td button { white-space: nowrap; }
+td button + button { margin-left: 6px; }

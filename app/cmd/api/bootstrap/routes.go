@@ -265,7 +265,7 @@ func registerAccountRoutes(g apiGroups, c *Container) {
 	)
 	api.Post(g.public, "/auth/password/reset", h.ResetPassword,
 		api.Summary("Reset the password"),
-		api.Description("Sets a new password with the token of the link that was mailed, and signs the account out on every device. The token works once."),
+		api.Description("Sets a new password with the token of the link that was mailed, and signs the account out on every device. The address of the account is verified by it. The token works once."),
 		api.Errors(auth.ErrInvalidOneTimeToken, password.ErrTooShort, password.ErrTooLong),
 	)
 	api.Get(g.protected, "/auth/sessions", h.Sessions,
@@ -284,12 +284,13 @@ func registerAccountRoutes(g apiGroups, c *Container) {
 		api.Errors(auth.ErrInvalidToken, account.ErrCurrentSessionUnknown),
 	)
 
-	// Public: the link is often opened on another device than the one that
-	// registered. The token is the credential.
-	api.Post(g.public, "/auth/email/verify", h.VerifyEmail,
+	// Not public: the token says the mailbox was read, the session says by
+	// whoever knows the account's password. The link alone would let the
+	// owner of a mailbox verify an account someone else registered with it.
+	api.Post(g.protected, "/auth/email/verify", h.VerifyEmail,
 		api.Summary("Verify the email address"),
-		api.Description("Verifies the address of an account with the token of the link mailed to it. The token works once."),
-		api.Errors(auth.ErrInvalidOneTimeToken),
+		api.Description("Verifies the address of the signed-in account with the token of the link mailed to it. The token works once, and only for the account it was mailed for."),
+		api.Errors(auth.ErrInvalidToken, auth.ErrInvalidOneTimeToken),
 	)
 	api.Post(g.protected, "/auth/email/verification", h.ResendVerification,
 		api.Summary("Send the verification link again"),
@@ -307,7 +308,7 @@ func registerAccountRoutes(g apiGroups, c *Container) {
 		api.Description("Mails a link to the new address. The account keeps its address until the link is followed. Asking again replaces the address that was waiting and voids its link; an account can ask once every five minutes. Do not send an Idempotency-Key."),
 		api.Errors(auth.ErrInvalidToken, account.ErrWrongPassword, account.ErrEmailChangeTooSoon, account.ErrIdempotencyKeyWithPassword, user.ErrEmailTaken, user.ErrNotFound),
 	)
-	// Not public, unlike the verification: the token says which address,
+	// Not public, like the verification: the token says which address,
 	// the session says which account. Someone who only reads the new
 	// mailbox changes nothing.
 	api.Post(g.protected, "/auth/email/change/confirm", h.ConfirmEmailChange,

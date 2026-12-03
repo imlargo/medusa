@@ -31,7 +31,7 @@ A render in Butter's engine downloads its sources, encodes for minutes and uploa
 - A handler in steps does not repeat finished work after a failure, a deploy or a dead worker.
 - A step's name and the type of its value are part of what is stored: a rename repeats the step for jobs in the queue, and a changed type can fail them. Both are documented on the functions.
 - `Install` adds the column, with a constant default, so it rewrites nothing. A worker with this version needs it: `migrate` runs before the workers are deployed, as the deploy already does.
-- The steps of a job are visible only in its row. The queue admin does not show them, and its retry keeps them: `RetryFromStart` is a call of the client for now.
+- The steps of a job are visible only in its row. The queue admin lists the steps a job finished, and offers both retries: `POST /jobs/{id}/retry` keeps them and `?from=start` forgets them (#171).
 - Steps say what one job did. A handler registered with `Coalesce` stands in for other jobs, and a run of it that skips steps an earlier attempt finished would stand in for a job of another day with part of the work undone. The app's purge runs in steps and is not coalesced for that reason.
 - The steps are read with the job at every claim and rewritten at every record: tens per job, not thousands. Nothing enforces the count.
 - Every step costs two statements on the job's row, one before `fn` and one after.

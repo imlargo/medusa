@@ -7,6 +7,16 @@ All notable changes to `github.com/imlargo/medusa/postgres`. The format follows 
 ### Added
 
 - `postgres/backplane`: the `ws.Backplane` of a deployment with several replicas and no Redis. `backplane.Install(ctx, conn)` creates its two tables, in the migration step; `backplane.New(pool, logger, name)` goes to `ws.WithBackplane`. Who holds each socket is a row with an expiry, and a message to a replica is a notification, of any size: one too long for a notification waits in a table. Each hub holds one connection beside the pool, to listen; `backplane.WithConnect(connect)` opens it another way, for a pool behind PgBouncer in transaction mode, where a replica would hear nothing. It costs the database a write per open socket at each renewal of its claim, and a notifying commit per message between replicas: for hundreds of sockets and tens of messages a second. A renewal is bounded to ten seconds and the first subscription to thirty. Where there is a Redis, `redis.Backplane` is the one to use.
+- `queue.FailedJob.Steps` and `queue.ActiveJob.Steps`: the names of the steps a job finished (`queue.Step`), sorted. `queueadmin` lists them in `/failed` and `/jobs` as `steps`, and its page shows them.
+- `queueadmin`: `POST /jobs/{id}/retry?from=start` retries a failed job with `RetryFromStart`, which forgets its finished steps. The page offers it for a failed job that has steps, and its confirmation for a plain retry now says the job goes on after them.
+
+### Changed
+
+- `queue.Worker.Start` returns `queue.ErrSchemaOutdated` at once when `medusa_jobs` is missing or lacks a column this version reads, with what to do: run `queue.Install`. A worker that refused is not started again. Before, such a worker started and logged a failed claim at every poll.
+
+### Fixed
+
+- `queue.Install`, `idempotency.Install` and `flagstore.Install` wait at most five seconds to get a lock on their table. `queue.Install` runs `ALTER TABLE` on every deploy, which asks for the strongest lock also when it changes nothing: behind a transaction that was open on `medusa_jobs`, the installation waited without limit, and every claim, renewal and enqueue waited behind it. It now gives up, rolls back what it had not committed and returns an error that says to run it again (SQLSTATE 55P03). The timeout bounds the wait for a lock, not its use: an index a new version adds is still built while writes to the table wait.
 
 ## [0.9.0] - 2026-12-03
 
