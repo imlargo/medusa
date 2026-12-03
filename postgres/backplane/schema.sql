@@ -20,7 +20,9 @@ CREATE UNLOGGED TABLE IF NOT EXISTS medusa_ws_claims (
     PRIMARY KEY (backplane, key)
 );
 
-CREATE INDEX IF NOT EXISTS medusa_ws_claims_expires_at ON medusa_ws_claims (expires_at);
+-- No index on expires_at, here or on the messages: the purge reads tables of
+-- hundreds of rows once a minute, and an index on a column every renewal
+-- changes would make each of them write to it.
 
 -- A message too long for a notification waits here for the replica it is
 -- for, which is told its id and deletes the row as it reads it.
@@ -29,5 +31,3 @@ CREATE UNLOGGED TABLE IF NOT EXISTS medusa_ws_messages (
     payload    bytea       NOT NULL,
     created_at timestamptz NOT NULL DEFAULT now()
 );
-
-CREATE INDEX IF NOT EXISTS medusa_ws_messages_created_at ON medusa_ws_messages (created_at);

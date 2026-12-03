@@ -410,3 +410,61 @@ func TestNewRefusesWhatItCannotWorkWith(t *testing.T) {
 		}()
 	}
 }
+
+// What a replica cannot read is dropped, never handed on: a notification of
+// another version, one that is not base64, a stored message that is gone.
+func TestANotificationThatCannotBeReadIsNotAMessage(t *testing.T) {
+	t.Parallel()
+	plane, _ := newPlane(t)
+
+	for name, notification := range map[string]string{
+		"nothing":            "",
+		"an unknown kind":    "zabc",
+		"not base64":         "i***",
+		"an id not a number": "sabc",
+	} {
+		if payload, found, err := plane.read(t.Context(), notification); err == nil || found {
+			t.Errorf("read(%s) = %q, %v, %v, want an error", name, payload, found, err)
+		}
+	}
+	if payload, found, err := plane.read(t.Context(), "s424242"); err != nil || found {
+		t.Errorf("read of a stored message that is gone = %q, %v, %v, want not found and no error", payload, found, err)
+	}
+}
+
+// stop returns when the handler that is running has returned.
+func TestStopWaitsForTheHandlerThatIsRunning(t *testing.T) {
+	t.Parallel()
+	plane, _ := newPlane(t)
+
+	running, release := make(chan struct{}), make(chan struct{})
+	var finished atomic.Bool
+	stop, err := plane.Subscribe(t.Context(), "one", func([]byte) {
+		close(running)
+		<-release
+		finished.Store(true)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := plane.Publish(t.Context(), "one", []byte("slow")); err != nil {
+		t.Fatal(err)
+	}
+	<-running
+
+	stopped := make(chan struct{})
+	go func() {
+		stop()
+		close(stopped)
+	}()
+	select {
+	case <-stopped:
+		t.Fatal("stop returned while the handler was running")
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(release)
+	<-stopped
+	if !finished.Load() {
+		t.Error("stop returned before the handler did")
+	}
+}

@@ -69,7 +69,7 @@ flowchart TD
    - the JWT signer
    - Redis (optional, pinged)
    - the SSE broker, on a Redis stream when Redis is configured
-   - the websocket hub, with its backplane: Redis when it is configured, Postgres otherwise
+   - the websocket hub, with its backplane: Redis when it is configured, Postgres with `SOCKET_BACKPLANE=postgres`
    - object storage (optional, bucket checked)
    - Prometheus metrics
    - the rate limiter
@@ -267,8 +267,8 @@ Every log line written with a traced context carries `trace_id` and `span_id`, n
 - **Authentication.** A ticket in `?ticket=`, from `POST /v1/device/ticket`, checked before the upgrade: a refusal is a problem document like any other. The tickets are of their own purpose, so one for the event stream does not open the socket.
 - **One per user.** The socket's key is the user. A second device closes the first with the status 4000.
 - **Expiry.** A socket is closed with the status 4001 one access-token lifetime after it opened: the ticket carries no expiry, and nothing else would end a socket after a sign-out or a password reset. The device gets a new ticket and connects again.
-- **Commands.** `POST /v1/device/commands` writes `{"id", "command", "args"}` to the socket and waits five seconds for `{"id", "result"}`. The reading loop pairs the two by the id. A device that is not connected answers 422 `ws.not_connected`; one that does not reply, 503 `ws.no_reply`; and when Redis cannot be reached, 503 `ws.unavailable`.
-- **Replicas.** With `REDIS_URL` each replica claims the keys of its sockets in Redis and listens on a channel of its own. A command made on another replica is published to the one that holds the socket, and the reply comes back the same way. A message is written at most once: one sent while its replica dies ends with `ws.no_reply`. Without Redis the replicas do the same through Postgres: the claims are rows of `medusa_ws_claims` and the channels are `LISTEN/NOTIFY`, on one connection per replica beside the pool ([ADR 0018](adr/0018-a-websocket-backplane-on-postgres.md)). That costs the database a write per socket at each renewal and suits hundreds of sockets, not more. The tickets that open a socket are still kept in memory without Redis, so a ticket is redeemed on the replica that issued it.
+- **Commands.** `POST /v1/device/commands` writes `{"id", "command", "args"}` to the socket and waits five seconds for `{"id", "result"}`. The reading loop pairs the two by the id. A device that is not connected answers 422 `ws.not_connected`; one that does not reply, 503 `ws.no_reply`; and when the backplane (Redis, or Postgres) cannot be reached, 503 `ws.unavailable`.
+- **Replicas.** With `REDIS_URL` each replica claims the keys of its sockets in Redis and listens on a channel of its own. A command made on another replica is published to the one that holds the socket, and the reply comes back the same way. A message is written at most once: one sent while its replica dies ends with `ws.no_reply`. Without Redis a replica reaches its own sockets only, unless `SOCKET_BACKPLANE=postgres`: the replicas then do the same through Postgres: the claims are rows of `medusa_ws_claims` and the channels are `LISTEN/NOTIFY`, on one connection per replica beside the pool ([ADR 0018](adr/0018-a-websocket-backplane-on-postgres.md)). That costs the database a write per socket at each renewal and suits hundreds of sockets, not more. The tickets that open a socket are still kept in memory without Redis, so a ticket is redeemed on the replica that issued it (#178).
 - **Liveness.** A socket is pinged every 30 seconds and dropped when it does not answer. The claims of a replica that died expire within a minute.
 - **The request's deadline** does not apply: the socket keeps the values of the request's context, the request ID among them, and none of its deadline.
 

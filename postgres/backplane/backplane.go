@@ -73,15 +73,21 @@ func Install(ctx context.Context, conn postgres.Conn) error {
 }
 
 const (
-	// purgeEvery is how often a subscribed backplane removes what ran out.
-	purgeEvery = time.Minute
+	// purgeInterval is how often a subscribed backplane removes what ran out.
+	purgeInterval = time.Minute
 
 	// messageLife is how long a stored message waits for its replica. A
 	// hub gives up on a request long before.
 	messageLife = 5 * time.Minute
 
-	// opTimeout bounds a statement the backplane runs for itself.
+	// opTimeout bounds a statement the backplane runs for itself, and a
+	// renewal: the hub renews with a context that has no deadline, and one
+	// renewal that hangs would let every claim of the replica run out.
 	opTimeout = 10 * time.Second
+
+	// subscribeTimeout bounds how long Subscribe waits for the database
+	// to listen, when its caller set no shorter time.
+	subscribeTimeout = 30 * time.Second
 
 	// A notification says how its message travels with its first byte.
 	inline = 'i' // the message follows, in base64
@@ -90,7 +96,7 @@ const (
 
 // maxInline is the longest message that fits in a notification, after the
 // byte that says how it travels and the base64 that makes it text.
-var maxInline = base64.StdEncoding.DecodedLen(postgres.MaxNotifyPayload-1) - 2
+var maxInline = base64.StdEncoding.DecodedLen(postgres.MaxNotifyPayload - 1)
 
 // Backplane is what the websocket hubs of several replicas share: who holds
 // the connection of a key, and a channel to each replica. A holder is a
@@ -177,6 +183,8 @@ func (b *Backplane) Renew(ctx context.Context, key, holder string, ttl time.Dura
 	if ttl <= 0 {
 		return false, fmt.Errorf("backplane: renew %s: the ttl must be positive, got %s", key, ttl)
 	}
+	ctx, cancel := context.WithTimeout(ctx, opTimeout)
+	defer cancel()
 	tag, err := b.pool.Exec(ctx, `
 		INSERT INTO medusa_ws_claims AS c (backplane, key, holder, expires_at)
 		VALUES ($1, $2, $3, now() + make_interval(secs => $4::double precision))
@@ -248,8 +256,10 @@ func (b *Backplane) Publish(ctx context.Context, replica string, payload []byte)
 
 // Subscribe calls handle with each payload published to replica, one at a
 // time, until stop is called. It returns once the database confirmed the
-// subscription, which is all ctx bounds. A connection that drops is opened
-// again; what was published meanwhile is lost.
+// subscription, which is all ctx bounds, and fails when it has not within
+// thirty seconds: a replica that cannot listen is not left serving. After
+// that a connection that drops is opened again; what was published
+// meanwhile is lost.
 //
 // While it is subscribed, the replica also deletes the claims and the
 // stored messages that ran out, every minute.
@@ -264,6 +274,9 @@ func (b *Backplane) Subscribe(ctx context.Context, replica string, handle func(p
 	listener.Handle(b.channel(replica), func(ctx context.Context, notification string) {
 		payload, found, err := b.read(ctx, notification)
 		if err != nil {
+			if ctx.Err() != nil {
+				return // the subscription is stopping
+			}
 			// At most once: the hub that sent it gives up at its deadline.
 			b.logger.WarnContext(ctx, "a message to this replica was dropped", slog.String("backplane", b.name), slog.Any("error", err))
 			return
@@ -277,18 +290,20 @@ func (b *Backplane) Subscribe(ctx context.Context, replica string, handle func(p
 	run, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	var work sync.WaitGroup
 	work.Go(func() { _ = listener.Start(run) })
-	work.Go(func() { b.purgeEvery(run, purgeEvery) })
+	work.Go(func() { b.purgeEvery(run, purgeInterval) })
 	stop = sync.OnceFunc(func() {
 		cancel()
 		work.Wait()
 	})
 
+	wait, done := context.WithTimeout(ctx, subscribeTimeout)
+	defer done()
 	select {
 	case <-listening:
 		return stop, nil
-	case <-ctx.Done():
+	case <-wait.Done():
 		stop()
-		return nil, fmt.Errorf("backplane: subscribe %s: %w", replica, ctx.Err())
+		return nil, fmt.Errorf("backplane: subscribe %s: the database did not listen: %w", replica, wait.Err())
 	}
 }
 
@@ -300,11 +315,11 @@ func (b *Backplane) read(ctx context.Context, notification string) (payload []by
 	}
 	switch how, rest := notification[0], notification[1:]; how {
 	case inline:
-		payload, err := base64.StdEncoding.DecodeString(rest)
+		decoded, err := base64.StdEncoding.DecodeString(rest)
 		if err != nil {
 			return nil, false, fmt.Errorf("decode the message: %w", err)
 		}
-		return payload, true, nil
+		return decoded, true, nil
 	case stored:
 		id, err := strconv.ParseInt(rest, 10, 64)
 		if err != nil {

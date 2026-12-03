@@ -90,7 +90,7 @@ const (
 	socketPrefix = redisKeyPrefix + ":sockets"
 
 	// socketBackplane names the same thing in Postgres, for a deployment
-	// without Redis.
+	// that set SOCKET_BACKPLANE=postgres.
 	socketBackplane = "device.sockets"
 
 	// signInPrefix is where the sign-ins at a provider are kept while they
@@ -326,7 +326,11 @@ func (c *Container) initInfrastructure(ctx context.Context, opts Options) error 
 	c.onClose(eventLog.Close)
 	c.Events = sse.NewBroker("events", eventLog)
 	c.EventsLifecycle = sse.NewLifecycle()
-	c.Sockets = newSocketHub(c.RedisClient, c.DB, c.Logger, allowedOrigins(c))
+	var socketsOnPostgres *pgxpool.Pool
+	if cfg.Runtime.SocketBackplane == config.SocketBackplanePostgres {
+		socketsOnPostgres = c.DB
+	}
+	c.Sockets = newSocketHub(c.RedisClient, socketsOnPostgres, c.Logger, allowedOrigins(c))
 
 	if opts.WithStorage && cfg.Storage.Enabled() {
 		fileStorage, err := storage.NewFileStorage(ctx, cfg.Storage.Provider, cfg.Storage.Config)
@@ -577,16 +581,17 @@ func (c *Container) tickets(prefix, purpose string) *auth.Tickets {
 
 // newSocketHub builds the hub of this replica's websockets. The replicas
 // share which of them holds each socket, and reach each other, through
-// Redis when there is one and through Postgres otherwise: a command to a
-// device finds its socket from any of them. The pages that may open a
+// Postgres when the deployment asked for it (pool is then not nil) and
+// through Redis when there is one. With neither the hub reaches its own
+// sockets, which is right for one replica only. The pages that may open a
 // socket are the ones CORS allows to call the API.
 func newSocketHub(client *goredis.Client, pool *pgxpool.Pool, logger *slog.Logger, origins []string) *ws.Hub {
 	opts := []ws.Option{ws.WithOrigins(origins...)}
 	switch {
-	case client != nil:
-		opts = append(opts, ws.WithBackplane(redis.NewBackplane(client, socketPrefix)))
 	case pool != nil:
 		opts = append(opts, ws.WithBackplane(backplane.New(pool, logger, socketBackplane)))
+	case client != nil:
+		opts = append(opts, ws.WithBackplane(redis.NewBackplane(client, socketPrefix)))
 	}
 	return ws.NewHub(logger, opts...)
 }
