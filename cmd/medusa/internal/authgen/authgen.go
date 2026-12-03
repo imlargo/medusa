@@ -328,6 +328,10 @@ internal/user. What is left to do by hand:
        token.NewRepository(pool)     // auth.OneTimeTokenStore, for auth.NewOneTimeTokens
        identity.NewRepository(pool)  // who a provider account signs in to
 
+   Where a password is reset, also call identity.Repository.DeleteOfUser in
+   the same transaction: whoever knew the old password may have linked a
+   provider account of their own.
+
 The files are the application's from here: change them as it needs. Running
 this again creates only what is missing and never writes over a file.
 `
