@@ -201,6 +201,7 @@ func registerRoutes(router *gin.Engine, c *Container) *api.API {
 	}
 
 	registerAccountRoutes(groups, c)
+	registerProviderRoutes(groups, c)
 	registerEventRoutes(groups, c)
 
 	return contract
@@ -307,6 +308,43 @@ func registerAccountRoutes(g apiGroups, c *Container) {
 	api.Get(g.protected, "/auth/user", h.Me,
 		api.Summary("The signed-in user"),
 		api.Errors(auth.ErrInvalidToken, user.ErrNotFound),
+	)
+}
+
+// registerProviderRoutes registers the sign-in at identity providers. The
+// routes are there whichever providers are configured: one that is not
+// answers account.provider_unknown.
+func registerProviderRoutes(g apiGroups, c *Container) {
+	h := c.Handlers.Providers
+
+	// Pages a browser navigates to, not calls: plain Gin handlers that
+	// always answer with a redirect. Document lists them.
+	start := "/auth/providers/:" + account.ProviderParam + "/start"
+	callback := "/auth/providers/:" + account.ProviderParam + "/callback"
+	g.public.Router().GET(start, h.Start())
+	g.public.Router().GET(callback, h.Callback())
+
+	api.Document(g.public, http.MethodGet, "/auth/providers/{"+account.ProviderParam+"}/start",
+		api.Summary("Sign in at an identity provider"),
+		api.Description("Send the browser here, as a navigation and not as a call: it is redirected to the provider (google, microsoft or github) to sign in. It ends on the frontend's /auth/callback, with provider and code in the URL's fragment, or provider and error when the sign-in did not complete. The error is the code of a problem: oidc.sign_in_refused when the user declined, oidc.invalid_callback or oidc.sign_in_failed when the sign-in has to be started again, oidc.provider_unavailable, account.provider_unknown or server.internal. Trade the code with POST /v1/auth/providers/exchange to sign in, or with POST /v1/auth/providers/link to link the provider to the signed-in account."),
+		api.Status(http.StatusFound),
+	)
+	api.Document(g.public, http.MethodGet, "/auth/providers/{"+account.ProviderParam+"}/callback",
+		api.Summary("Where the provider sends the browser back"),
+		api.Description("The redirect URL to register at the provider. No client calls it."),
+		api.Status(http.StatusFound),
+	)
+
+	// Under the auth rate limit, like every POST under /v1/auth.
+	api.Post(g.public, "/auth/providers/exchange", h.Exchange,
+		api.Summary("Sign in with the code of a provider sign-in"),
+		api.Description("Trades the code the browser landed with for a session. The code works once and for a minute. A provider account that is not linked signs in by its email, when the provider verified it: to the account with that address if its own address is verified, or to a new account. Otherwise sign in with the password and link the provider."),
+		api.Errors(account.ErrInvalidSignInCode, account.ErrProviderEmailUnverified, account.ErrProviderNotLinked),
+	)
+	api.Post(g.protected, "/auth/providers/link", h.Link,
+		api.Summary("Link a provider to the signed-in account"),
+		api.Description("Trades the code the browser landed with for a link: from then on, signing in at the provider with that account signs in to this one. Linking it again changes nothing."),
+		api.Errors(auth.ErrInvalidToken, account.ErrInvalidSignInCode, account.ErrProviderAccountTaken, account.ErrProviderAlreadyLinked),
 	)
 }
 

@@ -13,6 +13,7 @@ import (
 
 	"github.com/imlargo/medusa/app/internal/account"
 	"github.com/imlargo/medusa/app/internal/database/migrations"
+	"github.com/imlargo/medusa/app/internal/identity"
 	"github.com/imlargo/medusa/app/internal/session"
 	"github.com/imlargo/medusa/app/internal/store"
 	"github.com/imlargo/medusa/app/internal/token"
@@ -28,7 +29,7 @@ func TestSessionRoutes(t *testing.T) {
 		t.Fatalf("install the job queue: %v", err)
 	}
 	router := newRouter(newTestContainer(t, func(c *Container) {
-		service := account.NewService(store.New(pool), user.NewRepository(pool), session.NewRepository(pool), token.NewRepository(pool), c.JWT, time.Minute, time.Hour, 0)
+		service := account.NewService(store.New(pool), user.NewRepository(pool), session.NewRepository(pool), token.NewRepository(pool), identity.NewRepository(pool), c.JWT, time.Minute, time.Hour, 0)
 		c.Handlers.Account = account.NewHandler(service)
 	}))
 

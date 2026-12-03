@@ -1,0 +1,135 @@
+package account_test
+
+import (
+	"errors"
+	"testing"
+
+	"github.com/imlargo/medusa/auth/oidc"
+	"github.com/imlargo/medusa/postgres/events/eventstest"
+
+	"github.com/imlargo/medusa/app/internal/account"
+	"github.com/imlargo/medusa/app/internal/user"
+)
+
+// atGoogle is an account at a provider, as the provider vouched for it.
+func atGoogle(subject, email string, verified bool) oidc.Identity {
+	return oidc.Identity{Provider: oidc.NameGoogle, Subject: subject, Email: email, EmailVerified: verified, Name: "Ada"}
+}
+
+// wantUser fails the test unless a sign-in succeeded as the user with id.
+func wantUser(t *testing.T, signedIn *account.Session, err error, id int64, what string) {
+	t.Helper()
+	if err != nil {
+		t.Fatalf("%s = %v", what, err)
+	}
+	if signedIn.User.ID != id {
+		t.Errorf("%s signed in user %d, want %d", what, signedIn.User.ID, id)
+	}
+}
+
+func TestAProviderAccountNobodyKnowsBecomesANewVerifiedAccount(t *testing.T) {
+	t.Parallel()
+	svc, pool, _ := newAccount(t)
+	ctx := t.Context()
+
+	signedIn, err := svc.SignInWith(ctx, atGoogle("g-grace", "Grace@Example.com", true))
+	if err != nil {
+		t.Fatalf("SignInWith() = %v", err)
+	}
+	if signedIn.User.Email != "grace@example.com" || !signedIn.User.EmailVerified() {
+		t.Errorf("SignInWith() user = %+v, want grace@example.com, verified: the provider checked the address", signedIn.User)
+	}
+	if signedIn.Tokens.AccessToken == "" || signedIn.Tokens.RefreshToken == "" {
+		t.Error("SignInWith() returned no tokens")
+	}
+
+	// The account exists like any other: whoever reacts to a registration
+	// hears of it. The other event is the account newAccount registered.
+	heard := false
+	for _, registered := range eventstest.Published[account.Registered](t, pool, account.EventRegistered) {
+		heard = heard || registered.UserID == signedIn.User.ID
+	}
+	if !heard {
+		t.Errorf("no %s event was published for the new account", account.EventRegistered)
+	}
+
+	// It has no password: none signs in, the empty one included.
+	for _, guess := range []string{"", "correct horse"} {
+		if _, err := svc.Login(ctx, "grace@example.com", guess); !errors.Is(err, account.ErrInvalidCredentials) {
+			t.Errorf("Login() with %q of an account that has no password = %v, want ErrInvalidCredentials", guess, err)
+		}
+	}
+
+	// The provider's account is the same one next time, whatever it calls
+	// itself by then.
+	again, err := svc.SignInWith(ctx, atGoogle("g-grace", "renamed@example.com", false))
+	wantUser(t, again, err, signedIn.User.ID, "SignInWith() again, under another email")
+}
+
+func TestAProviderAccountSignsInToTheAccountOfItsEmailOnlyWhenBothAreVerified(t *testing.T) {
+	t.Parallel()
+	svc, pool, ada := newAccount(t)
+	ctx := t.Context()
+
+	// The provider did not check the address: it says nothing about whose
+	// account this is.
+	if _, err := svc.SignInWith(ctx, atGoogle("g-ada", "ada@example.com", false)); !errors.Is(err, account.ErrProviderEmailUnverified) {
+		t.Errorf("SignInWith() with an email the provider did not verify = %v, want ErrProviderEmailUnverified", err)
+	}
+	if _, err := svc.SignInWith(ctx, oidc.Identity{Provider: oidc.NameGitHub, Subject: "42"}); !errors.Is(err, account.ErrProviderEmailUnverified) {
+		t.Errorf("SignInWith() with no email = %v, want ErrProviderEmailUnverified", err)
+	}
+
+	// The account never proved its address: whoever registered it may not
+	// be the one who reads that mailbox, and knows its password.
+	if _, err := svc.SignInWith(ctx, atGoogle("g-ada", "ada@example.com", true)); !errors.Is(err, account.ErrProviderNotLinked) {
+		t.Errorf("SignInWith() to an account with an unverified address = %v, want ErrProviderNotLinked", err)
+	}
+
+	if err := user.NewRepository(pool).MarkEmailVerified(ctx, ada.User.ID); err != nil {
+		t.Fatal(err)
+	}
+	signedIn, err := svc.SignInWith(ctx, atGoogle("g-ada", "ADA@example.com", true))
+	wantUser(t, signedIn, err, ada.User.ID, "SignInWith() with both addresses verified")
+	// Linked from then on: no second account, and the password still works.
+	if _, err := svc.Login(ctx, "ada@example.com", "correct horse"); err != nil {
+		t.Errorf("Login() with the password after a provider was linked = %v", err)
+	}
+	if published := eventstest.Published[account.Registered](t, pool, account.EventRegistered); len(published) != 1 {
+		t.Errorf("published %+v, want no new account", published)
+	}
+}
+
+func TestASignedInAccountLinksAProviderWhateverTheEmails(t *testing.T) {
+	t.Parallel()
+	svc, _, ada := newAccount(t)
+	ctx := t.Context()
+	// Another address than the account's, and not verified: the session is
+	// what allows the link.
+	work := atGoogle("g-work", "ada@work.example", false)
+
+	if err := svc.LinkIdentity(ctx, ada.User.ID, work); err != nil {
+		t.Fatalf("LinkIdentity() = %v", err)
+	}
+	if err := svc.LinkIdentity(ctx, ada.User.ID, work); err != nil {
+		t.Errorf("LinkIdentity() of the account already linked = %v, want nothing to change", err)
+	}
+	signedIn, err := svc.SignInWith(ctx, work)
+	wantUser(t, signedIn, err, ada.User.ID, "SignInWith() the linked account")
+
+	if err := svc.LinkIdentity(ctx, ada.User.ID, atGoogle("g-personal", "ada@example.com", true)); !errors.Is(err, account.ErrProviderAlreadyLinked) {
+		t.Errorf("LinkIdentity() of a second account of the provider = %v, want ErrProviderAlreadyLinked", err)
+	}
+
+	grace, err := svc.Register(ctx, "grace@example.com", "another passphrase")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.LinkIdentity(ctx, grace.User.ID, work); !errors.Is(err, account.ErrProviderAccountTaken) {
+		t.Errorf("LinkIdentity() of an account that signs in to someone else = %v, want ErrProviderAccountTaken", err)
+	}
+	// The same subject at another provider is another account.
+	if err := svc.LinkIdentity(ctx, grace.User.ID, oidc.Identity{Provider: oidc.NameGitHub, Subject: "g-work"}); err != nil {
+		t.Errorf("LinkIdentity() of the same subject at another provider = %v", err)
+	}
+}

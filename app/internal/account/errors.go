@@ -35,6 +35,37 @@ var (
 	// address is theirs. The client offers to send the verification again.
 	ErrEmailNotVerified = apperr.PermissionDenied("account.email_not_verified", "verify your email address to do this")
 
+	// ErrProviderUnknown: the sign-in names a provider the application does
+	// not have, or has not configured.
+	ErrProviderUnknown = apperr.NotFound("account.provider_unknown", "this sign-in provider is not available")
+
+	// ErrInvalidSignInCode: the code a sign-in at a provider ended with is
+	// unknown, expired or already used. It is not a 401: the route that
+	// links a provider is called by a signed-in client, which would take
+	// one as the end of its session.
+	ErrInvalidSignInCode = apperr.Invalid("account.invalid_sign_in_code", "the sign-in code is invalid or expired: start the sign-in again")
+
+	// ErrProviderEmailUnverified: the provider account is linked to no
+	// user, and the provider did not verify an email for it, so it says
+	// nothing about whose account it is. The user signs in with a password
+	// and links the provider from the account.
+	ErrProviderEmailUnverified = apperr.PermissionDenied("account.provider_email_unverified", "the provider did not verify an email address for this account: sign in with your password and link the provider from your account")
+
+	// ErrProviderNotLinked: an account with the provider's email exists,
+	// and nobody proved that its address belongs to its owner. Signing the
+	// provider account in to it would hand it to whoever registered the
+	// address first. The user signs in with a password and links the
+	// provider from the account.
+	ErrProviderNotLinked = apperr.Conflict("account.provider_not_linked", "an account with this email address exists: sign in with its password and link the provider from your account")
+
+	// ErrProviderAccountTaken: the provider account being linked already
+	// signs in to another user.
+	ErrProviderAccountTaken = apperr.Conflict("account.provider_account_taken", "this provider account is already linked to another account")
+
+	// ErrProviderAlreadyLinked: the user already has another account of the
+	// provider linked.
+	ErrProviderAlreadyLinked = apperr.Conflict("account.provider_already_linked", "your account already has another account of this provider linked")
+
 	// ErrPasswordHashFailed: the password could not be hashed, or the stored
 	// hash could not be read.
 	ErrPasswordHashFailed = apperr.Internal("account.password_hash_failed", "could not process the password")

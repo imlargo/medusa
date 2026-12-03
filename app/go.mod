@@ -9,6 +9,7 @@ require (
 	github.com/imlargo/medusa v0.3.0
 	github.com/imlargo/medusa/api v0.0.0
 	github.com/imlargo/medusa/auth v0.0.0
+	github.com/imlargo/medusa/auth/oidc v0.0.0
 	github.com/imlargo/medusa/env v0.0.0
 	github.com/imlargo/medusa/mail v0.0.0
 	github.com/imlargo/medusa/postgres v0.0.0
@@ -53,11 +54,13 @@ require (
 	github.com/cenkalti/backoff/v5 v5.0.3 // indirect
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
 	github.com/cloudwego/base64x v0.1.7 // indirect
+	github.com/coreos/go-oidc/v3 v3.21.0 // indirect
 	github.com/danielgtaylor/huma/v2 v2.41.0 // indirect
 	github.com/felixge/httpsnoop v1.1.0 // indirect
 	github.com/gabriel-vasile/mimetype v1.4.16 // indirect
 	github.com/gin-contrib/cors v1.7.7 // indirect
 	github.com/gin-contrib/sse v1.2.1 // indirect
+	github.com/go-jose/go-jose/v4 v4.1.9 // indirect
 	github.com/go-logr/logr v1.4.4 // indirect
 	github.com/go-logr/stdr v1.2.2 // indirect
 	github.com/go-playground/locales v0.14.2 // indirect
@@ -107,6 +110,7 @@ require (
 	go.uber.org/multierr v1.11.0 // indirect
 	golang.org/x/arch v0.33.0 // indirect
 	golang.org/x/net v0.63.0 // indirect
+	golang.org/x/oauth2 v0.36.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect
 	golang.org/x/sys v0.50.0 // indirect
 	golang.org/x/text v0.44.0 // indirect
@@ -122,6 +126,7 @@ replace (
 	github.com/imlargo/medusa => ../
 	github.com/imlargo/medusa/api => ../api
 	github.com/imlargo/medusa/auth => ../auth
+	github.com/imlargo/medusa/auth/oidc => ../auth/oidc
 	github.com/imlargo/medusa/env => ../env
 	github.com/imlargo/medusa/mail => ../mail
 	github.com/imlargo/medusa/postgres => ../postgres

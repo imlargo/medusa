@@ -4,6 +4,10 @@ All notable changes to `github.com/imlargo/medusa/api`. The format follows [Keep
 
 ## [Unreleased]
 
+### Added
+
+- `Document` lists the parameters the path names (`/exports/{id}`), as required strings, and takes `Status` for a route that does not answer 200, such as a redirect.
+
 ## [0.1.0] - 2026-11-28
 
 ### Added

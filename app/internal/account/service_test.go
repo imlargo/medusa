@@ -25,6 +25,7 @@ import (
 
 	"github.com/imlargo/medusa/app/internal/account"
 	"github.com/imlargo/medusa/app/internal/database/migrations"
+	"github.com/imlargo/medusa/app/internal/identity"
 	"github.com/imlargo/medusa/app/internal/session"
 	"github.com/imlargo/medusa/app/internal/store"
 	"github.com/imlargo/medusa/app/internal/throttle"
@@ -39,7 +40,7 @@ func newService(t *testing.T) (*account.Service, *auth.JWT[int64]) {
 	if err := queue.Install(t.Context(), pool); err != nil {
 		t.Fatalf("install the job queue: %v", err)
 	}
-	return account.NewService(store.New(pool), user.NewRepository(pool), session.NewRepository(pool), token.NewRepository(pool), tokens, time.Minute, time.Hour, 0), tokens
+	return account.NewService(store.New(pool), user.NewRepository(pool), session.NewRepository(pool), token.NewRepository(pool), identity.NewRepository(pool), tokens, time.Minute, time.Hour, 0), tokens
 }
 
 func TestRegisterThenLogin(t *testing.T) {
@@ -103,7 +104,7 @@ func TestRegisterTwiceIsEmailTaken(t *testing.T) {
 // the client's input to fix, with the rule it broke.
 func TestRegisterAppliesThePasswordPolicy(t *testing.T) {
 	t.Parallel()
-	svc := account.NewService(store.New(nil), user.NewRepository(nil), session.NewRepository(nil), token.NewRepository(nil), auth.MustNewJWT[int64](strings.Repeat("s", 32)), time.Minute, time.Hour, 0)
+	svc := account.NewService(store.New(nil), user.NewRepository(nil), session.NewRepository(nil), token.NewRepository(nil), identity.NewRepository(nil), auth.MustNewJWT[int64](strings.Repeat("s", 32)), time.Minute, time.Hour, 0)
 
 	if _, err := svc.Register(t.Context(), "ada@example.com", "too short"); !errors.Is(err, password.ErrTooShort) {
 		t.Errorf("Register() with 9 characters = %v, want password.ErrTooShort", err)
@@ -122,7 +123,7 @@ func TestLoginUpgradesAnOldHash(t *testing.T) {
 		t.Fatalf("install the job queue: %v", err)
 	}
 	users := user.NewRepository(pool)
-	svc := account.NewService(store.New(pool), users, session.NewRepository(pool), token.NewRepository(pool), auth.MustNewJWT[int64](strings.Repeat("s", 32)), time.Minute, time.Hour, 0)
+	svc := account.NewService(store.New(pool), users, session.NewRepository(pool), token.NewRepository(pool), identity.NewRepository(pool), auth.MustNewJWT[int64](strings.Repeat("s", 32)), time.Minute, time.Hour, 0)
 	ctx := t.Context()
 
 	legacy, err := bcrypt.GenerateFromPassword([]byte("an old password"), bcrypt.MinCost)
@@ -162,7 +163,7 @@ func TestMeForgetsACachedUserWhenItsWriteCommits(t *testing.T) {
 	cache := redis.NewCache[user.User](redistest.New(t), slog.New(slog.DiscardHandler), redistest.Prefix(t), time.Minute)
 	users := user.NewRepository(pool)
 	shared := store.New(pool)
-	svc := account.NewService(shared, users, session.NewRepository(pool), token.NewRepository(pool), auth.MustNewJWT[int64](strings.Repeat("s", 32)), time.Minute, time.Hour, 0, account.WithUserCache(cache))
+	svc := account.NewService(shared, users, session.NewRepository(pool), token.NewRepository(pool), identity.NewRepository(pool), auth.MustNewJWT[int64](strings.Repeat("s", 32)), time.Minute, time.Hour, 0, account.WithUserCache(cache))
 	ctx := t.Context()
 
 	// A bcrypt hash, so that signing in rewrites the user's row.
@@ -395,7 +396,7 @@ func TestVerifyingAnAddressForgetsTheCachedUser(t *testing.T) {
 		t.Fatalf("install the job queue: %v", err)
 	}
 	cache := redis.NewCache[user.User](redistest.New(t), slog.New(slog.DiscardHandler), redistest.Prefix(t), time.Minute)
-	svc := account.NewService(store.New(pool), user.NewRepository(pool), session.NewRepository(pool), token.NewRepository(pool), auth.MustNewJWT[int64](strings.Repeat("s", 32)), time.Minute, time.Hour, 0, account.WithUserCache(cache))
+	svc := account.NewService(store.New(pool), user.NewRepository(pool), session.NewRepository(pool), token.NewRepository(pool), identity.NewRepository(pool), auth.MustNewJWT[int64](strings.Repeat("s", 32)), time.Minute, time.Hour, 0, account.WithUserCache(cache))
 	ctx := t.Context()
 
 	registered, err := svc.Register(ctx, "ada@example.com", "correct horse")
@@ -430,7 +431,7 @@ func TestASignInDuringAResetDoesNotOutliveIt(t *testing.T) {
 		t.Fatalf("install the job queue: %v", err)
 	}
 	users, sessions := user.NewRepository(pool), session.NewRepository(pool)
-	svc := account.NewService(store.New(pool), users, sessions, token.NewRepository(pool), auth.MustNewJWT[int64](strings.Repeat("s", 32)), time.Minute, time.Hour, 0)
+	svc := account.NewService(store.New(pool), users, sessions, token.NewRepository(pool), identity.NewRepository(pool), auth.MustNewJWT[int64](strings.Repeat("s", 32)), time.Minute, time.Hour, 0)
 	ctx := t.Context()
 
 	registered, err := svc.Register(ctx, "ada@example.com", "correct horse")
@@ -512,7 +513,7 @@ func TestLoginSlowsAnAccountAfterFailedSignIns(t *testing.T) {
 		now = now.Add(d)
 	}
 	logins := throttle.New(pool, throttle.WithClock(clock))
-	svc := account.NewService(store.New(pool), user.NewRepository(pool), session.NewRepository(pool), token.NewRepository(pool), auth.MustNewJWT[int64](strings.Repeat("s", 32)), time.Minute, time.Hour, 0, account.WithLoginThrottle(logins))
+	svc := account.NewService(store.New(pool), user.NewRepository(pool), session.NewRepository(pool), token.NewRepository(pool), identity.NewRepository(pool), auth.MustNewJWT[int64](strings.Repeat("s", 32)), time.Minute, time.Hour, 0, account.WithLoginThrottle(logins))
 	ctx := t.Context()
 
 	if _, err := svc.Register(ctx, "ada@example.com", "correct horse"); err != nil {
@@ -555,7 +556,7 @@ func TestAPasswordResetEndsTheWait(t *testing.T) {
 	}
 	// A clock that stands still: the wait never ends by itself.
 	started := time.Now()
-	svc := account.NewService(store.New(pool), user.NewRepository(pool), session.NewRepository(pool), token.NewRepository(pool), auth.MustNewJWT[int64](strings.Repeat("s", 32)), time.Minute, time.Hour, 0, account.WithLoginThrottle(throttle.New(pool, throttle.WithClock(func() time.Time { return started }))))
+	svc := account.NewService(store.New(pool), user.NewRepository(pool), session.NewRepository(pool), token.NewRepository(pool), identity.NewRepository(pool), auth.MustNewJWT[int64](strings.Repeat("s", 32)), time.Minute, time.Hour, 0, account.WithLoginThrottle(throttle.New(pool, throttle.WithClock(func() time.Time { return started }))))
 	ctx := t.Context()
 
 	if _, err := svc.Register(ctx, "ada@example.com", "correct horse"); err != nil {
@@ -588,7 +589,7 @@ func newAccount(t *testing.T, opts ...account.Option) (*account.Service, *pgxpoo
 	if err := queue.Install(t.Context(), pool); err != nil {
 		t.Fatalf("install the job queue: %v", err)
 	}
-	svc := account.NewService(store.New(pool), user.NewRepository(pool), session.NewRepository(pool), token.NewRepository(pool), auth.MustNewJWT[int64](strings.Repeat("s", 32)), time.Minute, time.Hour, 0, opts...)
+	svc := account.NewService(store.New(pool), user.NewRepository(pool), session.NewRepository(pool), token.NewRepository(pool), identity.NewRepository(pool), auth.MustNewJWT[int64](strings.Repeat("s", 32)), time.Minute, time.Hour, 0, opts...)
 	registered, err := svc.Register(t.Context(), "ada@example.com", "correct horse")
 	if err != nil {
 		t.Fatalf("Register() = %v", err)
@@ -665,7 +666,7 @@ func TestTheCurrentPasswordIsGuessedNoFasterThanASignIn(t *testing.T) {
 	// A clock that stands still: the wait never ends by itself.
 	started := time.Now()
 	logins := throttle.New(pool, throttle.WithClock(func() time.Time { return started }))
-	svc := account.NewService(store.New(pool), user.NewRepository(pool), session.NewRepository(pool), token.NewRepository(pool), auth.MustNewJWT[int64](strings.Repeat("s", 32)), time.Minute, time.Hour, 0, account.WithLoginThrottle(logins))
+	svc := account.NewService(store.New(pool), user.NewRepository(pool), session.NewRepository(pool), token.NewRepository(pool), identity.NewRepository(pool), auth.MustNewJWT[int64](strings.Repeat("s", 32)), time.Minute, time.Hour, 0, account.WithLoginThrottle(logins))
 	ctx := t.Context()
 
 	registered, err := svc.Register(ctx, "ada@example.com", "correct horse")

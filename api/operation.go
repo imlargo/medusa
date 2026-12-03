@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"reflect"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -131,13 +132,34 @@ func Delete[I, O any](g *Group, path string, handler func(context.Context, *I) (
 }
 
 // Document lists in the document a route that is served by a plain Gin
-// handler on the group's Router: a stream, a websocket. It registers
-// nothing; the description is all the document will know of the route.
+// handler on the group's Router: a stream, a websocket, a redirect. It
+// registers nothing; the description is all the document will know of the
+// route, besides the parameters its path names and the status [Status]
+// gives it, 200 without one.
 func Document(g *Group, method, path string, opts ...OperationOption) {
 	op := newOperation(g, method, path, nil, opts)
-	op.huma.Responses = map[string]*huma.Response{strconv.Itoa(http.StatusOK): {Description: http.StatusText(http.StatusOK)}}
+
+	status := op.huma.DefaultStatus
+	if status == 0 {
+		status = http.StatusOK
+	}
+	op.huma.Responses = map[string]*huma.Response{strconv.Itoa(status): {Description: http.StatusText(status)}}
+
+	// A path that names a parameter the operation does not declare is not
+	// a valid document.
+	for _, name := range pathParameter.FindAllStringSubmatch(path, -1) {
+		op.huma.Parameters = append(op.huma.Parameters, &huma.Param{
+			Name:     name[1],
+			In:       "path",
+			Required: true,
+			Schema:   &huma.Schema{Type: huma.TypeString},
+		})
+	}
 	g.api.huma.OpenAPI().AddOperation(&op.huma)
 }
+
+// pathParameter matches a parameter in a path: {id}.
+var pathParameter = regexp.MustCompile(`\{([^{}/]+)\}`)
 
 // response is how a resource is handed to Huma: as the body.
 type response[O any] struct {

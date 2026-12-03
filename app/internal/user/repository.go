@@ -37,6 +37,18 @@ func (r *Repository) Create(ctx context.Context, email, passwordHash string) (*U
 	return toUser(row), nil
 }
 
+// CreateVerified stores a new account that has no password and whose
+// address is already verified: the one of someone who signed in at an
+// identity provider that verified it. It gets a password through a
+// password reset.
+func (r *Repository) CreateVerified(ctx context.Context, email string) (*User, error) {
+	row, err := r.queries(ctx).CreateVerifiedUser(ctx, NormalizeEmail(email))
+	if err != nil {
+		return nil, classify("create verified user", err)
+	}
+	return toUser(row), nil
+}
+
 // Get returns the account with id.
 func (r *Repository) Get(ctx context.Context, id int64) (*User, error) {
 	row, err := r.queries(ctx).GetUser(ctx, id)

@@ -25,6 +25,16 @@ const (
 	envJWTRefreshExpiration = "JWT_REFRESH_EXPIRATION"
 	envJWTRefreshReuseGrace = "JWT_REFRESH_REUSE_GRACE"
 
+	envPublicURL = "PUBLIC_URL"
+
+	envGoogleClientID        = "AUTH_GOOGLE_CLIENT_ID"
+	envGoogleClientSecret    = "AUTH_GOOGLE_CLIENT_SECRET" //nolint:gosec // G101: the name of a variable, not a credential
+	envMicrosoftTenant       = "AUTH_MICROSOFT_TENANT"
+	envMicrosoftClientID     = "AUTH_MICROSOFT_CLIENT_ID"
+	envMicrosoftClientSecret = "AUTH_MICROSOFT_CLIENT_SECRET" //nolint:gosec // G101: the name of a variable, not a credential
+	envGitHubClientID        = "AUTH_GITHUB_CLIENT_ID"
+	envGitHubClientSecret    = "AUTH_GITHUB_CLIENT_SECRET" //nolint:gosec // G101: the name of a variable, not a credential
+
 	envCORSAllowedOrigins = "CORS_ALLOWED_ORIGINS"
 
 	envShutdownTimeout = "SHUTDOWN_TIMEOUT"

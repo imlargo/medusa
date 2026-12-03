@@ -3,6 +3,13 @@ INSERT INTO users (email, password, created_at, updated_at)
 VALUES ($1, $2, now(), now())
 RETURNING *;
 
+-- name: CreateVerifiedUser :one
+-- An account whose owner already proved the address is theirs, at an
+-- identity provider, and that has no password: the empty hash matches none.
+INSERT INTO users (email, password, email_verified_at, created_at, updated_at)
+VALUES ($1, '', now(), now(), now())
+RETURNING *;
+
 -- name: GetUser :one
 SELECT * FROM users
 WHERE id = $1;

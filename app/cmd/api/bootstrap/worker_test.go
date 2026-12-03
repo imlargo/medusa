@@ -16,6 +16,7 @@ import (
 
 	"github.com/imlargo/medusa/app/internal/account"
 	"github.com/imlargo/medusa/app/internal/database/migrations"
+	"github.com/imlargo/medusa/app/internal/identity"
 	"github.com/imlargo/medusa/app/internal/mails"
 	"github.com/imlargo/medusa/app/internal/session"
 	"github.com/imlargo/medusa/app/internal/store"
@@ -39,7 +40,7 @@ func TestARegistrationIsWelcomedByMail(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load the mail templates: %v", err)
 	}
-	service := account.NewService(store.New(pool), user.NewRepository(pool), session.NewRepository(pool), token.NewRepository(pool), auth.MustNewJWT[int64](strings.Repeat("s", 32)), time.Minute, time.Hour, 0)
+	service := account.NewService(store.New(pool), user.NewRepository(pool), session.NewRepository(pool), token.NewRepository(pool), identity.NewRepository(pool), auth.MustNewJWT[int64](strings.Repeat("s", 32)), time.Minute, time.Hour, 0)
 	container := newTestContainer(t, func(c *Container) {
 		c.DB = pool
 		c.Mail = outbox
@@ -89,7 +90,7 @@ func TestAForgottenPasswordIsResetByMail(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load the mail templates: %v", err)
 	}
-	service := account.NewService(store.New(pool), user.NewRepository(pool), session.NewRepository(pool), token.NewRepository(pool), auth.MustNewJWT[int64](strings.Repeat("s", 32)), time.Minute, time.Hour, 0)
+	service := account.NewService(store.New(pool), user.NewRepository(pool), session.NewRepository(pool), token.NewRepository(pool), identity.NewRepository(pool), auth.MustNewJWT[int64](strings.Repeat("s", 32)), time.Minute, time.Hour, 0)
 	container := newTestContainer(t, func(c *Container) {
 		c.DB = pool
 		c.Mail = outbox
@@ -192,7 +193,7 @@ func TestAResetForNobodyMailsNothing(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load the mail templates: %v", err)
 	}
-	service := account.NewService(store.New(pool), user.NewRepository(pool), session.NewRepository(pool), token.NewRepository(pool), auth.MustNewJWT[int64](strings.Repeat("s", 32)), time.Minute, time.Hour, 0)
+	service := account.NewService(store.New(pool), user.NewRepository(pool), session.NewRepository(pool), token.NewRepository(pool), identity.NewRepository(pool), auth.MustNewJWT[int64](strings.Repeat("s", 32)), time.Minute, time.Hour, 0)
 	container := newTestContainer(t, func(c *Container) {
 		c.DB = pool
 		c.Mail = outbox
@@ -231,7 +232,7 @@ func TestANewAccountVerifiesItsAddressByMail(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load the mail templates: %v", err)
 	}
-	service := account.NewService(store.New(pool), user.NewRepository(pool), session.NewRepository(pool), token.NewRepository(pool), auth.MustNewJWT[int64](strings.Repeat("s", 32)), time.Minute, time.Hour, 0)
+	service := account.NewService(store.New(pool), user.NewRepository(pool), session.NewRepository(pool), token.NewRepository(pool), identity.NewRepository(pool), auth.MustNewJWT[int64](strings.Repeat("s", 32)), time.Minute, time.Hour, 0)
 	container := newTestContainer(t, func(c *Container) {
 		c.DB = pool
 		c.Mail = outbox
@@ -320,7 +321,7 @@ func TestAccountChangesAreMailed(t *testing.T) {
 		t.Fatalf("load the mail templates: %v", err)
 	}
 	tokens := auth.MustNewJWT[int64](strings.Repeat("s", 32))
-	service := account.NewService(store.New(pool), user.NewRepository(pool), session.NewRepository(pool), token.NewRepository(pool), tokens, time.Minute, time.Hour, 0)
+	service := account.NewService(store.New(pool), user.NewRepository(pool), session.NewRepository(pool), token.NewRepository(pool), identity.NewRepository(pool), tokens, time.Minute, time.Hour, 0)
 	container := newTestContainer(t, func(c *Container) {
 		c.DB = pool
 		c.Mail = outbox

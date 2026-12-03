@@ -258,6 +258,83 @@ func TestLoadErrors(t *testing.T) {
 	}
 }
 
+func TestSignInProvidersAreOffUntilConfigured(t *testing.T) {
+	validEnv(t)
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load() = %v", err)
+	}
+	if cfg.Providers.Enabled() {
+		t.Error("Providers.Enabled() = true, want false with no client ID set")
+	}
+
+	t.Setenv(envPublicURL, "https://api.example.com/")
+	t.Setenv(envGitHubClientID, "the-id")
+	t.Setenv(envGitHubClientSecret, "the-secret")
+	cfg, err = Load()
+	if err != nil {
+		t.Fatalf("Load() with GitHub configured = %v", err)
+	}
+	if !cfg.Providers.GitHub.Enabled() || cfg.Providers.Google.Enabled() || cfg.Providers.Microsoft.Enabled() {
+		t.Errorf("Providers = %+v, want GitHub alone", cfg.Providers)
+	}
+	if cfg.Providers.PublicURL != "https://api.example.com" {
+		t.Errorf("PublicURL = %q, want it without the trailing slash", cfg.Providers.PublicURL)
+	}
+}
+
+func TestSignInProvidersAreValidated(t *testing.T) {
+	tests := []struct {
+		name    string
+		env     map[string]string
+		wantErr string
+	}{
+		{
+			name:    "a client ID without its secret",
+			env:     map[string]string{envPublicURL: "https://api.example.com", envGoogleClientID: "id"},
+			wantErr: envGoogleClientSecret + ": required",
+		},
+		{
+			name:    "a secret without its client ID",
+			env:     map[string]string{envGitHubClientSecret: "secret"},
+			wantErr: envGitHubClientID + ": required",
+		},
+		{
+			name:    "microsoft without a tenant",
+			env:     map[string]string{envPublicURL: "https://api.example.com", envMicrosoftClientID: "id", envMicrosoftClientSecret: "secret"},
+			wantErr: envMicrosoftTenant + ": required",
+		},
+		{
+			name:    "a provider without the public URL",
+			env:     map[string]string{envGoogleClientID: "id", envGoogleClientSecret: "secret"},
+			wantErr: envPublicURL + ": required",
+		},
+		{
+			name:    "a public URL with a query",
+			env:     map[string]string{envPublicURL: "https://api.example.com?x=1", envGoogleClientID: "id", envGoogleClientSecret: "secret"},
+			wantErr: envPublicURL + ": must have no credentials",
+		},
+		{
+			name:    "plain http outside development",
+			env:     map[string]string{envAppEnv: string(EnvStaging), envPublicURL: "http://api.example.com", envGoogleClientID: "id", envGoogleClientSecret: "secret"},
+			wantErr: envPublicURL + ": must be an https URL",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			validEnv(t)
+			for key, value := range tt.env {
+				t.Setenv(key, value)
+			}
+			_, err := Load()
+			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+				t.Errorf("Load() = %v, want an error containing %q", err, tt.wantErr)
+			}
+		})
+	}
+}
+
 func TestLoadReportsEveryProblemAtOnce(t *testing.T) {
 	validEnv(t)
 	t.Setenv(envPort, "not-a-port")
