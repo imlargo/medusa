@@ -182,11 +182,123 @@ jobs:
           done
           exit $status
 
+  # The OpenAPI document is built from the routes and is not in the repo, so
+  # a field renamed or a route dropped shows in no diff. This builds the
+  # document of the branch and of the commit it left main at, and fails on a
+  # change that can break a client of the API, unless the pull request
+  # accepts it: the label breaking-api, and a "## Migration" section in its
+  # description that says what clients change. Both are read when the job
+  # runs: after adding them, run the job again.
+  contract:
+    name: api contract
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: "**/go.sum"
+
+      - name: Build the document of this commit and of its base
+        id: documents
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          # A branch is compared with where it left main; a push to main with
+          # what main was.
+          if [ "$GITHUB_REF_NAME" = "main" ]; then base="$BEFORE"; else base="$(git merge-base origin/main HEAD)"; fi
+          if ! git cat-file -e "$base^{commit}" 2>/dev/null; then
+            echo "::notice::no base commit to compare with"
+            exit 0
+          fi
+          if ! git cat-file -e "$base:app/cmd/openapi/main.go" 2>/dev/null; then
+            echo "::notice::the base cannot build its document: it is older than the command that does"
+            exit 0
+          fi
+
+          (cd app && go run ./cmd/openapi > "$RUNNER_TEMP/head.json")
+          git worktree add --detach "$RUNNER_TEMP/base" "$base"
+          (cd "$RUNNER_TEMP/base/app" && go run ./cmd/openapi > "$RUNNER_TEMP/base.json")
+          echo "built=true" >> "$GITHUB_OUTPUT"
+
+      # Installed and run as a binary: `go run` answers 1 for any failure of
+      # the program, and a comparison that could not be made must not read as
+      # a breaking change.
+      - name: Install oasdiff
+        if: steps.documents.outputs.built == 'true'
+        run: GOBIN="$RUNNER_TEMP/bin" go install github.com/oasdiff/oasdiff@v1.41.0
+
+      - name: No change breaks a client, or the pull request accepts it
+        if: steps.documents.outputs.built == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # WARN and not ERR: the API refuses a body field it does not know,
+          # so a request field removed or renamed breaks whoever sends it.
+          set +e
+          "$RUNNER_TEMP/bin/oasdiff" breaking "$RUNNER_TEMP/base.json" "$RUNNER_TEMP/head.json" \
+            --fail-on WARN --severity-levels .github/oasdiff-levels.txt > "$RUNNER_TEMP/breaking.txt"
+          status=$?
+          set -e
+          cat "$RUNNER_TEMP/breaking.txt"
+
+          if [ "$status" -eq 0 ]; then
+            echo "no breaking change to the API contract"
+            exit 0
+          fi
+          if [ "$status" -ne 1 ]; then
+            echo "::error::oasdiff could not compare the two documents (exit status $status)"
+            exit 1
+          fi
+
+          {
+            echo "### Breaking changes to the API contract"
+            echo '```'
+            cat "$RUNNER_TEMP/breaking.txt"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          if [ "$GITHUB_REF_NAME" = "main" ]; then
+            echo "::warning::main received a breaking change to the API contract; its pull request accepted it"
+            exit 0
+          fi
+
+          # The open pull request of this branch that this commit is the
+          # head of: the endpoint also lists a pull request stacked on this
+          # one, which contains the commit too. Read whole and then
+          # searched: a lookup that fails must not read as "no label".
+          gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" > "$RUNNER_TEMP/prs.json"
+          jq --arg sha "$GITHUB_SHA" --arg ref "$GITHUB_REF_NAME" --arg repo "$GITHUB_REPOSITORY" \
+            '[.[] | select(.state == "open" and .head.sha == $sha and .head.ref == $ref and .head.repo.full_name == $repo)][0] // {}' \
+            "$RUNNER_TEMP/prs.json" > "$RUNNER_TEMP/pr.json"
+          pr="$(jq -r '.number // empty' "$RUNNER_TEMP/pr.json")"
+          if [ -z "$pr" ]; then
+            echo "::error::the API contract has breaking changes (listed above) and this commit has no open pull request to accept them. Open one and run this job again"
+            exit 1
+          fi
+          if ! jq -e '[.labels[].name] | index("breaking-api")' "$RUNNER_TEMP/pr.json" > /dev/null; then
+            echo "::error::the API contract has breaking changes (listed above). Make the change additive, or accept it: add the label breaking-api to #$pr, say what clients change under '## Migration' in its description, and run this job again"
+            exit 1
+          fi
+          # A section with something in it, up to the next heading.
+          if ! jq -r '.body // ""' "$RUNNER_TEMP/pr.json" | tr -d '\r' \
+            | awk '/^## Migration[[:space:]]*$/ { on = 1; next } /^## / { on = 0 } on && NF { found = 1 } END { exit !found }'; then
+            echo "::error::#$pr accepts a breaking change with the label breaking-api, and its description has no '## Migration' section that says what clients change"
+            exit 1
+          fi
+          echo "::warning::#$pr breaks the API contract and accepts it with the label breaking-api"
+
   # The one check main's protection requires, so adding a module to the
   # matrices never needs a settings change.
   ci:
     if: always()
-    needs: [test, lint, vulncheck, docker, migrations]
+    needs: [test, lint, vulncheck, docker, migrations, contract]
     runs-on: ubuntu-latest
     steps:
       - name: Every job passed

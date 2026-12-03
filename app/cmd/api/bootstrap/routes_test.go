@@ -2,9 +2,11 @@ package bootstrap
 
 import (
 	"context"
+	"encoding/json"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -275,5 +277,32 @@ func TestTheContractDocumentsTheRoutesAndTheirSecurity(t *testing.T) {
 	}
 	if !strings.Contains(document, "bearerAuth") {
 		t.Error("the document declares no bearer security for the protected routes")
+	}
+}
+
+// CI compares the document of a pull request with its base's, built by
+// cmd/openapi with nothing running. It has to be the document the API
+// serves, or the comparison is of something no client reads.
+func TestTheDocumentBuiltWithoutTheAPIIsTheOneItServes(t *testing.T) {
+	router := newRouter(newTestContainer(t, func(c *Container) { c.Config.Runtime.DocsEnabled = true }))
+	rec := get(t, router, "/openapi.json")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /openapi.json = %d", rec.Code)
+	}
+	var served any
+	if err := json.Unmarshal(rec.Body.Bytes(), &served); err != nil {
+		t.Fatalf("the served document is not JSON: %v", err)
+	}
+
+	built, err := OpenAPI()
+	if err != nil {
+		t.Fatalf("OpenAPI() = %v", err)
+	}
+	var standalone any
+	if err := json.Unmarshal(built, &standalone); err != nil {
+		t.Fatalf("the built document is not JSON: %v", err)
+	}
+	if !reflect.DeepEqual(standalone, served) {
+		t.Errorf("the document built without the API differs from the one it serves:\nbuilt:  %s\nserved: %s", built, rec.Body)
 	}
 }

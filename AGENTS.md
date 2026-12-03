@@ -86,6 +86,7 @@ app/
   cmd/api/bootstrap/            wiring: container.go (dependencies), routes.go (every route), app.go
   cmd/migrate/                  applies migrations, installs the job queue and the idempotency store; its own deploy step
   cmd/worker/                   runs queued jobs; wired in bootstrap/worker.go
+  cmd/openapi/                  prints the OpenAPI document, built from the routes with nothing running
   internal/config/              loads and validates env vars
   internal/database/migrations/ the one migration history, assembled from every feature's (migrations.FS)
   internal/user/                feature, owns users: User, NormalizeEmail, errors, Repository
@@ -149,6 +150,18 @@ The route is in the OpenAPI document as soon as it is registered: there is nothi
 | A write a client can retry without repeating it | `api.Idempotent()` on the route; the protected group already runs `middleware.Idempotency` |
 
 A client that sends an `Idempotency-Key` header with a POST, PUT, PATCH or DELETE on a protected route gets the first answer again when it repeats the key, and the handler does not run twice. Nothing changes in the handler. Only a success is stored: a request the handler refused runs again. The stored answer is written after the handler returns, so a process that dies in between leaves the key free after two minutes; a write that must never repeat also takes the key as a `header:"Idempotency-Key"` field and puts it under a unique constraint in its own transaction.
+
+### Change the API contract
+
+The contract is the OpenAPI document, built from the routes. CI's `api contract` job builds it for the branch and for the commit the branch left `main` at, and fails on a change that can break a client: a route, a parameter, a request field or a response field removed (a rename is a removal), a field or a parameter added as required or made required, a type, a format or a status changed.
+
+1. Make the change additive when it can be: a new optional field, a new route, a new error on a route that could already fail. Additive changes pass.
+2. To remove or rename something, add the new form first and move the clients to it. The PR that then removes the old form still fails the job, and is accepted like any other breaking change.
+3. A breaking change that is wanted is accepted on its PR: the label `breaking-api`, and a `## Migration` section in the description that says what a client changes. The job reads both when it runs: run it again after adding them. A branch with a breaking change and no open PR fails.
+
+The job compares with `main`, so a PR stacked on another branch also answers for that branch's changes. A route is in the comparison only if it is registered whatever the configuration says: never register one inside an `if` on a dependency.
+
+`make openapi` in `app/` writes the document to `openapi.json` to look at or to diff by hand. It is not committed.
 
 ### Add a business rule and its error
 
@@ -332,6 +345,7 @@ Every module (the core and each battery) is versioned and released on its own, w
 | `app/` | `make run` / `make dev` | Runs the API / with hot reload |
 | `app/` | `make worker` | Runs the worker that executes queued jobs |
 | `app/` | `make migrate` | Applies pending migrations and installs the tables of the job queue and the idempotency store |
+| `app/` | `make openapi` | Writes the OpenAPI document to `openapi.json`, with no server or database (`go run ./cmd/openapi`) |
 | `app/` | `make sqlc` | Regenerates every feature's `internal/db` (Docker; the `sqlc` 1.30.0 release binary run in `app/` gives the same output) |
 | root | `docker build -f app/Dockerfile .` | Builds the API image |
 
@@ -340,7 +354,7 @@ Every module (the core and each battery) is versioned and released on its own, w
 - The core never imports a battery, the app, GORM, a database driver, a config loader or a logger other than `log/slog`.
 - A battery imports at most the core and its own integration, never the app or another battery.
 - Never run `go work sync`: it raises every module's dependencies to the highest version any of them uses.
-- Generated code (each feature's `internal/db`, `app/api/errors.md`) is regenerated, never edited. The OpenAPI document is not generated into the repo: it is built from the routes when the API starts, and served at `/openapi.json` and `/docs` when `DOCS_ENABLED` is on.
+- Generated code (each feature's `internal/db`, `app/api/errors.md`) is regenerated, never edited. The OpenAPI document is not generated into the repo: it is built from the routes when the API starts, and served at `/openapi.json` and `/docs` when `DOCS_ENABLED` is on. CI compares it with the base's and fails on a breaking change the PR does not accept (see Change the API contract).
 - Migrations are additive and never run on API startup.
 - Every error a client can see is an `apperr` error declared in an `errors.go`, with a `domain.rule` code. Causes go in `WithCause` and reach the log, never the response.
 - A credential that lasts never travels in a URL: URLs end up in proxy logs, histories and `Referer` headers. A connection that cannot send a header (`EventSource`, `WebSocket`) is opened with a single-use ticket from `auth.Tickets`.
