@@ -49,12 +49,6 @@ func newKeyServer(t *testing.T, handler http.Handler) *keyServer {
 	return s
 }
 
-func (s *keyServer) serve(handler http.Handler) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.handler = handler
-}
-
 // issuer builds the service that signs: its tokens and its key set.
 func issuer(t *testing.T, keys ...auth.SigningKey) *auth.JWT[string] {
 	t.Helper()

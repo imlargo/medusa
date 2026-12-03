@@ -218,7 +218,8 @@ func NewVerifier[S Subject](jwksURL, issuer string, opts ...VerifierOption) (*Ve
 // the key its header names, its algorithm, its issuer, its expiry, its
 // audience when [WithAudience] is set, and that its subject is an S.
 //
-// ctx bounds the fetch of the key set, when one is needed.
+// When the key set has to be fetched, ctx bounds how long this call waits
+// for it. The fetch itself goes on for the callers after this one.
 func (v *Verifier[S]) Parse(ctx context.Context, token string) (*Claims[S], error) {
 	if token == "" {
 		return nil, errors.New("token is empty")
@@ -301,7 +302,9 @@ func (v *Verifier[S]) key(ctx context.Context, id string) (jwk, error) {
 		select {
 		case v.fetching <- struct{}{}:
 		case <-ctx.Done():
-			return jwk{}, v.missing(context.Cause(ctx))
+			// The set that was on its way may have held the key: nothing
+			// can be said about the token, whatever keys are held.
+			return jwk{}, ErrKeySetUnavailable.WithCause(context.Cause(ctx))
 		}
 	}
 	defer func() { <-v.fetching }()
@@ -314,23 +317,20 @@ func (v *Verifier[S]) key(ctx context.Context, id string) (jwk, error) {
 		// fetched again.
 		return key, nil
 	}
-	return jwk{}, v.missing(nil)
+	return jwk{}, v.missing()
 }
 
 // missing is the error for a key the verifier does not have: the token
 // names a key nobody published, unless there is no key set at all, where
 // nothing can be said about the token.
-func (v *Verifier[S]) missing(cause error) error {
+func (v *Verifier[S]) missing() error {
 	v.mu.RLock()
 	defer v.mu.RUnlock()
 
 	if !v.fetchedAt.IsZero() {
 		return errUnknownKey
 	}
-	if cause == nil {
-		cause = v.fetchErr
-	}
-	return ErrKeySetUnavailable.WithCause(cause)
+	return ErrKeySetUnavailable.WithCause(v.fetchErr)
 }
 
 // lookup returns the key with the ID id, and whether the key set must be
