@@ -2,24 +2,18 @@ package oidc
 
 import (
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
-	"crypto/sha256"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
-	"github.com/go-jose/go-jose/v4"
 	"golang.org/x/oauth2"
+
+	"github.com/imlargo/medusa/auth/oidc/oidctest"
 )
 
 const (
@@ -27,58 +21,16 @@ const (
 	redirectURL = "https://api.example.com/callback"
 )
 
-// issuer is an OpenID Connect provider for tests: discovery, keys, and a
-// token endpoint that checks PKCE and signs an ID token.
-type issuer struct {
-	t      *testing.T
-	server *httptest.Server
-	key    *ecdsa.PrivateKey
+// ada is the user most tests sign in.
+var ada = oidctest.User{Email: "ada@example.com", EmailVerified: true, Name: "Ada Lovelace"}
 
-	mu sync.Mutex
-	// grants are the codes handed out, with what the browser sent to get
-	// each.
-	grants map[string]grant
-	// claims are added to the next ID token, over the defaults.
-	claims map[string]any
-	// signWith replaces the key the next ID token is signed with.
-	signWith *ecdsa.PrivateKey
-	// exchanges counts the calls to the token endpoint.
-	exchanges int
-}
-
-type grant struct {
-	nonce     string
-	challenge string
-}
-
-func newIssuer(t *testing.T) *issuer {
+func newProviderOn(t *testing.T, iss *oidctest.Issuer, opts ...Option) *Provider {
 	t.Helper()
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	p, err := New(t.Context(), "example", iss.URL(), Config{ClientID: clientID, ClientSecret: "the-secret", RedirectURL: redirectURL}, opts...)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("New() = %v", err)
 	}
-	iss := &issuer{t: t, key: key, grants: map[string]grant{}, claims: map[string]any{}}
-
-	mux := http.NewServeMux()
-	mux.HandleFunc("/.well-known/openid-configuration", func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, http.StatusOK, map[string]any{
-			"issuer":                                iss.server.URL,
-			"authorization_endpoint":                iss.server.URL + "/authorize",
-			"token_endpoint":                        iss.server.URL + "/token",
-			"jwks_uri":                              iss.server.URL + "/keys",
-			"id_token_signing_alg_values_supported": []string{"ES256"},
-		})
-	})
-	mux.HandleFunc("/keys", func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, http.StatusOK, jose.JSONWebKeySet{Keys: []jose.JSONWebKey{
-			{Key: &iss.key.PublicKey, KeyID: "test", Algorithm: "ES256", Use: "sig"},
-		}})
-	})
-	mux.HandleFunc("/token", iss.token)
-
-	iss.server = httptest.NewServer(mux)
-	t.Cleanup(iss.server.Close)
-	return iss
+	return p
 }
 
 func writeJSON(w http.ResponseWriter, status int, body any) {
@@ -87,139 +39,10 @@ func writeJSON(w http.ResponseWriter, status int, body any) {
 	_ = json.NewEncoder(w).Encode(body)
 }
 
-// token is the token endpoint: it trades a code for an ID token, only with
-// the PKCE verifier of the challenge the code was handed out for.
-func (iss *issuer) token(w http.ResponseWriter, r *http.Request) {
-	if err := r.ParseForm(); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_request"})
-		return
-	}
-
-	iss.mu.Lock()
-	iss.exchanges++
-	granted, known := iss.grants[r.PostForm.Get("code")]
-	delete(iss.grants, r.PostForm.Get("code"))
-	claims, signWith := iss.claims, iss.signWith
-	iss.mu.Unlock()
-
-	challenge := sha256.Sum256([]byte(r.PostForm.Get("code_verifier")))
-	if !known || base64.RawURLEncoding.EncodeToString(challenge[:]) != granted.challenge {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_grant"})
-		return
-	}
-
-	payload := map[string]any{
-		"iss":            iss.server.URL,
-		"aud":            clientID,
-		"sub":            "user-1",
-		"exp":            time.Now().Add(time.Minute).Unix(),
-		"iat":            time.Now().Unix(),
-		"nonce":          granted.nonce,
-		"email":          "ada@example.com",
-		"email_verified": true,
-		"name":           "Ada Lovelace",
-	}
-	for name, value := range claims {
-		payload[name] = value
-	}
-	key := iss.key
-	if signWith != nil {
-		key = signWith
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"access_token": "an-access-token",
-		"token_type":   "Bearer",
-		"expires_in":   60,
-		"id_token":     iss.sign(key, payload),
-	})
-}
-
-func (iss *issuer) sign(key *ecdsa.PrivateKey, payload map[string]any) string {
-	iss.t.Helper()
-	signer, err := jose.NewSigner(jose.SigningKey{Algorithm: jose.ES256, Key: jose.JSONWebKey{Key: key, KeyID: "test"}}, nil)
-	if err != nil {
-		iss.t.Fatal(err)
-	}
-	body, err := json.Marshal(payload)
-	if err != nil {
-		iss.t.Fatal(err)
-	}
-	signed, err := signer.Sign(body)
-	if err != nil {
-		iss.t.Fatal(err)
-	}
-	token, err := signed.CompactSerialize()
-	if err != nil {
-		iss.t.Fatal(err)
-	}
-	return token
-}
-
-// set changes a claim of the ID tokens issued from now on.
-func (iss *issuer) set(name string, value any) {
-	iss.mu.Lock()
-	defer iss.mu.Unlock()
-	iss.claims[name] = value
-}
-
-// signBy makes the ID tokens issued from now on carry the signature of
-// another key than the published one.
-func (iss *issuer) signBy(key *ecdsa.PrivateKey) {
-	iss.mu.Lock()
-	defer iss.mu.Unlock()
-	iss.signWith = key
-}
-
-// authorize is the user signing in at the provider: it reads the URL the
-// browser was sent to, as the provider would, and returns the query the
-// browser comes back with.
-func (iss *issuer) authorize(redirect string) url.Values {
-	iss.t.Helper()
-	sent, err := url.Parse(redirect)
-	if err != nil {
-		iss.t.Fatalf("the redirect %q is not a URL: %v", redirect, err)
-	}
-	query := sent.Query()
-	if !strings.HasPrefix(redirect, iss.server.URL+"/authorize?") {
-		iss.t.Fatalf("the browser is sent to %q, want the provider's authorization endpoint", redirect)
-	}
-	for name, want := range map[string]string{
-		"response_type":         "code",
-		"client_id":             clientID,
-		"redirect_uri":          redirectURL,
-		"code_challenge_method": "S256",
-	} {
-		if got := query.Get(name); got != want {
-			iss.t.Fatalf("the redirect has %s=%q, want %q", name, got, want)
-		}
-	}
-	if query.Get("state") == "" || query.Get("code_challenge") == "" || query.Get("nonce") == "" {
-		iss.t.Fatalf("the redirect %q lacks a state, a PKCE challenge or a nonce", redirect)
-	}
-	if scopes := strings.Fields(query.Get("scope")); !slices.Contains(scopes, "openid") || !slices.Contains(scopes, "email") {
-		iss.t.Fatalf("the redirect asks for %q, want openid and email", scopes)
-	}
-
-	code := rand.Text()
-	iss.mu.Lock()
-	iss.grants[code] = grant{nonce: query.Get("nonce"), challenge: query.Get("code_challenge")}
-	iss.mu.Unlock()
-	return url.Values{"state": {query.Get("state")}, "code": {code}}
-}
-
-func (iss *issuer) provider(opts ...Option) *Provider {
-	iss.t.Helper()
-	p, err := New(iss.t.Context(), "example", iss.server.URL, Config{ClientID: clientID, ClientSecret: "the-secret", RedirectURL: redirectURL}, opts...)
-	if err != nil {
-		iss.t.Fatalf("New() = %v", err)
-	}
-	return p
-}
-
 func TestASignInReturnsWhoTheProviderSaysSignedIn(t *testing.T) {
 	t.Parallel()
-	iss := newIssuer(t)
-	p := iss.provider()
+	iss := oidctest.New(t)
+	p := newProviderOn(t, iss)
 
 	redirect, flow := p.Begin()
 	if flow.State == "" || flow.Nonce == "" || flow.Verifier == "" {
@@ -228,8 +51,15 @@ func TestASignInReturnsWhoTheProviderSaysSignedIn(t *testing.T) {
 	if strings.Contains(redirect, flow.Verifier) {
 		t.Error("the redirect carries the PKCE verifier, want only its hash")
 	}
+	sent, err := url.Parse(redirect)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if query := sent.Query(); query.Get("client_id") != clientID || query.Get("redirect_uri") != redirectURL || query.Get("state") != flow.State || query.Get("nonce") != flow.Nonce {
+		t.Errorf("the redirect %q does not carry the client, the redirect URL, the state and the nonce of the flow", redirect)
+	}
 
-	got, err := p.Finish(t.Context(), flow, iss.authorize(redirect))
+	got, err := p.Finish(t.Context(), flow, iss.SignIn(redirect, ada))
 	if err != nil {
 		t.Fatalf("Finish() = %v", err)
 	}
@@ -247,8 +77,8 @@ func TestASignInReturnsWhoTheProviderSaysSignedIn(t *testing.T) {
 // A flow is stored between two requests: it has to survive that.
 func TestAFlowSurvivesBeingStored(t *testing.T) {
 	t.Parallel()
-	iss := newIssuer(t)
-	p := iss.provider()
+	iss := oidctest.New(t)
+	p := newProviderOn(t, iss)
 
 	redirect, flow := p.Begin()
 	stored, err := json.Marshal(flow)
@@ -259,18 +89,18 @@ func TestAFlowSurvivesBeingStored(t *testing.T) {
 	if err := json.Unmarshal(stored, &loaded); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := p.Finish(t.Context(), loaded, iss.authorize(redirect)); err != nil {
+	if _, err := p.Finish(t.Context(), loaded, iss.SignIn(redirect, ada)); err != nil {
 		t.Errorf("Finish() with a flow that was stored and loaded = %v", err)
 	}
 }
 
 func TestFinishRefusesACallbackThatIsNotTheFlows(t *testing.T) {
 	t.Parallel()
-	iss := newIssuer(t)
-	p := iss.provider()
+	iss := oidctest.New(t)
+	p := newProviderOn(t, iss)
 
 	redirect, flow := p.Begin()
-	callback := iss.authorize(redirect)
+	callback := iss.SignIn(redirect, ada)
 	_, another := p.Begin()
 
 	tests := []struct {
@@ -283,7 +113,7 @@ func TestFinishRefusesACallbackThatIsNotTheFlows(t *testing.T) {
 		{"no state", flow, url.Values{"code": callback["code"]}, ErrInvalidCallback},
 		{"no code", flow, url.Values{"state": callback["state"]}, ErrInvalidCallback},
 		{"an empty flow", Flow{}, url.Values{"state": {""}, "code": callback["code"]}, ErrInvalidCallback},
-		{"the user declined", flow, url.Values{"state": callback["state"], "error": {"access_denied"}}, ErrSignInRefused},
+		{"the user declined", flow, iss.Decline(redirect), ErrSignInRefused},
 		// Without the state, an error in the query proves nothing: anyone
 		// can send it.
 		{"an error with no state", flow, url.Values{"error": {"access_denied"}}, ErrInvalidCallback},
@@ -293,10 +123,8 @@ func TestFinishRefusesACallbackThatIsNotTheFlows(t *testing.T) {
 			t.Errorf("%s: Finish() = %v, want %v", tt.name, err, tt.want)
 		}
 	}
-	iss.mu.Lock()
-	defer iss.mu.Unlock()
-	if iss.exchanges != 0 {
-		t.Errorf("the provider was called %d times for callbacks that were refused, want none", iss.exchanges)
+	if got := iss.Exchanges(); got != 0 {
+		t.Errorf("the provider was called %d times for callbacks that were refused, want none", got)
 	}
 }
 
@@ -304,11 +132,11 @@ func TestFinishRefusesACallbackThatIsNotTheFlows(t *testing.T) {
 // for it: someone who intercepts the callback cannot finish the sign-in.
 func TestACodeIsOnlyExchangedWithItsVerifier(t *testing.T) {
 	t.Parallel()
-	iss := newIssuer(t)
-	p := iss.provider()
+	iss := oidctest.New(t)
+	p := newProviderOn(t, iss)
 
 	redirect, flow := p.Begin()
-	callback := iss.authorize(redirect)
+	callback := iss.SignIn(redirect, ada)
 
 	stolen := flow
 	stolen.Verifier = "a-verifier-the-thief-made-up-0123456789abcdef"
@@ -319,31 +147,31 @@ func TestACodeIsOnlyExchangedWithItsVerifier(t *testing.T) {
 
 func TestFinishRefusesAnIDTokenThatDoesNotVerify(t *testing.T) {
 	t.Parallel()
-	otherKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-
 	tests := []struct {
 		name   string
-		tamper func(iss *issuer)
+		claims map[string]any
+		forged bool
 	}{
-		{"for another sign-in", func(iss *issuer) { iss.set("nonce", "the-nonce-of-another-sign-in") }},
-		{"for another application", func(iss *issuer) { iss.set("aud", "another-client") }},
-		{"from another issuer", func(iss *issuer) { iss.set("iss", "https://evil.example.com") }},
-		{"expired", func(iss *issuer) { iss.set("exp", time.Now().Add(-time.Hour).Unix()) }},
-		{"signed with another key", func(iss *issuer) { iss.signBy(otherKey) }},
-		{"without a subject", func(iss *issuer) { iss.set("sub", "") }},
+		{name: "for another sign-in", claims: map[string]any{"nonce": "the-nonce-of-another-sign-in"}},
+		{name: "for another application", claims: map[string]any{"aud": "another-client"}},
+		{name: "from another issuer", claims: map[string]any{"iss": "https://evil.example.com"}},
+		{name: "expired", claims: map[string]any{"exp": time.Now().Add(-time.Hour).Unix()}},
+		{name: "without a subject", claims: map[string]any{"sub": ""}},
+		{name: "signed with a key the issuer does not publish", forged: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			iss := newIssuer(t)
-			p := iss.provider()
-			tt.tamper(iss)
+			iss := oidctest.New(t)
+			p := newProviderOn(t, iss)
+			if tt.forged {
+				iss.ForgeSignatures()
+			}
 
 			redirect, flow := p.Begin()
-			if got, err := p.Finish(t.Context(), flow, iss.authorize(redirect)); !errors.Is(err, ErrSignInFailed) {
+			user := ada
+			user.Claims = tt.claims
+			if got, err := p.Finish(t.Context(), flow, iss.SignIn(redirect, user)); !errors.Is(err, ErrSignInFailed) {
 				t.Errorf("Finish() = %+v, %v, want ErrSignInFailed", got, err)
 			}
 		})
@@ -367,12 +195,12 @@ func TestAnEmailIsVerifiedOnlyWhenTheProviderSaysSo(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			iss := newIssuer(t)
-			p := iss.provider()
-			iss.set("email_verified", tt.claim)
+			iss := oidctest.New(t)
+			p := newProviderOn(t, iss)
 
 			redirect, flow := p.Begin()
-			got, err := p.Finish(t.Context(), flow, iss.authorize(redirect))
+			user := oidctest.User{Email: "ada@example.com", Claims: map[string]any{"email_verified": tt.claim}}
+			got, err := p.Finish(t.Context(), flow, iss.SignIn(redirect, user))
 			if err != nil {
 				t.Fatalf("Finish() = %v", err)
 			}
@@ -384,12 +212,11 @@ func TestAnEmailIsVerifiedOnlyWhenTheProviderSaysSo(t *testing.T) {
 
 	t.Run("no email", func(t *testing.T) {
 		t.Parallel()
-		iss := newIssuer(t)
-		p := iss.provider()
-		iss.set("email", "")
+		iss := oidctest.New(t)
+		p := newProviderOn(t, iss)
 
 		redirect, flow := p.Begin()
-		got, err := p.Finish(t.Context(), flow, iss.authorize(redirect))
+		got, err := p.Finish(t.Context(), flow, iss.SignIn(redirect, oidctest.User{EmailVerified: true}))
 		if err != nil || got.Email != "" || got.EmailVerified {
 			t.Errorf("Finish() = %+v, %v, want no email and nothing verified", got, err)
 		}
@@ -402,26 +229,25 @@ func TestMicrosoftVerifiesAnEmailByItsDomainClaim(t *testing.T) {
 	t.Parallel()
 	for _, tt := range []struct {
 		name     string
-		claim    any
+		claims   map[string]any
 		verified bool
 	}{
-		{"with the domain verified", true, true},
+		{"with the domain verified", map[string]any{"xms_edov": true}, true},
 		{"without the claim", nil, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			iss := newIssuer(t)
+			iss := oidctest.New(t)
 			verified := func(claims idClaims) bool { return bool(claims.DomainVerified) }
-			p, err := discover(t.Context(), NameMicrosoft, iss.server.URL, Config{ClientID: clientID, RedirectURL: redirectURL}, verified, nil)
+			p, err := discover(t.Context(), NameMicrosoft, iss.URL(), Config{ClientID: clientID, RedirectURL: redirectURL}, verified, nil)
 			if err != nil {
 				t.Fatalf("discover() = %v", err)
 			}
-			// What Entra sends: an email, and email_verified says nothing.
-			iss.set("email_verified", true)
-			iss.set("xms_edov", tt.claim)
 
 			redirect, flow := p.Begin()
-			got, err := p.Finish(t.Context(), flow, iss.authorize(redirect))
+			// An email_verified that says true proves nothing here.
+			user := oidctest.User{Email: "ada@example.com", EmailVerified: true, Claims: tt.claims}
+			got, err := p.Finish(t.Context(), flow, iss.SignIn(redirect, user))
 			if err != nil || got.Provider != NameMicrosoft || got.EmailVerified != tt.verified {
 				t.Errorf("Finish() = %+v, %v, want EmailVerified %v", got, err, tt.verified)
 			}
@@ -437,12 +263,12 @@ func TestMicrosoftVerifiesAnEmailByItsDomainClaim(t *testing.T) {
 
 func TestAProviderThatDoesNotAnswerIsUnavailable(t *testing.T) {
 	t.Parallel()
-	iss := newIssuer(t)
-	p := iss.provider()
+	iss := oidctest.New(t)
+	p := newProviderOn(t, iss)
 
 	redirect, flow := p.Begin()
-	callback := iss.authorize(redirect)
-	iss.server.Close()
+	callback := iss.SignIn(redirect, ada)
+	iss.Close()
 
 	if _, err := p.Finish(t.Context(), flow, callback); !errors.Is(err, ErrProviderUnavailable) {
 		t.Errorf("Finish() with the provider down = %v, want ErrProviderUnavailable", err)
@@ -451,7 +277,7 @@ func TestAProviderThatDoesNotAnswerIsUnavailable(t *testing.T) {
 
 func TestNewRefusesWiringMistakes(t *testing.T) {
 	t.Parallel()
-	iss := newIssuer(t)
+	iss := oidctest.New(t)
 	valid := Config{ClientID: clientID, RedirectURL: redirectURL}
 
 	tests := []struct {
@@ -461,13 +287,13 @@ func TestNewRefusesWiringMistakes(t *testing.T) {
 		cfg      Config
 		opts     []Option
 	}{
-		{"no name", "", iss.server.URL, valid, nil},
-		{"no client ID", "example", iss.server.URL, Config{RedirectURL: redirectURL}, nil},
-		{"no redirect URL", "example", iss.server.URL, Config{ClientID: clientID}, nil},
-		{"a relative redirect URL", "example", iss.server.URL, Config{ClientID: clientID, RedirectURL: "/callback"}, nil},
-		{"a nil HTTP client", "example", iss.server.URL, valid, []Option{WithHTTPClient(nil)}},
+		{"no name", "", iss.URL(), valid, nil},
+		{"no client ID", "example", iss.URL(), Config{RedirectURL: redirectURL}, nil},
+		{"no redirect URL", "example", iss.URL(), Config{ClientID: clientID}, nil},
+		{"a relative redirect URL", "example", iss.URL(), Config{ClientID: clientID, RedirectURL: "/callback"}, nil},
+		{"a nil HTTP client", "example", iss.URL(), valid, []Option{WithHTTPClient(nil)}},
 		// The configuration names another issuer than the one asked.
-		{"an issuer that is another one", "example", iss.server.URL + "/other", valid, nil},
+		{"an issuer that is another one", "example", iss.URL() + "/other", valid, nil},
 	}
 	for _, tt := range tests {
 		if _, err := New(t.Context(), tt.provider, tt.issuer, tt.cfg, tt.opts...); err == nil {
@@ -478,8 +304,8 @@ func TestNewRefusesWiringMistakes(t *testing.T) {
 
 func TestScopesTheApplicationAddsAreAskedForOnce(t *testing.T) {
 	t.Parallel()
-	iss := newIssuer(t)
-	p, err := New(t.Context(), "example", iss.server.URL, Config{ClientID: clientID, RedirectURL: redirectURL, Scopes: []string{"email", "groups", ""}})
+	iss := oidctest.New(t)
+	p, err := New(t.Context(), "example", iss.URL(), Config{ClientID: clientID, RedirectURL: redirectURL, Scopes: []string{"email", "groups", ""}})
 	if err != nil {
 		t.Fatalf("New() = %v", err)
 	}
