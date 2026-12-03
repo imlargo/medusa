@@ -199,7 +199,7 @@ Every migration starts with `SET lock_timeout = '5s';`. A statement that changes
 
 | Change | How |
 |---|---|
-| Create a table | `bigint GENERATED ALWAYS AS IDENTITY` for the key, `text`, `timestamptz`: squawk refuses `serial`, `varchar(n)` and `timestamp`. Its indexes go in the same migration, without `CONCURRENTLY`: nothing reads the table yet |
+| Create a table | `bigint GENERATED ALWAYS AS IDENTITY` for the key, `text`, `timestamptz`: squawk refuses `serial`, `int` and `smallint` keys, `varchar(n)` and `timestamp`. Its indexes go in the same migration, without `CONCURRENTLY`: nothing reads the table yet |
 | Add a column | Nullable, or `NOT NULL` with a constant default. Never a default that is computed per row (`gen_random_uuid()`, `clock_timestamp()`): it rewrites the table |
 | Fill a column | From a job, in batches of a few thousand rows that each enqueue the next (see Add a background job). Never an `UPDATE` in the migration: it is one transaction over the whole table, and squawk does not see it |
 | Make a column `NOT NULL` | One migration adds `CONSTRAINT x CHECK (col IS NOT NULL) NOT VALID`. A later one runs `VALIDATE CONSTRAINT x`, then `ALTER COLUMN col SET NOT NULL`, which the valid check lets Postgres do without reading the table, then drops the check, with `-- squawk-ignore ban-drop-constraint` on the line above |
