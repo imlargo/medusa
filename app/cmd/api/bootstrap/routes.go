@@ -16,8 +16,8 @@ import (
 
 	"github.com/imlargo/medusa/app/internal/account"
 	"github.com/imlargo/medusa/app/internal/events"
-	"github.com/imlargo/medusa/app/internal/session"
 	"github.com/imlargo/medusa/app/internal/hosturl"
+	"github.com/imlargo/medusa/app/internal/session"
 	"github.com/imlargo/medusa/app/internal/user"
 )
 
