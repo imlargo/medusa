@@ -61,6 +61,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/imlargo/medusa/postgres"
+	"github.com/imlargo/medusa/postgres/internal/install"
 )
 
 // Defaults for a job enqueued without the matching option.
@@ -84,27 +85,20 @@ const installLock = "medusa_jobs_install"
 // Install creates the queue's table and indexes, or adds what a newer version
 // needs. Every statement is idempotent, so run it on every deploy, as part of
 // the migration step and never on API startup.
+//
+// A statement waits at most five seconds to get its lock on the table, so
+// the workers and the enqueues do not queue behind an Install that is itself
+// waiting behind a long transaction. Past that, Install rolls back what it
+// had not committed and returns an error (its cause is the SQLSTATE 55P03):
+// run it again. The timeout bounds the wait for a lock, not its use: an
+// index a new version adds is built while writes to the table wait.
 func Install(ctx context.Context, conn postgres.Conn) error {
-	err := pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", installLock); err != nil {
-			return err
-		}
-		_, err := tx.Exec(ctx, schema)
-		return err
-	})
-	if err != nil {
+	if err := install.Run(ctx, conn, installLock, schema, install.LockTimeout); err != nil {
 		return fmt.Errorf("queue: install schema: %w", err)
 	}
-
-	// Writes to the table wait while an index is built, reads do not.
-	err = pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", installLock); err != nil {
-			return err
-		}
-		_, err := tx.Exec(ctx, schemaIndexes)
-		return err
-	})
-	if err != nil {
+	// In a transaction of its own: writes to the table wait while an index
+	// is built, and the lock of the columns above is not held for it.
+	if err := install.Run(ctx, conn, installLock, schemaIndexes, install.LockTimeout); err != nil {
 		return fmt.Errorf("queue: install indexes: %w", err)
 	}
 	return nil
