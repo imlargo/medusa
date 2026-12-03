@@ -20,6 +20,7 @@ import (
 	"github.com/imlargo/medusa/app/internal/device"
 	"github.com/imlargo/medusa/app/internal/events"
 	"github.com/imlargo/medusa/app/internal/hosturl"
+	"github.com/imlargo/medusa/app/internal/org"
 	"github.com/imlargo/medusa/app/internal/session"
 	"github.com/imlargo/medusa/app/internal/user"
 )
@@ -44,6 +45,12 @@ type apiGroups struct {
 	// body of every request sent with a key: a plain hash of a password
 	// would sit in a table for a day.
 	sensitive *api.Group
+	// tenant is protected, for the routes that act in an organization: the
+	// one their path names as {organization_id}. It answers 404
+	// org.not_found to a caller who is not a member of it, and gives the
+	// others that organization as the tenant of their principal, and the
+	// scopes of their role in it.
+	tenant *api.Group
 }
 
 // requireVerifiedEmail lets a request through only if the signed-in account
@@ -192,12 +199,18 @@ func registerRoutes(router *gin.Engine, c *Container) *api.API {
 	// After the authentication, so a key belongs to the user who sent it.
 	// The verified group checks the address before the idempotency store,
 	// so a key is not spent on a request that is refused.
+	// So does the tenant group with the membership: a stored answer is
+	// replayed only to someone who is still a member. A client that repeats
+	// a request that took it out of the organization (a leave, a delete)
+	// gets 404 and not its first answer.
 	guards := []gin.HandlerFunc{auth.Middleware(c.JWT)}
 	verifiedGuards := []gin.HandlerFunc{auth.Middleware(c.JWT), c.Handlers.RequireVerifiedEmail}
+	tenantGuards := []gin.HandlerFunc{auth.Middleware(c.JWT), auth.Enrich(c.Handlers.Org.Enter)}
 	if c.Idempotency != nil {
 		idempotent := middleware.Idempotency(c.Idempotency, idempotencyCaller)
 		guards = append(guards, idempotent)
 		verifiedGuards = append(verifiedGuards, idempotent)
+		tenantGuards = append(tenantGuards, idempotent)
 	}
 
 	groups := apiGroups{
@@ -207,12 +220,14 @@ func registerRoutes(router *gin.Engine, c *Container) *api.API {
 		protected: contract.Group(v1, api.Secured(api.BearerAuth, guards...)),
 		verified:  contract.Group(v1, api.Secured(api.BearerAuth, verifiedGuards...)),
 		sensitive: contract.Group(v1, api.Secured(api.BearerAuth, auth.Middleware(c.JWT))),
+		tenant:    contract.Group(v1, api.Secured(api.BearerAuth, tenantGuards...)),
 	}
 
 	registerAccountRoutes(groups, c)
 	registerProviderRoutes(groups, c)
 	registerEventRoutes(groups, c)
 	registerDeviceRoutes(groups, c)
+	registerOrgRoutes(groups, c)
 
 	return contract
 }
@@ -406,6 +421,62 @@ func registerEventRoutes(g apiGroups, c *Container) {
 //	    api.Patch(g.protected, "/products/{id}", h.Update, api.Errors(product.ErrNotFound))
 //	    api.Delete(g.protected, "/products/{id}", h.Delete, api.Errors(product.ErrNotFound))
 //	}
+
+func registerOrgRoutes(g apiGroups, c *Container) {
+	h := c.Handlers.Org
+
+	// Not in an organization yet: these two are how a user gets to one.
+	api.Post(g.protected, "/organizations", h.Create,
+		api.Summary("Create an organization"),
+		api.Description("The caller becomes its owner."),
+		api.Status(http.StatusCreated),
+		api.Idempotent(),
+		api.Errors(auth.ErrInvalidToken, org.ErrNameRequired),
+	)
+	api.Get(g.protected, "/organizations", h.List,
+		api.Summary("List the caller's organizations"),
+		api.Description("Every organization the caller is a member of, with the role in each. A request acts in the organization its path names: a client switches by calling the routes of another one."),
+		api.Errors(auth.ErrInvalidToken, api.ErrInvalidCursor),
+	)
+
+	const one = "/organizations/{" + org.PathParam + "}"
+	api.Get(g.tenant, one, h.Get,
+		api.Summary("Get an organization"),
+		api.Errors(auth.ErrInvalidToken, org.ErrNotFound),
+	)
+	api.Patch(g.tenant, one, h.Rename,
+		api.Summary("Rename an organization"),
+		api.Scopes(auth.Require, org.ScopeWrite),
+		api.Errors(auth.ErrInvalidToken, org.ErrNotFound, org.ErrNameRequired, auth.ErrInsufficientScope),
+	)
+	api.Delete(g.tenant, one, h.Delete,
+		api.Summary("Delete an organization"),
+		api.Description("Its memberships go with it. Only an owner may."),
+		api.Scopes(auth.Require, org.ScopeDelete),
+		api.Errors(auth.ErrInvalidToken, org.ErrNotFound, auth.ErrInsufficientScope),
+	)
+	api.Post(g.tenant, one+"/leave", h.Leave,
+		api.Summary("Leave an organization"),
+		api.Description("Ends the caller's own membership. The only owner makes another member an owner first, or deletes the organization."),
+		api.Errors(auth.ErrInvalidToken, org.ErrNotFound, org.ErrLastOwner),
+	)
+
+	api.Get(g.tenant, one+"/members", h.Members,
+		api.Summary("List the members of an organization"),
+		api.Errors(auth.ErrInvalidToken, org.ErrNotFound, api.ErrInvalidCursor),
+	)
+	api.Patch(g.tenant, one+"/members/{user_id}", h.SetRole,
+		api.Summary("Change the role of a member"),
+		api.Description("An admin manages members and admins. Only an owner makes an owner, or changes one."),
+		api.Scopes(auth.Require, org.ScopeWriteMembers),
+		api.Errors(auth.ErrInvalidToken, org.ErrNotFound, org.ErrMemberNotFound, org.ErrRoleNotAllowed, org.ErrLastOwner, auth.ErrInsufficientScope),
+	)
+	api.Delete(g.tenant, one+"/members/{user_id}", h.RemoveMember,
+		api.Summary("Remove a member"),
+		api.Scopes(auth.Require, org.ScopeWriteMembers),
+		api.Errors(auth.ErrInvalidToken, org.ErrNotFound, org.ErrMemberNotFound, org.ErrRoleNotAllowed, org.ErrLastOwner, auth.ErrInsufficientScope),
+	)
+}
 
 func registerDeviceRoutes(g apiGroups, c *Container) {
 	h := c.Handlers.Device

@@ -244,6 +244,23 @@ What a change of credential voids: a new password, by change or by reset, drops 
 
 Known limits: the link has to be opened where the account is signed in, or after a sign-in. A signed-in account can tell which addresses have an account, with `user.email_taken`, as registration already does. An account that is not verified can also ask, so anyone can have one confirmation link every five minutes mailed to an address of their choice. Confirming again with a link already used answers 400, though the address did change. Nothing ends the other sessions when the address changes. An account whose password someone else knows can have its address changed by them: the notice to the old address says so, and the way back is support, since that address no longer resets the password.
 
+## Organizations
+
+A user works in organizations, the tenants of the app. The `org` feature owns `organizations` and `memberships`: one membership per user and organization, with a role (`owner`, `admin`, `member`). The reasoning is in [ADR 0020](adr/0020-a-request-names-its-organization.md).
+
+A request acts in the organization its path names. The routes under `/v1/organizations/{organization_id}` are on the group `g.tenant`, which runs `auth.Enrich(org.Handler.Enter)` after the access token is checked:
+
+1. `Enter` reads the caller's membership in that organization, one row by primary key, on every request.
+2. Without one it answers 404 `org.not_found`, the same as for an organization that does not exist.
+3. With one, the principal carries the organization as its `Tenant` and the scopes of the role: `organizations:write` and `members:write` from admin up, `organizations:delete` for an owner. A scope of these that the token carried is dropped first.
+4. The route's `api.Scopes(auth.Require, ...)` refuses a role without the scope with 403 `auth.insufficient_scope`, and the handler reads the organization with `org.Entered`, which returns what `Enter` checked, not from its input.
+
+Nothing on the server remembers which organization a user is "in". A client lists the caller's organizations with `GET /v1/organizations` and switches by calling the routes of another. The role is not in the access token either, so a change of role or a removal holds at the next request.
+
+Two rules are the service's, since they need the roles as stored. Nobody gives or takes away a role above their own: an admin manages members and admins, and only an owner makes or changes an owner (`org.role_not_allowed`). An organization always has an owner: the only one cannot leave, be removed or be demoted (`org.last_owner`). Every change to the members of an organization locks its row first, so two changes take turns and each decides on the roles the other left.
+
+Known limits: the creator is the only member until invitations exist (roadmap 9.2); `org.Repository.AddMember` is the Go API they will call. Deleting an organization removes its memberships and nothing else, since no other feature has tenant data yet.
+
 ## Tracing
 
 With `OTEL_EXPORTER_OTLP_ENDPOINT` set, each process exports OpenTelemetry traces to it; without it, nothing is traced. One trace follows a piece of work across processes:

@@ -1,6 +1,6 @@
 # AGENTS.md
 
-How to work in this repository. Read it before changing anything. Product context and status live in [context.md](context.md), what comes next in [docs/roadmap.md](docs/roadmap.md), how the system behaves at runtime in [docs/architecture.md](docs/architecture.md), the dashboards and alerts in [docs/operations.md](docs/operations.md), and the reasoning behind the layout in [docs/adr/](docs/adr/) (0001: Medusa apart from the app, 0002: batteries as optional modules, 0003: application errors and business rules, 0004: the job queue on Postgres, 0005: the caller as a Principal in the context, 0006: events as an outbox on the job queue, 0007: each feature owns its tables, 0008: the API contract on Huma, 0009: a job kind as a typed value, 0010: a single-use ticket opens a stream, 0011: key pairs sign the access tokens, 0012: sign-in at an identity provider ends with a code, 0013: a hub holds the websockets of its replica, 0014: the queue admin is a handler behind a token, 0015: a job records the steps it finished, 0016: a job with a concurrency key is admitted under a lock, 0017: an enqueue notifies the workers and the poll stays, 0018: a websocket backplane on Postgres, 0019: a client that signed in is counted apart).
+How to work in this repository. Read it before changing anything. Product context and status live in [context.md](context.md), what comes next in [docs/roadmap.md](docs/roadmap.md), how the system behaves at runtime in [docs/architecture.md](docs/architecture.md), the dashboards and alerts in [docs/operations.md](docs/operations.md), and the reasoning behind the layout in [docs/adr/](docs/adr/) (0001: Medusa apart from the app, 0002: batteries as optional modules, 0003: application errors and business rules, 0004: the job queue on Postgres, 0005: the caller as a Principal in the context, 0006: events as an outbox on the job queue, 0007: each feature owns its tables, 0008: the API contract on Huma, 0009: a job kind as a typed value, 0010: a single-use ticket opens a stream, 0011: key pairs sign the access tokens, 0012: sign-in at an identity provider ends with a code, 0013: a hub holds the websockets of its replica, 0014: the queue admin is a handler behind a token, 0015: a job records the steps it finished, 0016: a job with a concurrency key is admitted under a lock, 0017: an enqueue notifies the workers and the poll stays, 0018: a websocket backplane on Postgres, 0019: a client that signed in is counted apart, 0020: a request names its organization).
 
 ## The mental model
 
@@ -29,6 +29,7 @@ The direction is one way: **app -> batteries -> core**. If a change to Medusa ne
 | Change which providers there are, or who a provider account signs in to | `newSignInProviders` in `container.go`; `account/identities.go` |
 | Change which keys sign the access tokens | `JWT_PRIVATE_KEYS` and `JWT_SECRET`, read in `newJWT` in `app/cmd/api/bootstrap/container.go` |
 | Change registration, login or token expiry | `app/internal/account` |
+| Change what a role may do in an organization, or the rules on its members | `app/internal/org`: `Role.Scopes` for what is checked at a route, the `Service` for what needs the stored roles |
 | Change how routes or middleware are wired | `app/cmd/api/bootstrap/routes.go` |
 | Change how routes are bound, validated or documented | Medusa: `api/` |
 | Change how websockets are held, drained or reached from another replica | Medusa: `ws/`; what the replicas share is `redis.Backplane`, or `postgres/backplane` without Redis |
@@ -110,6 +111,7 @@ app/
   internal/identity/            feature, owns identities: which provider accounts sign in to which user (Repository)
   internal/throttle/            feature, owns login_attempts and login_devices: Throttle (Attempt, Reauth, Succeeded, Remember, Forget, Moved, Recovered), the wait of an account after failed sign-ins, counted apart for a client that signed in before
   internal/token/               feature, owns one_time_tokens: Repository, the auth.OneTimeTokenStore of the app
+  internal/org/                 feature, owns organizations and memberships: the tenants, who belongs to each and with which role (Service, Handler; Handler.Enter puts the organization of the path in the Principal)
   internal/events/              feature: SSE stream and publish (Handler, errors)
   internal/device/              feature: the websocket of a user's device, and commands sent to it from any replica (Handler, errors)
   internal/mails/               every message the app sends: its template (templates/*.txt, *.html), its data type and the layout. Imports no feature
@@ -154,7 +156,7 @@ Only the files the feature needs exist: `user` has no service or handler, `event
 2. The logic as a method on the feature's `Service`. Business rules return the feature's declared errors (next recipe); any other error becomes a 500.
 3. A handler method `func(ctx context.Context, in *UpdateInput) (*Thing, error)` that returns the resource itself. For no body, return `*api.Empty`. Read the signed-in user with `auth.SubjectFrom[int64](ctx)`.
 4. A new service or handler is constructed in `buildServices` / `buildHandlers` in `container.go`.
-5. The route in `routes.go`, with the errors it can answer: `api.Patch(g.protected, "/things/{id}", h.Update, api.Errors(thing.ErrNotFound))`. Use `g.protected` when it needs a logged-in user, `g.verified` when that user's email must be verified too, `g.sensitive` when the body carries a password. `api.Status(http.StatusCreated)` for a route that creates, `api.Scopes(auth.Require, "things:write")` for a scope.
+5. The route in `routes.go`, with the errors it can answer: `api.Patch(g.protected, "/things/{id}", h.Update, api.Errors(thing.ErrNotFound))`. Use `g.protected` when it needs a logged-in user, `g.verified` when that user's email must be verified too, `g.sensitive` when the body carries a password, `g.tenant` when it acts in an organization (see "Add a route that acts in an organization"). `api.Status(http.StatusCreated)` for a route that creates, `api.Scopes(auth.Require, "things:write")` for a scope.
 
 The route is in the OpenAPI document as soon as it is registered: there is nothing to generate. Other cases:
 
@@ -173,6 +175,19 @@ The route is in the OpenAPI document as soon as it is registered: there is nothi
 | A write a client can retry without repeating it | `api.Idempotent()` on the route; the protected group already runs `middleware.Idempotency` |
 
 A client that sends an `Idempotency-Key` header with a POST, PUT, PATCH or DELETE on a protected route gets the first answer again when it repeats the key, and the handler does not run twice. Nothing changes in the handler. Only a success is stored: a request the handler refused runs again. The stored answer is written after the handler returns, so a process that dies in between leaves the key free after two minutes; a write that must never repeat also takes the key as a `header:"Idempotency-Key"` field and puts it under a unique constraint in its own transaction.
+
+### Add a route that acts in an organization
+
+Data that belongs to an organization is reached under the organization's path, by its members only (ADR 0020).
+
+1. The table references its tenant: `organization_id bigint NOT NULL REFERENCES organizations (id) ON DELETE CASCADE`, with the feature listing `internal/org/migrations` in its `schema` in `sqlc.yaml`. Every query on it has `organization_id = $n` in its `WHERE`, also the ones that already filter by the row's ID.
+2. The route goes on `g.tenant`, with the organization in its path: `api.Get(g.tenant, "/organizations/{"+org.PathParam+"}/projects", h.List, api.Errors(org.ErrNotFound))`. The group answers 404 `org.not_found` to anyone who is not a member.
+3. The input declares the parameter, so the document has it, by embedding `org.OrganizationInput`. The handler does not read it: it takes the organization from `orgID, userID, err := org.Entered(ctx)`, which is what `org.Handler.Enter` checked against the caller's memberships. On a route outside `g.tenant` that call fails with a 500, where a handler that reads the organization from its input would serve any organization to anyone signed in.
+4. What only some roles may do takes a scope, named `<things>:<verb>`: add it to `org.Role.Scopes` for the roles that have it and to `roleScopes`, and `api.Scopes(auth.Require, scope)` with `auth.ErrInsufficientScope` in the route's `api.Errors`.
+5. A rule about one resource (only its author edits it) stays in the service, with its declared error.
+6. A test through the router that a member of another organization gets 404 for the resource, with its real ID (see `bootstrap/org_test.go`).
+
+A job has no request, so `org.Entered` fails in its handler. It takes the organization from its payload, written by the request that enqueued it, and passes it to the same queries.
 
 ### Change the API contract
 
@@ -479,6 +494,7 @@ Every module (the core and each battery) is versioned and released on its own, w
 - A credential that lasts never travels in a URL: URLs end up in proxy logs, histories and `Referer` headers. A connection that cannot send a header (`EventSource`, `WebSocket`) is opened with a single-use ticket from `auth.Tickets`.
 - A websocket is served by the `ws.Hub` built in `container.go`, under a key that names who is at the other end, and authenticated before `Serve`. Code that writes to one calls `Send` or `Request` with the key and never keeps the `Conn`: the socket may be on another replica. Its reading loop keeps reading until `Read` fails. A message is written at most once: what must not be lost is a job that sends it again. The hub is given to `lifecycle.WithServer`, and `Hub.Drain` runs in a stop hook, with a deadline. A socket opened with a ticket is closed after the lifetime of an access token, as the app's device socket is: nothing else ends it when its user signs out. `Hub.Disconnect` closes one sooner, best effort.
 - A service that only verifies tokens never holds a key that signs them: it uses `auth.NewVerifier` on the issuer's `/.well-known/jwks.json`, with the issuer and, for an identity provider, `auth.WithAudience`. Never share `JWT_SECRET` or a private key with it.
+- A request acts in the organization its path names (`g.tenant`), and nothing on the server remembers one for the user. The membership is read at every request and never taken from the token. Handlers take the organization from `org.Entered(ctx)`, not from their input, and every query on tenant data filters by it.
 - Who may call a route is decided at the route: `auth.Require(scope)` for a scope, `auth.Enrich` for what needs a lookup per request (the tenant, a role). Whether the caller may touch one resource is a business rule in the service, with its declared error.
 - Business code never imports `httperr` or chooses an HTTP status: it picks a `Kind`, and the edge maps it.
 - Logging is `log/slog`, built once in `container.go` and passed down.
