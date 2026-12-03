@@ -75,6 +75,9 @@ const (
 //go:embed schema.sql
 var schema string
 
+//go:embed schema_indexes.sql
+var schemaIndexes string
+
 // installLock serializes Install across the replicas of a deploy.
 const installLock = "medusa_jobs_install"
 
@@ -92,6 +95,18 @@ func Install(ctx context.Context, conn postgres.Conn) error {
 	if err != nil {
 		return fmt.Errorf("queue: install schema: %w", err)
 	}
+
+	// Writes to the table wait while an index is built, reads do not.
+	err = pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", installLock); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, schemaIndexes)
+		return err
+	})
+	if err != nil {
+		return fmt.Errorf("queue: install indexes: %w", err)
+	}
 	return nil
 }
 
@@ -100,6 +115,9 @@ type Client struct {
 	conn      postgres.Conn
 	correlate func(context.Context) string
 	metadata  func(context.Context) map[string]string
+
+	// admitLockWait replaces defaultAdmitLockTimeout, in tests.
+	admitLockWait time.Duration
 }
 
 // ClientOption configures a Client.
@@ -143,6 +161,7 @@ type enqueueOptions struct {
 	uniqueKey   *string
 	activeKey   *string
 	catchUp     time.Duration
+	concurrency *Concurrency
 }
 
 // EnqueueOption shapes one job.
@@ -197,6 +216,53 @@ func UniqueWhileActive(key string) EnqueueOption {
 	return func(o *enqueueOptions) { o.activeKey = &key }
 }
 
+// Concurrency is a limit on how many jobs run at once, among the jobs that
+// share Key in every queue. See [ConcurrencyKey].
+type Concurrency struct {
+	// Key names what the jobs share: "provider:stripe", "tenant:42".
+	Key string
+
+	// Limit is how many of them run at once, at least 1.
+	Limit int
+}
+
+// ConcurrencyKey lets at most n jobs with this key run at once, on however
+// many workers and in whatever queues they are. It is for work that shares
+// something with a quota of its own: a provider that accepts four calls at
+// a time, a tenant that must not take every worker.
+//
+// A job whose key is full waits in the queue as a job that is not due
+// does, and the jobs behind it run: it holds no worker. It starts when a
+// job of its key ends, in the order of each queue: at once on the worker
+// where that job ran, at their next poll on the others.
+//
+//   - Give every job of a key the same n. A job is held while n or more
+//     jobs of its key run, by its own n: with different values the smallest
+//     waits for the others. The n is stored with the job, so a deploy that
+//     changes it changes the jobs enqueued from then on; the ones that wait
+//     or retry keep theirs.
+//   - The limit holds once every worker runs a version that knows it. A
+//     worker from before runs a job with a key as any other, and the new
+//     ones do not count that run: deploy the workers before the code that
+//     enqueues with a key.
+//   - A job that waits for its key counts as ready in [Client.Stats], and
+//     its age grows: an alert on the age of a queue reads a full key as a
+//     queue nobody serves.
+//   - A job whose worker died holds its place until its lease expires. If
+//     it died after claiming the job and before running it, the attempt is
+//     spent all the same, as for any job claimed by a worker that dies.
+//   - The limit is on the runs the queue knows. A handler that goes on
+//     after its lease was lost (see [ErrLeaseLost]) is beyond it until it
+//     returns.
+//   - A claim reads past the jobs it holds back. Thousands of them at the
+//     head of a queue make every claim slower: give such a backlog a queue
+//     of its own.
+//
+// For every job of a kind, declare it once in [Kind.Concurrency].
+func ConcurrencyKey(key string, n int) EnqueueOption {
+	return func(o *enqueueOptions) { o.concurrency = &Concurrency{Key: key, Limit: n} }
+}
+
 // CatchUp is for [Worker.Schedule] only. When a worker starts, it enqueues
 // the schedule's most recent slot if that slot is at most window old and was
 // never enqueued: the run a deploy or an outage skipped. Only the latest
@@ -234,6 +300,17 @@ func (c *Client) EnqueueTx(ctx context.Context, tx postgres.Conn, kind string, p
 		return 0, false, fmt.Errorf("queue: enqueue %s: the queue must be named and the attempts at least 1 (queue %q, %d attempts)", kind, o.queue, o.maxAttempts)
 	}
 
+	var (
+		concurrencyKey   *string
+		concurrencyLimit *int
+	)
+	if limit := o.concurrency; limit != nil {
+		if limit.Key == "" || limit.Limit < 1 {
+			return 0, false, fmt.Errorf("queue: enqueue %s: a concurrency key must be named and allow at least 1 job (key %q, %d jobs)", kind, limit.Key, limit.Limit)
+		}
+		concurrencyKey, concurrencyLimit = &limit.Key, &limit.Limit
+	}
+
 	encoded, err := json.Marshal(payload)
 	if err != nil {
 		return 0, false, fmt.Errorf("queue: enqueue %s: encode payload: %w", kind, err)
@@ -250,11 +327,11 @@ func (c *Client) EnqueueTx(ctx context.Context, tx postgres.Conn, kind string, p
 
 	var id int64
 	err = tx.QueryRow(ctx, `
-		INSERT INTO medusa_jobs (queue, kind, payload, priority, max_attempts, scheduled_for, unique_key, active_key, correlation_id, metadata)
-		VALUES ($1, $2, $3, $4, $5, COALESCE($6::timestamptz, now() + make_interval(secs => $7::double precision)), $8, $9, $10, $11)
+		INSERT INTO medusa_jobs (queue, kind, payload, priority, max_attempts, scheduled_for, unique_key, active_key, correlation_id, metadata, concurrency_key, concurrency_limit)
+		VALUES ($1, $2, $3, $4, $5, COALESCE($6::timestamptz, now() + make_interval(secs => $7::double precision)), $8, $9, $10, $11, $12, $13)
 		ON CONFLICT DO NOTHING
 		RETURNING id`,
-		o.queue, kind, encoded, o.priority, o.maxAttempts, o.at, o.after.Seconds(), o.uniqueKey, o.activeKey, c.correlate(ctx), encodedMetadata,
+		o.queue, kind, encoded, o.priority, o.maxAttempts, o.at, o.after.Seconds(), o.uniqueKey, o.activeKey, c.correlate(ctx), encodedMetadata, concurrencyKey, concurrencyLimit,
 	).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, false, nil
