@@ -153,7 +153,7 @@ A client that sends an `Idempotency-Key` header with a POST, PUT, PATCH or DELET
 
 ### Change the API contract
 
-The contract is the OpenAPI document, built from the routes. CI's `api contract` job builds it for the branch and for the commit the branch left `main` at, and fails on a change that can break a client: a route, a parameter, a request field or a response field removed (a rename is a removal), a field or a parameter made required, a type, a format or a status changed.
+The contract is the OpenAPI document, built from the routes. CI's `api contract` job builds it for the branch and for the commit the branch left `main` at, and fails on a change that can break a client: a route, a parameter, a request field or a response field removed (a rename is a removal), a field or a parameter added as required or made required, a type, a format or a status changed.
 
 1. Make the change additive when it can be: a new optional field, a new route, a new error on a route that could already fail. Additive changes pass.
 2. To remove or rename something, add the new form first and move the clients to it. The PR that then removes the old form still fails the job, and is accepted like any other breaking change.

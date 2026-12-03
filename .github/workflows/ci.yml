@@ -269,10 +269,14 @@ jobs:
             exit 0
           fi
 
-          # The open pull request this commit is the head of. Read whole and
-          # then searched: a lookup that fails must not read as "no label".
-          gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" \
-            --jq '[.[] | select(.state == "open")][0] // {}' > "$RUNNER_TEMP/pr.json"
+          # The open pull request of this branch that this commit is the
+          # head of: the endpoint also lists a pull request stacked on this
+          # one, which contains the commit too. Read whole and then
+          # searched: a lookup that fails must not read as "no label".
+          gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" > "$RUNNER_TEMP/prs.json"
+          jq --arg sha "$GITHUB_SHA" --arg ref "$GITHUB_REF_NAME" --arg repo "$GITHUB_REPOSITORY" \
+            '[.[] | select(.state == "open" and .head.sha == $sha and .head.ref == $ref and .head.repo.full_name == $repo)][0] // {}' \
+            "$RUNNER_TEMP/prs.json" > "$RUNNER_TEMP/pr.json"
           pr="$(jq -r '.number // empty' "$RUNNER_TEMP/pr.json")"
           if [ -z "$pr" ]; then
             echo "::error::the API contract has breaking changes (listed above) and this commit has no open pull request to accept them. Open one and run this job again"
