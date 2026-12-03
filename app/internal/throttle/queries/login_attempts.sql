@@ -23,4 +23,7 @@ WHERE key IN (
     FROM login_attempts stale
     WHERE stale.last_failed_at < $1
     LIMIT $2
-);
+)
+-- Again, on the row as it is once its lock is had: an attempt that
+-- committed meanwhile made the count current.
+AND last_failed_at < $1;

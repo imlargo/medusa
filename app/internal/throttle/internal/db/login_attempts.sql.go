@@ -29,6 +29,7 @@ WHERE key IN (
     WHERE stale.last_failed_at < $1
     LIMIT $2
 )
+AND last_failed_at < $1
 `
 
 type DeleteStaleLoginAttemptsParams struct {
@@ -36,6 +37,8 @@ type DeleteStaleLoginAttemptsParams struct {
 	Limit        int32
 }
 
+// Again, on the row as it is once its lock is had: an attempt that
+// committed meanwhile made the count current.
 func (q *Queries) DeleteStaleLoginAttempts(ctx context.Context, arg DeleteStaleLoginAttemptsParams) (int64, error) {
 	result, err := q.db.Exec(ctx, deleteStaleLoginAttempts, arg.LastFailedAt, arg.Limit)
 	if err != nil {

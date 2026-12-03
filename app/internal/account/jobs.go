@@ -70,7 +70,8 @@ type PasswordResetJob struct {
 }
 
 // KindPurgeSessions runs daily and deletes expired refresh tokens, expired
-// one-time tokens and stale counts of failed sign-ins. A run that takes this long is stuck, behind a lock or on
+// one-time tokens and stale counts of failed sign-ins. A run that takes
+// this long is stuck, behind a lock or on
 // a table that outgrew one statement: it gives its place in the worker back
 // and is tried again.
 var KindPurgeSessions = queue.Kind[struct{}]{Name: "account.purge_sessions", Timeout: 5 * time.Minute}
