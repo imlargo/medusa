@@ -14,7 +14,7 @@ import (
 // must not be used twice and has to be known to every replica: a ticket
 // that opens one connection, a sign-in state, a one-time code.
 //
-//	tickets := auth.NewTickets(redis.NewOneTime(client, "events.tickets"), auth.DefaultTicketTTL)
+//	tickets := auth.NewTickets(redis.NewOneTime(client, "events.tickets"), "events.stream", auth.DefaultTicketTTL)
 //
 // It has the methods of the auth battery's TicketStore. It needs Redis 6.2
 // or later, for GETDEL.

@@ -4,9 +4,11 @@ All notable changes to `github.com/imlargo/medusa/auth`. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-03
+
 ### Added
 
-- `Tickets`: single-use tickets for a connection that cannot send a credential in a header, as a browser's `EventSource` or `WebSocket` cannot. `NewTickets(store, purpose, ttl)`, `Issue(ctx, principal)` on an authenticated route, and `Redeem(ctx, ticket)` when the connection opens: it returns the principal the ticket was issued to, once. A ticket only opens what it was issued for: the purpose is part of the key it is stored under. `Issue` refuses a principal that authenticated with a ticket. `Tickets` is an `Authenticator` that reads the `ticket` query parameter. A ticket is random (130 bits), stored by its hash, and one that is unknown, expired or already used is `ErrInvalidTicket` (401 `auth.invalid_ticket`). `DefaultTicketTTL` is 30 seconds.
+- `Tickets`: single-use tickets for a connection that cannot send a credential in a header, as a browser's `EventSource` or `WebSocket` cannot. `NewTickets(store, purpose, ttl)`, `Issue(ctx, principal)` on an authenticated route, and `Redeem(ctx, ticket)` when the connection opens: it returns the principal the ticket was issued to, once. A ticket only opens what it was issued for: the purpose is part of the key it is stored under. `Issue` refuses a principal that authenticated with a ticket. `Tickets` is an `Authenticator` that reads the `ticket` query parameter. A ticket is random (130 bits), stored by its hash, and one that is unknown, expired or already used is `ErrInvalidTicket` (401 `auth.invalid_ticket`). `DefaultTicketTTL` is 30 seconds. `Issue` returns a `Ticket` (`Value`, `ExpiresAt`). The principal `Redeem` returns has `MethodTicket` as its `Method`. As an `Authenticator`, `Tickets` reads the ticket from the query parameter `TicketParam` (`ticket`); a request without it is `ErrNoCredentials`, and a ticket that is unknown, used or expired is `ErrInvalidTicket` (401 `auth.invalid_ticket`).
 - `TicketStore`, the two methods a store implements with standard types only, and `NewMemoryTicketStore` for a single process. The `redis` battery's `OneTime` is the store for several replicas.
 
 ## [0.4.0] - 2026-11-29
@@ -51,7 +53,8 @@ All notable changes to `github.com/imlargo/medusa/auth`. The format follows [Kee
 - `JWT[S]`: HS256 tokens with a typed subject (`int64` or `string`) in the standard `sub` claim and an optional issuer.
 - `Middleware` requires a valid bearer token and answers `auth.invalid_token` otherwise; `SubjectFrom[S]` reads the subject in a handler.
 
-[Unreleased]: https://github.com/imlargo/medusa/compare/auth/v0.4.0...HEAD
+[Unreleased]: https://github.com/imlargo/medusa/compare/auth/v0.5.0...HEAD
+[0.5.0]: https://github.com/imlargo/medusa/releases/tag/auth/v0.5.0
 [0.4.0]: https://github.com/imlargo/medusa/releases/tag/auth/v0.4.0
 [0.3.0]: https://github.com/imlargo/medusa/releases/tag/auth/v0.3.0
 [0.2.0]: https://github.com/imlargo/medusa/releases/tag/auth/v0.2.0

@@ -4,9 +4,9 @@ Where Medusa is going and how the work is run. Status and context live in [conte
 
 The goal: a batteries-included Go framework on Gin whose batteries are opt-in (ADR 0002), so that the code most APIs need is written once, here, and never again in each app. Its model is FastAPI: types are the single source of truth for validation, documentation and errors, and the short way to write something is also the safe one.
 
-## Where it stands (2026-11-30)
+## Where it stands (2026-12-03)
 
-On `main` and released: the core `v0.7.0`, `api/v0.1.0`, `auth/v0.4.0`, `env/v0.1.0`, `mail/v0.1.0`, `postgres/v0.7.0`, `redis/v0.1.0`, `storage/v0.2.0`, `tracing/v0.1.0`.
+On `main` and released: the core `v0.8.0`, `api/v0.1.0`, `auth/v0.5.0`, `env/v0.1.0`, `mail/v0.2.0`, `postgres/v0.8.0`, `redis/v0.2.0`, `storage/v0.2.0`, `tracing/v0.1.0`.
 
 - Medusa separated from the app (ADR 0001); pgx + sqlc + goose instead of GORM.
 - Core: `medusa`, `apperr`, `httperr`, `middleware`, `health`, `httpserver`, `lifecycle`, `job`, `metrics`. The core no longer pulls the AWS SDK or godotenv.
@@ -76,11 +76,11 @@ Each item has an ID for its issue, a size (S: under a day, M: days, L: a week or
 
 | ID | Item | Size | Depends on | Status |
 |---|---|---|---|---|
-| 1.1 | **Access and refresh tokens told apart**: refresh tokens are opaque values in the app's store, rotated by `auth.Refresher`, with `POST /v1/auth/refresh` and `/v1/auth/logout` (D1). | M | 0.6 | Done, unreleased |
+| 1.1 | **Access and refresh tokens told apart**: refresh tokens are opaque values in the app's store, rotated by `auth.Refresher`, with `POST /v1/auth/refresh` and `/v1/auth/logout` (D1). | M | 0.6 | Done (`auth/v0.2.0`) |
 | 1.2 | **Password policy** at registration, as a rule with its declared error. | S | | Done: `auth/password` (argon2id, 12 to 128 characters, bcrypt hashes upgraded at sign-in) |
 | 1.3 | **Server timeouts**: read, write and idle defaults in `httpserver`; long routes extend their own deadline | M | | Done |
 | 1.4 | **Error code catalog**: a test that finds every declared `apperr` error, fails on duplicate codes, and generates `app/api/errors.md`. It later feeds the error responses in the OpenAPI spec (2.1). | M | | Done (`apperr.Declared`, `TestErrorCatalog`) |
-| 1.5 | **The caller in `context.Context`**: `auth` puts a `Principal` (subject, tenant or workspace, scopes, method) in the request context, so services and jobs see who acts, and `auth.Require(scopes...)` guards routes. A job carries the principal that enqueued it. Casbin, OpenFGA or Cerbos stay recipes, not batteries. | M | | Done (ADR 0005), unreleased |
+| 1.5 | **The caller in `context.Context`**: `auth` puts a `Principal` (subject, tenant or workspace, scopes, method) in the request context, so services and jobs see who acts, and `auth.Require(scopes...)` guards routes. A job carries the principal that enqueued it. Casbin, OpenFGA or Cerbos stay recipes, not batteries. | M | | Done (ADR 0005, `auth/v0.2.0`) |
 | 1.6 | **Shutdown that drains**: on SIGTERM `/ready` answers 503 and the server waits a configurable delay before closing the listener, so the load balancer stops sending first. | S | | Done (`SHUTDOWN_DRAIN_DELAY`) |
 | 1.7 | **Request deadline** middleware: every request's context gets a deadline, and an expired one is `server.timeout` (503). | S | | Done (`REQUEST_TIMEOUT`) |
 | 1.8 | **Headers**: CORS allows `X-Request-ID` and `X-API-Key` and exposes `X-Request-ID`, `Retry-After` and the rate-limit headers; `X-Content-Type-Options: nosniff` on every response; `http.CrossOriginProtection` when auth uses cookies. | S | | Done. `CrossOriginProtection` is not needed: browsers send bearer tokens, not cookies (D10) |
@@ -94,7 +94,7 @@ Each one is an opt-in module (ADR 0002), built with the app as its first consume
 | 2.1 | **`api` battery: typed operations, FastAPI style.** One input struct (path, query, header and body tags) drives binding, validation, OpenAPI 3.1 served at startup, security schemes and the error responses. Built on Huma through its Gin adapter, so Gin stays the router and routes move one at a time; `apperr` renders through Huma's error hook. Replaces swag and `make docs`. Routes answer with the resource itself, without the `{success, message, data}` envelope (decided 2026-11-28). Done as the `api` battery (ADR 0008). | L | 1.4 |
 | 2.2 | **`env`** (named so it does not clash with the app's `config`): env loading with a `.env` fallback, typed getters, one error listing every problem. Extracted from `app/internal/config`. `cmd/migrate` stops needing `JWT_SECRET`. Done. | M | |
 | 2.3 | **Auth battery v1**, split so heavy dependencies stay opt-in. Needs D1, D2, D6. `auth/oidc` is its own module. **Never built:** an authorization server or OIDC provider, SAML, SCIM, our own crypto, or a user admin UI. Apps that need SSO or share one login across apps use an IdP (Zitadel, Ory, Keycloak) and only the verifier. | L | 1.5 |
-| 2.4 | **`queue` battery**: Postgres jobs enqueued in the same transaction as the write that causes them, with leases, retries with backoff, a visible failed state, concurrency per queue, and metrics for depth, age and wait. The app template gains `cmd/worker`. Written here on `SKIP LOCKED` with lease tokens (D7, ADR 0004), not on River. Done as `postgres/queue` with cron schedules, `Failed`/`Retry` and Prometheus metrics (`postgres/v0.2.0`; `metrics.NewJobs` is in the core, unreleased). | L | |
+| 2.4 | **`queue` battery**: Postgres jobs enqueued in the same transaction as the write that causes them, with leases, retries with backoff, a visible failed state, concurrency per queue, and metrics for depth, age and wait. The app template gains `cmd/worker`. Written here on `SKIP LOCKED` with lease tokens (D7, ADR 0004), not on River. Done as `postgres/queue` with cron schedules, `Failed`/`Retry` and Prometheus metrics (`postgres/v0.2.0`; `metrics.NewJobs` is in the core since `v0.3.0`). | L | |
 | 2.5 | **`redis` battery**: client from a URL with a health check, cache helpers (`Get`/`Set`/`Delete`, `Remember` with single flight) and pub/sub. The app's `database/redis.go` moves here. It is what 4.2, 4.3 and 4.5 build on. Done as the `redis` battery. | M | |
 | 2.6 | **`httpclient`** (core, standard library only): outbound client with a timeout and `ctx` always, capped bodies, status errors as `apperr`, retries only for idempotent requests, and the request ID sent on every call. Done (core `v0.2.0`). | M | |
 | 2.7 | **`storage` out of the core** into its own battery, so an API without object storage stops downloading the AWS SDK. Breaking for the core. Done. | S | |
@@ -103,7 +103,7 @@ Each one is an opt-in module (ADR 0002), built with the app as its first consume
 | 2.10 | **`mail`**: a `Sender` interface, SMTP (wneessen/go-mail) and a development sender that logs, sent as `queue` jobs. Done as the `mail` battery: a `Message` is plain data, so it is a job's payload, and `IsPermanent` tells the queue when not to retry. | S | 2.4 |
 | 2.11 | **`storage` for uploads that skip the API**: presigned PUT, upload of a stream of unknown size (multipart), `Head` and `Exists`, `Copy`, `List` by prefix. Done (`storage/v0.2.0`). Presigned multipart for browsers is not built: Butter's largest upload is 1 GB, and a single PUT takes 5 GiB. | M | |
 | 2.12 | **Service-to-service auth**: API keys per client (a key store, not one static key) with the client as the `Principal`, and signed callbacks between services (HMAC over the body with a timestamp, the Standard Webhooks scheme of 2.9). Done: `auth.APIKeys` and `webhook.Signer`/`Verifier`. | M | 1.5 |
-| 2.13 | **`events`: a transactional outbox with several consumers per event.** A fact is written in the same transaction as the change; a dispatcher delivers it at least once to each registered handler, retried independently and idempotent by event and handler. On top of `queue`. Done as `postgres/events` (ADR 0006), unreleased. | L | 2.4 |
+| 2.13 | **`events`: a transactional outbox with several consumers per event.** A fact is written in the same transaction as the change; a dispatcher delivers it at least once to each registered handler, retried independently and idempotent by event and handler. On top of `queue`. Done as `postgres/events` (ADR 0006, `postgres/v0.3.0`). | L | 2.4 |
 | 2.14 | **Module boundaries at scale**: each feature owns its tables, queries and migrations (one sqlc package per feature, no single `store.Store` that imports them all), with a lint rule that fails a feature importing another's storage. Done (ADR 0007): the compiler refuses the import (`internal/db`), a test refuses the write, and transactions travel in the context. | L | |
 | 2.15 | **Feature flags**: evaluated per request and per job, by tenant and percentage. Done as the core's `flags` and `postgres/flagstore`, written here: Butter needs a boolean, a percentage and a list, which is less than OpenFeature's interface costs. | S | |
 
@@ -174,19 +174,19 @@ Small items that unblock the rest or close a risk in the code today.
 
 | ID | Item | Size | Priority | Issue |
 |---|---|---|---|---|
-| 7.1 | **`postgres.AfterCommit`**: work that runs only after the outermost transaction commits, such as clearing a cache. Done, unreleased | S | P0 | #88 |
-| 7.2 | **Test fakes**: `mailtest`, `queuetest` (`Enqueued`, `RunNext`) and a fake transport for `httpclient`. Done, unreleased, with `eventstest` (`Published`, `Dispatch`) added: the app's own test SQL was for events | M | P0 | #89 |
-| 7.3 | **Defaults per job kind**: attempts and timeout declared once, used by every enqueue. Done (ADR 0009), unreleased: a kind is a `queue.Kind[T]`, which also carries its queue and checks the payload's type | S | P0 | #90 |
-| 7.4 | **Stream tickets**: a single-use ticket for SSE and websockets instead of `access_token` in the URL. Done (ADR 0010), unreleased: `auth.Tickets`, `redis.OneTime`, `POST /v1/events/ticket` | S | P0 | #91 |
-| 7.5 | **SSRF guard** in `httpclient`, checked in the dialer after DNS resolution. Done, unreleased: `WithSSRFGuard`, `AllowNetworks`, `DenyNetworks`, `GuardedTransport`, `ErrAddressNotAllowed` | S | P1 | #92 |
+| 7.1 | **`postgres.AfterCommit`**: work that runs only after the outermost transaction commits, such as clearing a cache. Done (`postgres/v0.8.0`) | S | P0 | #88 |
+| 7.2 | **Test fakes**: `mailtest`, `queuetest` (`Enqueued`, `RunNext`) and a fake transport for `httpclient`. Done (core `v0.8.0`, `postgres/v0.8.0`, `mail/v0.2.0`), with `eventstest` (`Published`, `Dispatch`) added: the app's own test SQL was for events | M | P0 | #89 |
+| 7.3 | **Defaults per job kind**: attempts and timeout declared once, used by every enqueue. Done (ADR 0009, `postgres/v0.8.0`): a kind is a `queue.Kind[T]`, which also carries its queue and checks the payload's type | S | P0 | #90 |
+| 7.4 | **Stream tickets**: a single-use ticket for SSE and websockets instead of `access_token` in the URL. Done (ADR 0010, `auth/v0.5.0`, `redis/v0.2.0`): `auth.Tickets`, `redis.OneTime`, `POST /v1/events/ticket` | S | P0 | #91 |
+| 7.5 | **SSRF guard** in `httpclient`, checked in the dialer after DNS resolution. Done (core `v0.8.0`): `WithSSRFGuard`, `AllowNetworks`, `DenyNetworks`, `GuardedTransport`, `ErrAddressNotAllowed` | S | P1 | #92 |
 | 7.6 | **OpenAPI diff in CI**: a breaking change to the contract fails the PR unless it is accepted. Done: `cmd/openapi`, the `api contract` job (oasdiff), the label `breaking-api` | S | P0 | #93 |
 | 7.7 | **Migration lint** (squawk) and an expand and contract recipe. Done: the `migration lint` job, `.squawk.toml`, the recipe "Change a table the app is using" in AGENTS.md | S | P1 | #94 |
 | 7.8 | **Compose for development**: Postgres, Redis, Mailpit and Jaeger with `make up`. Done | S | P0 | #95 |
-| 7.9 | **Circuit breaker** in `httpclient`. Done, unreleased: `WithBreaker`, `Breaker`, `BreakerState`, `ErrBreakerOpen` | S | P1 | #96 |
+| 7.9 | **Circuit breaker** in `httpclient`. Done (core `v0.8.0`): `WithBreaker`, `Breaker`, `BreakerState`, `ErrBreakerOpen` | S | P1 | #96 |
 
 ### Phase 8: Auth v1
 
-The auth flow a SaaS needs before real users, and the rest of 2.3. Needs D11 and D16.
+The auth flow a SaaS needs before real users, and the rest of 2.3. D11 and D16 are decided.
 
 | ID | Item | Size | Priority | Depends on | Issue |
 |---|---|---|---|---|---|
@@ -218,7 +218,7 @@ Needs D12 and D13.
 
 ### Phase 10: Operations and realtime
 
-Needs D14 and D15.
+D14 and D15 are decided.
 
 | ID | Item | Size | Priority | Depends on | Issue |
 |---|---|---|---|---|---|
@@ -318,12 +318,12 @@ These are imlargo's to make. Each blocks the item next to it, and nothing else.
 | D3 | OpenAPI: Huma, oapi-codegen or swag v2 | Decided (2026-11-27): Huma through `humagin`, behind the `api` battery | 2.1, 5.3 |
 | D4 | Where the kit lives: the core module, or its own module (#80) | Its own module (`kit`), so the core stays a library | 3.1, 12.1 |
 | D10 | How the web frontend authenticates: bearer tokens, cookies or a BFF (#81) | Decided (2026-12-01): JWT bearer tokens for every client, browser included. No cookie sessions, so no CSRF layer (8.10 and the cookie part of 1.8 are dropped) | 8.8, 8.10 |
-| D11 | Access token signing: EdDSA or ES256 (#82) | EdDSA; ES256 if an outside verifier lacks it | 8.2 |
+| D11 | Access token signing: EdDSA or ES256 (#82) | Decided (2026-12-03): EdDSA; ES256 only if an outside verifier lacks it. HS256 stays an option | 8.2 |
 | D12 | Tenant isolation: in the app only, or also Row Level Security (#83) | The app always, plus RLS on tables with customer data | 9.1, 9.5 |
 | D13 | A hash chain on the audit log (#84) | An insert-only table now; the chain when a customer or SOC 2 asks | 9.6 |
-| D14 | Job steps written here, or DBOS or Hatchet (#85) | `queue.Step`; look at DBOS when a flow needs branches | 10.3 |
-| D15 | The websocket backplane: Redis or Postgres (#86) | Redis; `LISTEN/NOTIFY` as the mode without Redis | 10.1 |
-| D16 | The mail template engine (#87) | `html/template` with a layout, no JavaScript toolchain | 8.1 |
+| D14 | Job steps written here, or DBOS or Hatchet (#85) | Decided (2026-12-03): `queue.Step`, written here; DBOS is looked at again when a flow needs branches | 10.3 |
+| D15 | The websocket backplane: Redis or Postgres (#86) | Decided (2026-12-03): Redis, with `LISTEN/NOTIFY` as the mode without Redis | 10.1 |
+| D16 | The mail template engine (#87) | Decided (2026-12-03): `html/template` with a layout, no JavaScript toolchain | 8.1 |
 | D5 | Is the app deployed with real clients? | Decided: no. The app is the example built on Medusa, never deployed | 0.5 |
 | D6 | Auth scope: which logins Medusa ships (password, OIDC providers, passkeys) and when an app must use an external IdP instead | Decided (2026-11-27): password and OIDC in v1, passkeys next; IdP for SSO and shared logins | 2.3 |
 | D8 | Do routes on the `api` battery keep the `{success, message, data}` envelope? | Decided (2026-11-28): no. A route answers with the resource; the status code says how it went; a list answers `{items, next_cursor}` | 2.1 |
