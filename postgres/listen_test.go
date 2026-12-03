@@ -2,6 +2,7 @@ package postgres_test
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"strings"
 	"sync/atomic"
@@ -253,7 +254,12 @@ func TestAListenerIsWiredBeforeItStarts(t *testing.T) {
 	}
 	handler := func(context.Context, string) {}
 
-	l := postgres.NewListener(nil, nil)
+	panics("a listener with no way to the database", func() { postgres.NewListener(nil, nil) })
+
+	// Never called: the listener is stopped before it starts.
+	l := postgres.NewListener(nil, nil, postgres.WithListenerConnect(func(context.Context) (*pgx.Conn, error) {
+		return nil, errors.New("not reached")
+	}))
 	l.Handle("orders", handler)
 	panics("a second handler for a channel", func() { l.Handle("orders", handler) })
 	panics("a channel without a name", func() { l.Handle("", handler) })
