@@ -9,6 +9,7 @@ const (
 	envHost            = "HOST"
 	envPort            = "PORT"
 	envWorkerPort      = "WORKER_PORT"
+	envAdminPort       = "ADMIN_PORT"
 	envQueueAdminToken = "QUEUE_ADMIN_TOKEN" //nolint:gosec // G101: the name of a variable, not a credential
 
 	envDatabaseURL = "DATABASE_URL"
@@ -40,6 +41,7 @@ const (
 
 	envShutdownTimeout = "SHUTDOWN_TIMEOUT"
 	envDrainDelay      = "SHUTDOWN_DRAIN_DELAY"
+	envReadinessGrace  = "READINESS_GRACE"
 	envRequestTimeout  = "REQUEST_TIMEOUT"
 	envMaxRequestBody  = "MAX_REQUEST_BODY_BYTES"
 	envDocsEnabled     = "DOCS_ENABLED"
@@ -63,6 +65,9 @@ const (
 const (
 	defaultHost = "localhost"
 	defaultPort = 8000
+
+	// defaultReadinessGrace covers three probes five seconds apart.
+	defaultReadinessGrace = 15 * time.Second
 
 	// defaultWorkerPort is where the worker serves its metrics and health.
 	defaultWorkerPort = 8001

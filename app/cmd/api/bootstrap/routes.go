@@ -146,10 +146,11 @@ func registerRoutes(router *gin.Engine, c *Container) *api.API {
 		middleware.Timeout(c.Config.Runtime.RequestTimeout),
 	)
 
-	if c.Metrics != nil {
+	if c.Metrics != nil && c.Config.Server.AdminPort == 0 {
 		// Scraped from this container's own registry, not the global default.
 		// It exposes internal request paths and latencies, so restrict it at the
-		// ingress or network layer.
+		// ingress or network layer, or set ADMIN_PORT: the admin listener
+		// then serves it and this port does not (see newAdmin).
 		router.GET("/metrics", gin.WrapH(promhttp.HandlerFor(c.MetricsRegistry, promhttp.HandlerOpts{})))
 	}
 

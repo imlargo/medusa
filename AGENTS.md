@@ -33,6 +33,7 @@ The direction is one way: **app -> batteries -> core**. If a change to Medusa ne
 | Change how routes are bound, validated or documented | Medusa: `api/` |
 | Change how websockets are held, drained or reached from another replica | Medusa: `ws/`; what the replicas share is `redis.Backplane` |
 | Add a dependency to the running app (a client, a pool) | `app/cmd/api/bootstrap/container.go` |
+| Serve something for operators and not for clients (a profile, a debug page) | The admin listener: `newAdmin` in `app/cmd/api/bootstrap/app.go` for the API (`ADMIN_PORT`), `workerAdmin` in `worker.go` for the worker. Never a route of the API |
 | Change the error model or how errors are rendered | Medusa: `apperr/`, `httperr/`, `response.go` |
 | Change the pool, migrations runner or test databases | Medusa: `postgres/` |
 | Add a generic middleware or helper any API could use | Medusa, if it passes the checklist below |
@@ -49,7 +50,8 @@ Core:
 | `apperr` | `Error`, `Kind`, declaring constructors (`NotFound`, `Conflict`, `FailedPrecondition`, `ResourceExhausted`...), `From`, `Declared` (every declared error, for the catalog) |
 | `httperr` | `Status(kind)`, `Problem` (RFC 9457), `NewProblem`, `Write` for plain net/http |
 | `middleware` | `RequestID`, `SecureHeaders`, `ReportErrors`, `Recover`, `Timeout`, `CORS`, `BodyLimit`, `Metrics`, `RateLimit`, `Idempotency`, `APIKey`, `BearerAPIKey` |
-| `health` | `Service.Register(name, fn)`, `Service.Drain(ctx, delay)`, `Handler.Live`, `Handler.Ready` |
+| `health` | `New(timeout, WithGrace(d))` (a check may fail for `d` before the instance is unready), `Service.Register(name, fn)`, `Service.Drain(ctx, delay)`, `Handler.Live`, `Handler.Ready` |
+| `admin` | `New(logger, opts...)`: a mux for a private listener, with `/health`, and `/ready` (`WithHealth`), `/metrics` (`WithMetrics`) and the profiler (`WithPprof`, on `runtime/pprof`: nothing lands on `http.DefaultServeMux`). No credential: the port is the boundary |
 | `httpserver` | `New(handler, logger, opts...)`: serves any `http.Handler` with graceful shutdown |
 | `job` | `Every(name, interval, fn, opts...)`: periodic background work, run and stopped by `lifecycle` |
 | `lifecycle` | `New(opts...).Run(ctx)`: runs servers and hooks, stops on SIGINT/SIGTERM |
@@ -327,7 +329,7 @@ When the application keeps its own row for a job's work (a render, an export), t
 - **The run lost the job:** the handler's `ctx` is canceled with the cause `queue.ErrLeaseLost` when another worker has the job or the database has been unreachable for most of the lease. Return then. Before a write only the current run may make, call `jobs.HoldsLease(ctx, job)` inside the write's transaction; for a side effect outside the database, store `job.LeaseToken` with it.
 - **The work is no longer wanted:** `jobs.Cancel(ctx, key)`, by the key the job was enqueued with. A job that has not started is removed. One that is running has its handler's `ctx` canceled with the cause `queue.ErrCanceled` within a third of the lease, and is removed when the handler returns: no retry, no give-up hook. A handler that returns nil before it hears has succeeded, so one whose result must not be published after a cancel checks `HoldsLease` before publishing it. In a transaction, touch the job first (`Cancel`, `HoldsLease`) and the feature's own rows second, on both sides.
 
-The worker serves `/metrics` and `/health` on `WORKER_PORT`: `jobs_ready`, `jobs_oldest_ready_seconds`, `jobs_failed`, `jobs_wait_seconds`, `jobs_run_duration_seconds` and `jobs_runs_total`, by queue and kind. The dashboards and alert rules in `ops/` read these names: a metric that is added, renamed or removed changes them in the same PR, and `metrics/ops_test.go` fails until it does.
+The worker serves `/metrics`, `/health` and the profiler (`/debug/pprof/`) on `WORKER_PORT`: `jobs_ready`, `jobs_oldest_ready_seconds`, `jobs_failed`, `jobs_wait_seconds`, `jobs_run_duration_seconds` and `jobs_runs_total`, by queue and kind. The dashboards and alert rules in `ops/` read these names: a metric that is added, renamed or removed changes them in the same PR, and `metrics/ops_test.go` fails until it does.
 
 `job.Every` is only for work that belongs to one process, such as refreshing a cache it holds: every replica runs it, and nothing survives a crash. Never start a goroutine with `go` for long-lived work: nobody stops it, and a panic in it kills the process.
 

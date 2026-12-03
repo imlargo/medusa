@@ -27,7 +27,7 @@ The five `jobs_*` gauges describe the queue, not the process that reports them. 
 
 ## Scrape the API and the worker
 
-The API serves `/metrics` on its port and the worker on `WORKER_PORT` (8001). Neither asks for a credential: keep both off the public network, the API's at the ingress.
+The API serves `/metrics` on its port and the worker on `WORKER_PORT` (8001). Neither asks for a credential: keep both off the public network, the API's at the ingress. With `ADMIN_PORT` set, the API serves `/metrics` on that port and no longer on its own: scrape `api:9090` in place of `api:8000` below. Probes and scrapes that go to the admin port are not requests of the API and are not counted.
 
 ```yaml
 scrape_configs:
