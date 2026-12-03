@@ -31,3 +31,20 @@ FOR SHARE;
 UPDATE users
 SET email_verified_at = now(), updated_at = now()
 WHERE id = $1 AND email_verified_at IS NULL;
+
+-- name: ReplaceUserPassword :execrows
+-- Only while the stored hash is still the one the caller proved to know.
+UPDATE users
+SET password = sqlc.arg(new_password), updated_at = now()
+WHERE id = sqlc.arg(id) AND password = sqlc.arg(old_password);
+
+-- name: SetUserPendingEmail :exec
+UPDATE users
+SET pending_email = sqlc.narg(pending_email), updated_at = now()
+WHERE id = sqlc.arg(id);
+
+-- name: ApplyUserPendingEmail :execrows
+-- The address was proven by the link mailed to it, so it is verified.
+UPDATE users
+SET email = pending_email, pending_email = NULL, email_verified_at = now(), updated_at = now()
+WHERE id = $1 AND pending_email IS NOT NULL;

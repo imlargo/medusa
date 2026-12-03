@@ -7,12 +7,29 @@ package db
 
 import (
 	"context"
+
+	"github.com/jackc/pgx/v5/pgtype"
 )
+
+const applyUserPendingEmail = `-- name: ApplyUserPendingEmail :execrows
+UPDATE users
+SET email = pending_email, pending_email = NULL, email_verified_at = now(), updated_at = now()
+WHERE id = $1 AND pending_email IS NOT NULL
+`
+
+// The address was proven by the link mailed to it, so it is verified.
+func (q *Queries) ApplyUserPendingEmail(ctx context.Context, id int64) (int64, error) {
+	result, err := q.db.Exec(ctx, applyUserPendingEmail, id)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
 
 const createUser = `-- name: CreateUser :one
 INSERT INTO users (email, password, created_at, updated_at)
 VALUES ($1, $2, now(), now())
-RETURNING id, created_at, updated_at, email, password, email_verified_at
+RETURNING id, created_at, updated_at, email, password, email_verified_at, pending_email
 `
 
 type CreateUserParams struct {
@@ -30,6 +47,7 @@ func (q *Queries) CreateUser(ctx context.Context, arg CreateUserParams) (User, e
 		&i.Email,
 		&i.Password,
 		&i.EmailVerifiedAt,
+		&i.PendingEmail,
 	)
 	return i, err
 }
@@ -45,7 +63,7 @@ func (q *Queries) DeleteUser(ctx context.Context, id int64) error {
 }
 
 const getUser = `-- name: GetUser :one
-SELECT id, created_at, updated_at, email, password, email_verified_at FROM users
+SELECT id, created_at, updated_at, email, password, email_verified_at, pending_email FROM users
 WHERE id = $1
 `
 
@@ -59,12 +77,13 @@ func (q *Queries) GetUser(ctx context.Context, id int64) (User, error) {
 		&i.Email,
 		&i.Password,
 		&i.EmailVerifiedAt,
+		&i.PendingEmail,
 	)
 	return i, err
 }
 
 const getUserByEmail = `-- name: GetUserByEmail :one
-SELECT id, created_at, updated_at, email, password, email_verified_at FROM users
+SELECT id, created_at, updated_at, email, password, email_verified_at, pending_email FROM users
 WHERE email = $1
 `
 
@@ -78,6 +97,7 @@ func (q *Queries) GetUserByEmail(ctx context.Context, email string) (User, error
 		&i.Email,
 		&i.Password,
 		&i.EmailVerifiedAt,
+		&i.PendingEmail,
 	)
 	return i, err
 }
@@ -105,6 +125,43 @@ WHERE id = $1 AND email_verified_at IS NULL
 
 func (q *Queries) MarkUserEmailVerified(ctx context.Context, id int64) error {
 	_, err := q.db.Exec(ctx, markUserEmailVerified, id)
+	return err
+}
+
+const replaceUserPassword = `-- name: ReplaceUserPassword :execrows
+UPDATE users
+SET password = $1, updated_at = now()
+WHERE id = $2 AND password = $3
+`
+
+type ReplaceUserPasswordParams struct {
+	NewPassword string
+	ID          int64
+	OldPassword string
+}
+
+// Only while the stored hash is still the one the caller proved to know.
+func (q *Queries) ReplaceUserPassword(ctx context.Context, arg ReplaceUserPasswordParams) (int64, error) {
+	result, err := q.db.Exec(ctx, replaceUserPassword, arg.NewPassword, arg.ID, arg.OldPassword)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const setUserPendingEmail = `-- name: SetUserPendingEmail :exec
+UPDATE users
+SET pending_email = $1, updated_at = now()
+WHERE id = $2
+`
+
+type SetUserPendingEmailParams struct {
+	PendingEmail pgtype.Text
+	ID           int64
+}
+
+func (q *Queries) SetUserPendingEmail(ctx context.Context, arg SetUserPendingEmailParams) error {
+	_, err := q.db.Exec(ctx, setUserPendingEmail, arg.PendingEmail, arg.ID)
 	return err
 }
 

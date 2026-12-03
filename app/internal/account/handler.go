@@ -57,6 +57,29 @@ type VerifyEmailInput struct {
 	}
 }
 
+// ChangePasswordInput is the input of a change of password.
+type ChangePasswordInput struct {
+	Body struct {
+		CurrentPassword string `json:"current_password" minLength:"1" doc:"The password the account has now"`
+		NewPassword     string `json:"new_password" minLength:"1" doc:"The password it will have"`
+	}
+}
+
+// ChangeEmailInput is the input that starts a change of address.
+type ChangeEmailInput struct {
+	Body struct {
+		CurrentPassword string `json:"current_password" minLength:"1" doc:"The account's password"`
+		Email           string `json:"email" format:"email" maxLength:"254" doc:"The address the account will have once the link mailed to it is followed"`
+	}
+}
+
+// ConfirmEmailChangeInput is the input that completes a change of address.
+type ConfirmEmailChangeInput struct {
+	Body struct {
+		Token string `json:"token" minLength:"1" maxLength:"128" doc:"The token of the link that was mailed to the new address"`
+	}
+}
+
 // Handler serves the account routes. Each method takes its typed input and
 // returns the resource or an error; the api battery binds, validates,
 // documents and renders them.
@@ -172,6 +195,31 @@ func (h *Handler) ResendVerification(ctx context.Context, _ *struct{}) (*api.Emp
 		return nil, medusa.ErrMissingCredentials
 	}
 	return nil, h.service.RequestEmailVerification(ctx, userID)
+}
+
+// ChangePassword replaces the signed-in user's password and signs the
+// other sessions out.
+func (h *Handler) ChangePassword(ctx context.Context, in *ChangePasswordInput) (*api.Empty, error) {
+	caller, userID, err := signedIn(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return nil, h.service.ChangePassword(ctx, userID, caller.Session, in.Body.CurrentPassword, in.Body.NewPassword)
+}
+
+// ChangeEmail has a link mailed to the address the signed-in user wants
+// the account to have.
+func (h *Handler) ChangeEmail(ctx context.Context, in *ChangeEmailInput) (*api.Empty, error) {
+	_, userID, err := signedIn(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return nil, h.service.RequestEmailChange(ctx, userID, in.Body.CurrentPassword, in.Body.Email)
+}
+
+// ConfirmEmailChange gives the account the address a link was mailed to.
+func (h *Handler) ConfirmEmailChange(ctx context.Context, in *ConfirmEmailChangeInput) (*api.Empty, error) {
+	return nil, h.service.ConfirmEmailChange(ctx, in.Body.Token)
 }
 
 // Me returns the signed-in user.

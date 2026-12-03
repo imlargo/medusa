@@ -11,6 +11,10 @@ import (
 // link takes it as nothing to do.
 var ErrEmailAlreadyVerified = errors.New("account: the email is already verified")
 
+// ErrNoEmailChange is what IssueEmailChange answers for an account with no
+// change of address waiting. No client sees it either.
+var ErrNoEmailChange = errors.New("account: no change of email is waiting")
+
 var (
 	// ErrInvalidCredentials: the email and password do not match an account.
 	// It is the same for an unknown email and a wrong password, so the login
@@ -21,6 +25,11 @@ var (
 	// it belongs to, as the ones signed before sessions were listed do not.
 	// The client refreshes it and asks again.
 	ErrCurrentSessionUnknown = apperr.FailedPrecondition("account.current_session_unknown", "refresh the access token and try again")
+
+	// ErrWrongPassword: the password sent to confirm a change is not the
+	// account's. It is not ErrInvalidCredentials: the caller is signed in,
+	// and a 401 would tell its client that the session ended.
+	ErrWrongPassword = apperr.Invalid("account.wrong_password", "the current password is wrong")
 
 	// ErrEmailNotVerified: the route is for accounts whose owner proved the
 	// address is theirs. The client offers to send the verification again.

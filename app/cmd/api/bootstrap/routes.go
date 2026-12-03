@@ -285,6 +285,24 @@ func registerAccountRoutes(g apiGroups, c *Container) {
 		api.Errors(auth.ErrInvalidToken),
 	)
 
+	api.Post(g.protected, "/auth/password/change", h.ChangePassword,
+		api.Summary("Change the password"),
+		api.Description("Replaces the password of the signed-in account, which has to send the current one, and signs it out on every other device. The owner is told by mail."),
+		api.Errors(auth.ErrInvalidToken, account.ErrWrongPassword, account.ErrCurrentSessionUnknown, password.ErrTooShort, password.ErrTooLong),
+	)
+	api.Post(g.protected, "/auth/email/change", h.ChangeEmail,
+		api.Summary("Ask to change the email address"),
+		api.Description("Mails a link to the new address. The account keeps its address until the link is followed. Asking again replaces the address that was waiting and voids its link."),
+		api.Errors(auth.ErrInvalidToken, account.ErrWrongPassword, user.ErrEmailTaken),
+	)
+	// Public, like the verification: the link is opened wherever the new
+	// address is read.
+	api.Post(g.public, "/auth/email/change/confirm", h.ConfirmEmailChange,
+		api.Summary("Confirm the new email address"),
+		api.Description("Gives the account the address the link was mailed to, verified, with the token of the link. The old address is told by mail. The token works once."),
+		api.Errors(auth.ErrInvalidOneTimeToken, user.ErrEmailTaken),
+	)
+
 	api.Get(g.protected, "/auth/user", h.Me,
 		api.Summary("The signed-in user"),
 		api.Errors(auth.ErrInvalidToken, user.ErrNotFound),

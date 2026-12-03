@@ -134,6 +134,18 @@ func (t *OneTimeTokens) Issue(ctx context.Context, subject string) (string, erro
 	return token, nil
 }
 
+// Revoke voids the token the subject holds for this purpose, if it holds
+// one. It is for when what a link would allow stops being true before the
+// link is used: the address it was mailed to is no longer the account's.
+//
+// Inside a transaction of the application it is undone with it, like Issue.
+func (t *OneTimeTokens) Revoke(ctx context.Context, subject string) error {
+	// The store keeps one token per purpose and subject: one that nobody
+	// is given takes the place of the one in use, and expires like any.
+	_, err := t.Issue(ctx, subject)
+	return err
+}
+
 // Redeem uses token up and returns the subject it was issued to. A token
 // that is unknown, expired, already used or replaced by a newer one is
 // [ErrInvalidOneTimeToken]; any other error is the store's.

@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/jackc/pgx/v5/pgtype"
+
 	"github.com/imlargo/medusa/postgres"
 
 	"github.com/imlargo/medusa/app/internal/user/internal/db"
@@ -61,6 +63,41 @@ func (r *Repository) SetPassword(ctx context.Context, id int64, passwordHash str
 	return nil
 }
 
+// ReplacePassword sets the hash of the account's password to newHash if it
+// is still oldHash, and reports whether it was: a caller who proved to know
+// a password replaces that one, not whichever is stored by now.
+func (r *Repository) ReplacePassword(ctx context.Context, id int64, oldHash, newHash string) (bool, error) {
+	replaced, err := r.queries(ctx).ReplaceUserPassword(ctx, db.ReplaceUserPasswordParams{ID: id, OldPassword: oldHash, NewPassword: newHash})
+	if err != nil {
+		return false, classify("replace user password", err)
+	}
+	return replaced == 1, nil
+}
+
+// SetPendingEmail records the address the account asked to change to. An
+// empty one forgets the change that was waiting. It does not look for
+// another account with the address: ApplyPendingEmail is where that is
+// decided.
+func (r *Repository) SetPendingEmail(ctx context.Context, id int64, email string) error {
+	email = NormalizeEmail(email)
+	pending := pgtype.Text{String: email, Valid: email != ""}
+	if err := r.queries(ctx).SetUserPendingEmail(ctx, db.SetUserPendingEmailParams{ID: id, PendingEmail: pending}); err != nil {
+		return classify("set user pending email", err)
+	}
+	return nil
+}
+
+// ApplyPendingEmail makes the pending address the account's, verified, and
+// reports whether there was one. An address another account took meanwhile
+// is ErrEmailTaken.
+func (r *Repository) ApplyPendingEmail(ctx context.Context, id int64) (bool, error) {
+	applied, err := r.queries(ctx).ApplyUserPendingEmail(ctx, id)
+	if err != nil {
+		return false, classify("apply user pending email", err)
+	}
+	return applied == 1, nil
+}
+
 // PasswordIs reports whether passwordHash is still the stored hash of the
 // account. It waits for a transaction that is replacing the password, so
 // the answer is about the password that stays. A session created for a
@@ -97,6 +134,8 @@ func toUser(row db.User) *User {
 		UpdatedAt: row.UpdatedAt.Time,
 		Email:     row.Email,
 		Password:  row.Password,
+
+		PendingEmail: row.PendingEmail.String,
 	}
 	if row.EmailVerifiedAt.Valid {
 		u.EmailVerifiedAt = &row.EmailVerifiedAt.Time

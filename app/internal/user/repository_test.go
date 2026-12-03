@@ -188,3 +188,74 @@ func TestMarkEmailVerifiedKeepsTheFirstDate(t *testing.T) {
 		t.Errorf("Get() after a second mark = %+v, %v, want the first date %v", second, err, first.EmailVerifiedAt)
 	}
 }
+
+// A change of address waits in the account until it is applied, and the
+// address it becomes is a verified one.
+func TestAPendingEmailReplacesTheAddressWhenApplied(t *testing.T) {
+	t.Parallel()
+	repo := newUsers(t)
+	ctx := t.Context()
+
+	created, err := repo.Create(ctx, "ada@example.com", "hash")
+	if err != nil {
+		t.Fatalf("Create() = %v", err)
+	}
+	if applied, err := repo.ApplyPendingEmail(ctx, created.ID); err != nil || applied {
+		t.Errorf("ApplyPendingEmail() with no change waiting = %v, %v, want false", applied, err)
+	}
+
+	if err := repo.SetPendingEmail(ctx, created.ID, " Ada@New.example.com"); err != nil {
+		t.Fatalf("SetPendingEmail() = %v", err)
+	}
+	waiting, err := repo.Get(ctx, created.ID)
+	if err != nil || waiting.PendingEmail != "ada@new.example.com" || waiting.Email != "ada@example.com" {
+		t.Fatalf("Get() = %+v, %v, want the new address waiting, normalized, and the old one in use", waiting, err)
+	}
+
+	if applied, err := repo.ApplyPendingEmail(ctx, created.ID); err != nil || !applied {
+		t.Fatalf("ApplyPendingEmail() = %v, %v, want true", applied, err)
+	}
+	changed, err := repo.Get(ctx, created.ID)
+	if err != nil || changed.Email != "ada@new.example.com" || changed.PendingEmail != "" || !changed.EmailVerified() {
+		t.Errorf("Get() after the change = %+v, %v, want the new address, verified, and none waiting", changed, err)
+	}
+
+	// The address was free when it was asked for and taken when applied.
+	other, err := repo.Create(ctx, "grace@example.com", "hash")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.SetPendingEmail(ctx, other.ID, "ada@new.example.com"); err != nil {
+		t.Fatalf("SetPendingEmail() = %v", err)
+	}
+	if _, err := repo.ApplyPendingEmail(ctx, other.ID); !errors.Is(err, user.ErrEmailTaken) {
+		t.Errorf("ApplyPendingEmail() of a taken address = %v, want ErrEmailTaken", err)
+	}
+
+	if err := repo.SetPendingEmail(ctx, other.ID, ""); err != nil {
+		t.Fatalf("SetPendingEmail() with nothing = %v", err)
+	}
+	if cleared, err := repo.Get(ctx, other.ID); err != nil || cleared.PendingEmail != "" {
+		t.Errorf("Get() = %+v, %v, want no change waiting", cleared, err)
+	}
+}
+
+func TestReplacePasswordOnlyReplacesTheOneThatWasProven(t *testing.T) {
+	t.Parallel()
+	repo := newUsers(t)
+	ctx := t.Context()
+
+	created, err := repo.Create(ctx, "ada@example.com", "old-hash")
+	if err != nil {
+		t.Fatalf("Create() = %v", err)
+	}
+	if replaced, err := repo.ReplacePassword(ctx, created.ID, "another-hash", "new-hash"); err != nil || replaced {
+		t.Errorf("ReplacePassword() of a hash that is not the stored one = %v, %v, want false", replaced, err)
+	}
+	if replaced, err := repo.ReplacePassword(ctx, created.ID, "old-hash", "new-hash"); err != nil || !replaced {
+		t.Errorf("ReplacePassword() = %v, %v, want true", replaced, err)
+	}
+	if got, err := repo.Get(ctx, created.ID); err != nil || got.Password != "new-hash" {
+		t.Errorf("Get() = %+v, %v, want the new hash", got, err)
+	}
+}

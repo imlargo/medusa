@@ -9,6 +9,7 @@ Every error the API answers with, as the `code` of its RFC 9457 problem. Generat
 | `account.invalid_credentials` | 401 | unauthenticated | invalid email or password |
 | `account.password_hash_failed` | 500 | internal | could not process the password |
 | `account.token_issue_failed` | 500 | internal | could not issue the session tokens |
+| `account.wrong_password` | 400 | invalid | the current password is wrong |
 | `auth.insufficient_scope` | 403 | permission_denied | this action is not allowed for these credentials |
 | `auth.invalid_api_key` | 401 | unauthenticated | invalid API key |
 | `auth.invalid_one_time_token` | 400 | invalid | the link is invalid, has expired or was already used |

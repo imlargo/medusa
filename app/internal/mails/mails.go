@@ -64,13 +64,49 @@ var PasswordReset = mail.Template[PasswordResetData]{
 type PasswordChangedData struct {
 	// Email is the address of the account.
 	Email string
+	// SignedIn is true when the password was changed from a session of the
+	// account, which stays signed in. False for a reset.
+	SignedIn bool
+}
+
+// EmailChangeData is what the message that confirms a new address says.
+type EmailChangeData struct {
+	// OldEmail is the address the account has, and NewEmail the one it
+	// asked for, where the message goes.
+	OldEmail string
+	NewEmail string
+	// Link opens the page that confirms the change. It carries the token.
+	Link string
+	// Minutes is how long the link works.
+	Minutes int
+}
+
+// EmailChange is sent to the address an account asked to change to.
+var EmailChange = mail.Template[EmailChangeData]{
+	Name:   "email_change",
+	Sample: EmailChangeData{OldEmail: "ada@example.com", NewEmail: "ada@new.example.com", Link: "https://app.example.com/change-email#token=EXAMPLETOKENEXAMPLETOKEN23", Minutes: 60},
+}
+
+// EmailChangedData is what the notice of a changed address says.
+type EmailChangedData struct {
+	// OldEmail is the address the account had, where the notice goes, and
+	// NewEmail the one it has now.
+	OldEmail string
+	NewEmail string
+}
+
+// EmailChanged is sent to the old address of an account after it was
+// replaced.
+var EmailChanged = mail.Template[EmailChangedData]{
+	Name:   "email_changed",
+	Sample: EmailChangedData{OldEmail: "ada@example.com", NewEmail: "ada@new.example.com"},
 }
 
 // PasswordChanged is sent to the owner of an account after its password
 // was changed.
 var PasswordChanged = mail.Template[PasswordChangedData]{
 	Name:   "password_changed",
-	Sample: PasswordChangedData{Email: "ada@example.com"},
+	Sample: PasswordChangedData{Email: "ada@example.com", SignedIn: true},
 }
 
 // declared lists every message. A template file that none of them names
@@ -80,6 +116,8 @@ var declared = []mail.Declaration{
 	VerifyEmail,
 	PasswordReset,
 	PasswordChanged,
+	EmailChange,
+	EmailChanged,
 }
 
 // Load parses every template and renders each with its sample, so a

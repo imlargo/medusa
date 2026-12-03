@@ -48,6 +48,13 @@ const (
 
 	// purposeEmailVerification is what a verification token is for.
 	purposeEmailVerification = "email.verify"
+
+	// EmailChangeTTL is how long the link that confirms a new address
+	// works. Short: it gives the account to whoever reads that mailbox.
+	EmailChangeTTL = time.Hour
+
+	// purposeEmailChange is what the token of a change of address is for.
+	purposeEmailChange = "email.change"
 )
 
 // Session is what a successful registration or login returns.
@@ -73,6 +80,7 @@ type Service struct {
 	oneTime   *token.Repository
 	resets    *auth.OneTimeTokens
 	verifies  *auth.OneTimeTokens
+	changes   *auth.OneTimeTokens
 	passwords *password.Hasher
 	tokens    *auth.JWT[int64]
 	refresher *auth.Refresher
@@ -123,6 +131,7 @@ func NewService(store *store.Store, users *user.Repository, sessions *session.Re
 		oneTime:   oneTime,
 		resets:    auth.NewOneTimeTokens(oneTime, purposePasswordReset, PasswordResetTTL),
 		verifies:  auth.NewOneTimeTokens(oneTime, purposeEmailVerification, EmailVerificationTTL),
+		changes:   auth.NewOneTimeTokens(oneTime, purposeEmailChange, EmailChangeTTL),
 		passwords: password.New(),
 		tokens:    tokens,
 		refresher: auth.NewRefresher(sessions, refreshTTL, auth.WithReuseGrace(reuseGrace)),
@@ -340,6 +349,11 @@ func (s *Service) ResetPassword(ctx context.Context, resetToken, plain string) e
 		if err := s.sessions.RevokeUser(ctx, userID); err != nil {
 			return err
 		}
+		// A change of address asked for with the old password is not the
+		// owner's to confirm any more.
+		if err := s.users.SetPendingEmail(ctx, userID, ""); err != nil {
+			return err
+		}
 		if s.logins != nil {
 			// The owner proved the address is theirs: the wait someone's
 			// guesses left on the account is not theirs to sit through.
@@ -353,6 +367,192 @@ func (s *Service) ResetPassword(ctx context.Context, resetToken, plain string) e
 		}
 		s.forgetUser(ctx, userID)
 		return s.store.Publish(ctx, EventPasswordChanged, PasswordChanged{UserID: userID})
+	})
+}
+
+// reauthenticate returns the account of a signed-in caller who also knows
+// its password, or ErrWrongPassword. An access token alone does not change
+// what takes the account over: it may have been stolen.
+//
+// The guesses count with the failed sign-ins of the account, so a stolen
+// token does not try passwords faster than a stranger.
+func (s *Service) reauthenticate(ctx context.Context, userID int64, plain string) (*user.User, error) {
+	found, err := s.users.Get(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+
+	if s.logins != nil {
+		allowed, err := s.logins.Attempt(ctx, found.Email)
+		if err != nil {
+			return nil, err
+		}
+		if !allowed {
+			return nil, ErrWrongPassword.WithCause(errSlowed)
+		}
+	}
+
+	ok, _, err := s.passwords.Verify(plain, found.Password)
+	if err != nil {
+		return nil, ErrPasswordHashFailed.WithCause(err)
+	}
+	if !ok {
+		return nil, ErrWrongPassword
+	}
+
+	if s.logins != nil {
+		_ = s.logins.Succeeded(ctx, found.Email)
+	}
+	return found, nil
+}
+
+// ChangePassword replaces the password of a signed-in account that knows
+// the current one, and signs it out everywhere but in the session of the
+// request, current. A wrong current password is ErrWrongPassword; a new one
+// the policy rejects is password.ErrTooShort, ErrTooLong or ErrBreached.
+func (s *Service) ChangePassword(ctx context.Context, userID int64, current, currentPassword, newPassword string) error {
+	if current == "" {
+		// Without it the caller's own session would end with the others.
+		return ErrCurrentSessionUnknown
+	}
+	found, err := s.reauthenticate(ctx, userID, currentPassword)
+	if err != nil {
+		return err
+	}
+	// Before the transaction: hashing takes long on purpose.
+	hash, err := s.hash(ctx, newPassword)
+	if err != nil {
+		return err
+	}
+
+	return s.store.WithTx(ctx, func(ctx context.Context) error {
+		replaced, err := s.users.ReplacePassword(ctx, userID, found.Password, hash)
+		if err != nil {
+			return err
+		}
+		if !replaced {
+			// Replaced by someone else since it was checked above: what the
+			// caller proved to know is no longer the password.
+			return ErrWrongPassword
+		}
+		if err := s.sessions.RevokeOthers(ctx, userID, current); err != nil {
+			return err
+		}
+		if err := s.users.SetPendingEmail(ctx, userID, ""); err != nil {
+			return err
+		}
+		s.forgetUser(ctx, userID)
+		return s.store.Publish(ctx, EventPasswordChanged, PasswordChanged{UserID: userID, SignedIn: true})
+	})
+}
+
+// RequestEmailChange starts the change of a signed-in account's address to
+// email, for a caller who knows the password: the address is kept as
+// pending and a link is mailed to it. The account keeps its address until
+// the link is followed (ConfirmEmailChange). Asking again replaces the
+// pending address and voids the link sent before.
+//
+// A wrong password is ErrWrongPassword. An address another account uses,
+// or the account's own, is user.ErrEmailTaken.
+func (s *Service) RequestEmailChange(ctx context.Context, userID int64, currentPassword, email string) error {
+	found, err := s.reauthenticate(ctx, userID, currentPassword)
+	if err != nil {
+		return err
+	}
+
+	switch _, err := s.users.GetByEmail(ctx, email); {
+	case err == nil:
+		return user.ErrEmailTaken
+	case !errors.Is(err, user.ErrNotFound):
+		return err
+	}
+
+	return s.store.WithTx(ctx, func(ctx context.Context) error {
+		if err := s.users.SetPendingEmail(ctx, found.ID, email); err != nil {
+			return err
+		}
+		// The link to the address asked for before would now confirm this
+		// one, which its reader never saw.
+		if err := s.changes.Revoke(ctx, strconv.FormatInt(found.ID, 10)); err != nil {
+			return err
+		}
+		s.forgetUser(ctx, found.ID)
+		return s.store.Enqueue(ctx, KindEmailChange, EmailChangeJob{UserID: found.ID})
+	})
+}
+
+// IssueEmailChange stores a new token for the change of address the
+// account is waiting on and returns it with the account, whose PendingEmail
+// is where the link goes. An account that is gone is user.ErrNotFound; one
+// with no change waiting is ErrNoEmailChange.
+//
+// It is the job's half of RequestEmailChange.
+func (s *Service) IssueEmailChange(ctx context.Context, userID int64) (*user.User, string, error) {
+	var (
+		found  *user.User
+		change string
+	)
+	// One transaction, with the account's row locked: a request for another
+	// address waits, and then voids this token, instead of slipping between
+	// the read of the address and the token for it.
+	err := s.store.WithTx(ctx, func(ctx context.Context) error {
+		if _, err := s.users.PasswordIs(ctx, userID, ""); err != nil {
+			return err
+		}
+		var err error
+		if found, err = s.users.Get(ctx, userID); err != nil {
+			return err
+		}
+		if found.PendingEmail == "" {
+			return ErrNoEmailChange
+		}
+		change, err = s.changes.Issue(ctx, strconv.FormatInt(found.ID, 10))
+		return err
+	})
+	if err != nil {
+		return nil, "", err
+	}
+	return found, change, nil
+}
+
+// ConfirmEmailChange makes the pending address the account's, with the
+// token of the link mailed to it. The address is verified by that: its
+// reader followed the link. A token that is unknown, expired, already used
+// or of a change that was replaced or dropped is
+// auth.ErrInvalidOneTimeToken; an address another account took meanwhile is
+// user.ErrEmailTaken.
+func (s *Service) ConfirmEmailChange(ctx context.Context, change string) error {
+	return s.store.WithTx(ctx, func(ctx context.Context) error {
+		subject, err := s.changes.Redeem(ctx, change)
+		if err != nil {
+			return err
+		}
+		userID, err := strconv.ParseInt(subject, 10, 64)
+		if err != nil {
+			return fmt.Errorf("confirm email change: the token's subject is not a user ID: %w", err)
+		}
+
+		before, err := s.users.Get(ctx, userID)
+		if err != nil {
+			return err
+		}
+		applied, err := s.users.ApplyPendingEmail(ctx, userID)
+		if err != nil {
+			return err
+		}
+		if !applied {
+			// The change was dropped after the link was mailed, by a change
+			// of password.
+			return auth.ErrInvalidOneTimeToken
+		}
+
+		// A reset link mailed to the old address would give the account
+		// back to whoever reads that mailbox.
+		if err := s.resets.Revoke(ctx, subject); err != nil {
+			return err
+		}
+		s.forgetUser(ctx, userID)
+		return s.store.Publish(ctx, EventEmailChanged, EmailChanged{UserID: userID, OldEmail: before.Email})
 	})
 }
 
