@@ -144,8 +144,10 @@ func registerJobs(worker *queue.Worker, jobs *queue.Client, c *Container) {
 	account.KindPasswordReset.Register(worker, account.SendPasswordReset(c.Services.Account, c.Mail, c.MailTemplates, c.Config.Mail.FrontendURL+passwordResetPath))
 
 	// Daily, at a quiet hour. With CatchUp a deploy at that minute delays the
-	// run instead of skipping it; Coalesce keeps a backlog from repeating it.
-	account.KindPurgeSessions.Register(worker, account.PurgeSessions(c.Services.Account), queue.Coalesce())
+	// run instead of skipping it. Not coalesced: the job runs in steps, and
+	// a run that skips the steps an earlier attempt finished must not stand
+	// in for the job of another day.
+	account.KindPurgeSessions.Register(worker, account.PurgeSessions(c.Services.Account))
 	account.KindPurgeSessions.Schedule(worker, "17 3 * * *", struct{}{}, queue.CatchUp(6*time.Hour))
 
 	// Expired Idempotency-Key rows are already free keys; this gives their
