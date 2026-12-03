@@ -32,7 +32,6 @@ import (
 	"errors"
 	"fmt"
 
-
 	"github.com/imlargo/medusa/postgres"
 	"github.com/imlargo/medusa/postgres/internal/install"
 )
