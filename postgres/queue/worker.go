@@ -194,12 +194,12 @@ type Queues map[string]int
 // Worker claims and runs jobs. It satisfies lifecycle.Server: Start blocks
 // until Stop, which lets running jobs finish.
 type Worker struct {
-	client    *Client
+	client *Client
 
 	// wakes has one channel per queue this worker serves, made before its
 	// loops start. A send makes that queue's loop claim without waiting
 	// for its poll.
-	wakes map[string]chan struct{}
+	wakes     map[string]chan struct{}
 	logger    *slog.Logger
 	queues    Queues
 	handlers  map[string]handler
