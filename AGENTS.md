@@ -1,6 +1,6 @@
 # AGENTS.md
 
-How to work in this repository. Read it before changing anything. Product context and status live in [context.md](context.md), what comes next in [docs/roadmap.md](docs/roadmap.md), how the system behaves at runtime in [docs/architecture.md](docs/architecture.md), and the reasoning behind the layout in [docs/adr/](docs/adr/) (0001: Medusa apart from the app, 0002: batteries as optional modules, 0003: application errors and business rules, 0004: the job queue on Postgres, 0005: the caller as a Principal in the context, 0006: events as an outbox on the job queue, 0007: each feature owns its tables, 0008: the API contract on Huma).
+How to work in this repository. Read it before changing anything. Product context and status live in [context.md](context.md), what comes next in [docs/roadmap.md](docs/roadmap.md), how the system behaves at runtime in [docs/architecture.md](docs/architecture.md), and the reasoning behind the layout in [docs/adr/](docs/adr/) (0001: Medusa apart from the app, 0002: batteries as optional modules, 0003: application errors and business rules, 0004: the job queue on Postgres, 0005: the caller as a Principal in the context, 0006: events as an outbox on the job queue, 0007: each feature owns its tables, 0008: the API contract on Huma, 0009: a job kind as a typed value).
 
 ## The mental model
 
@@ -63,7 +63,7 @@ Batteries:
 | `postgres/events` | A fact to several consumers, on the queue: `PublishTx`, `NewSubscribers`, `Subscribe` (one job per subscriber, retried on its own), `Attach(worker)` |
 | `postgres/flagstore` | Feature flags in a table: `Install`, `New(conn)`, `Load`, `Set`, `Delete`. The loader of the core's `flags` |
 | `postgres/idempotency` | The store of `middleware.Idempotency`: `Install`, `New(pool)`, `Purge` |
-| `postgres/queue` | Jobs on Postgres: `Install`, `New(conn)`, `Enqueue`/`EnqueueTx`, `Cancel`, `Worker(logger, queues)`, `Register`, `Schedule` (cron), `Periodic`, `WithOnGiveUp`, `HoldsLease`, `Status`, `Stats`, `Failed`, `Retry` |
+| `postgres/queue` | Jobs on Postgres: `Install`, `New(conn)`, `Enqueue`/`EnqueueTx`, `Cancel`, `Worker(logger, queues)`, `Kind[T]` (a kind declared once: `Enqueue`, `EnqueueTx`, `Register`, `Handle`, `Schedule`, `Periodic`), `Register`, `Schedule` (cron), `Periodic`, `WithOnGiveUp`, `HoldsLease`, `Status`, `Stats`, `Failed`, `Retry` |
 | `auth` | `Principal` in the context: `Middleware(authenticators...)`, `Enrich`, `Require(scopes...)`, `PrincipalFrom(ctx)`, `SubjectFrom[S](ctx)`; authenticators `NewJWT[S]` (`Sign`, `Parse`, `WithScopes`, `WithTenant`) and `APIKeys(lookup)` (`X-API-Key`, and a bearer token with `AsBearer(prefix)`); `NewRefresher(store, ttl)` for opaque refresh tokens that rotate (`Issue`, `Rotate`, `Revoke`) over a `RefreshStore` the app implements |
 | `auth/password` | `New()`: `Hash` (argon2id, refuses what the policy rejects), `Verify` (also bcrypt, reports when to rehash), `Check`; errors `password.too_short`, `password.too_long`, `password.breached` |
 | `storage` | S3/R2 object storage: `NewFileStorage`, upload (sized, stream, presigned PUT), download, `Head`, `Copy`, `List`, bulk delete, key validation |
@@ -200,16 +200,21 @@ What must happen only if the write stays, and can be lost (dropping a cache entr
 
 Work caused by a request (send the receipt, process the upload) or by the clock (every hour) is a job on the queue. It survives a crash, is retried, and runs on one worker however many replicas there are (ADR 0004).
 
-1. In the feature, a file `jobs.go`: the kind as a constant (`const KindWelcome = "account.welcome"`, `<feature>.<job>`), its payload as a struct, and the handler `func(ctx context.Context, payload T) error`. The handler has to be safe to run again: a job can run more than once.
+1. In the feature, a file `jobs.go`: the payload as a struct, the kind as a value that says what holds for every job of it, and the handler `func(ctx context.Context, payload T) error`:
+   ```go
+   // An export bills the customer: a run that failed is not tried again.
+   var KindExport = queue.Kind[ExportJob]{Name: "report.export", MaxAttempts: 1, Timeout: 10 * time.Minute}
+   ```
+   The name is `<feature>.<job>`. A field left out keeps the queue's default: 3 attempts, the `default` queue (`Queue: "mail"` needs a worker that serves `mail`), no timeout. The handler has to be safe to run again: a job can run more than once. `MaxAttempts: 1` means a failed run is not tried again; a run cut short by a worker shutting down still starts over.
 2. Enqueue it where the cause is written, inside the same transaction:
    ```go
-   err := s.store.WithTx(ctx, func(tx *store.Store) error {
+   err := s.store.WithTx(ctx, func(ctx context.Context) error {
        // ...the write...
-       return tx.Enqueue(ctx, KindWelcome, WelcomeJob{UserID: id})
+       return s.store.Enqueue(ctx, KindExport, ExportJob{ReportID: id})
    })
    ```
-   Options: `queue.In("mail")` for another queue, `queue.After(time.Hour)`, `queue.MaxAttempts(1)` for work that must never repeat, `queue.Unique(key)` to enqueue an event once.
-3. Register the handler in `registerJobs` in `bootstrap/worker.go`: `queue.Register(worker, account.KindWelcome, ...)`. For the clock, also `worker.Schedule(kind, "35 6 * * *", payload)` (cron, UTC) or `worker.Periodic(kind, time.Hour, payload)`: either runs once per cluster. Give a schedule with few slots a day `queue.CatchUp(2*time.Hour)`, or a deploy that lands on its minute costs the run.
+   The job gets the kind's queue and attempts, and a payload of another type does not compile. Options are for the enqueue that differs: `queue.After(time.Hour)`, `queue.Unique(key)` to enqueue an event once, `queue.In` and `queue.MaxAttempts` to override the kind.
+3. Register the handler in `registerJobs` in `bootstrap/worker.go`: `report.KindExport.Register(worker, ...)`, or `KindExport.Handle(worker, ...)` for a handler `func(ctx, job *queue.Job, payload T) error` that needs the job (see below). For the clock, also `kind.Schedule(worker, "35 6 * * *", payload)` (cron, UTC) or `kind.Periodic(worker, time.Hour, payload)`: either runs once per cluster. Give a schedule with few slots a day `queue.CatchUp(2*time.Hour)`, or a deploy that lands on its minute costs the run.
 4. A test that runs the write and finds the job in `medusa_jobs`, after `queue.Install(ctx, pool)` on the test database (see `flow_test.go`).
 
 A handler returns an error to be retried later, and `queue.Permanent(err)` when no retry can help. A panic is retried like an error, unless the handler is registered with `queue.PanicIsPermanent()`. A job out of attempts stays in `medusa_jobs` with `status = 'failed'` and its `last_error`; `queue.Client.Failed` lists them and `Retry(id)` puts one back.
@@ -229,13 +234,13 @@ The worker serves `/metrics` and `/health` on `WORKER_PORT`: `jobs_ready`, `jobs
 A fact that several features react to (an account was created, a post was published) is an event, not a chain of calls: the feature that produces it does not know who listens, and one reaction failing does not stop or repeat the others (ADR 0006).
 
 1. The producer declares it in its `jobs.go`: the name as a constant (`const EventRegistered = "account.registered"`, `<feature>.<fact>` in the past tense) and its data as a struct.
-2. It publishes where the fact is written, in the same transaction: `tx.Publish(ctx, EventRegistered, Registered{UserID: id})` inside `store.WithTx`.
+2. It publishes where the fact is written, in the same transaction: `s.store.Publish(ctx, EventRegistered, Registered{UserID: id})` inside `store.WithTx`, with its `ctx`.
 3. A reaction is a function `func(ctx context.Context, event events.Event[Registered]) error` in the feature that reacts, with a name of its own (`const SubscriberWelcome = "account.welcome"`).
 4. Subscribe it in `registerJobs` in `bootstrap/worker.go`: `events.Subscribe(subscribers, account.EventRegistered, account.SubscriberWelcome, ...)`.
 
 A reaction runs at least once: make it safe to repeat, with `event.ID` to recognize a repeat. Release a new subscriber before the release that starts publishing its event, or deploy the workers first: a worker that does not know a subscriber does not deliver to it.
 
-Work with one known consumer stays a job (`tx.Enqueue`). What the user must see in the same response stays a function call.
+Work with one known consumer stays a job (`store.Enqueue`). What the user must see in the same response stays a function call.
 
 ### Release a change behind a flag
 
@@ -264,7 +269,7 @@ To send one: `signer.NewRequest(ctx, url, id, body)` and an `httpclient.Client`,
 Both need Redis (`c.RedisClient`, nil when `REDIS_URL` is empty), so the feature works without it: the cache is skipped and the message has no other replica to reach.
 
 - **Cache:** one `redis.NewCache[T](client, logger, "<feature>.<what>", ttl)` per kind of value, built in `container.go`. Read with `cache.Remember(ctx, key, load)` in the service. Where the source changes, drop the entry once the write is committed: `postgres.AfterCommit(ctx, func(ctx context.Context) error { return cache.Delete(ctx, key) })`, next to the write (see `forgetUser` in `account/service.go`). A `Delete` made inside the transaction lets a reader cache the old value again before the commit, and a `Remember` inside one caches a value that may roll back: read through the cache outside transactions. Nothing lives only in a cache.
-- **Tell every replica:** `redis.Publish(ctx, client, channel, message)`, and a `redis.Subscribe(client, logger, channel, handle)` given to `lifecycle.WithServer` in `app.go`. A replica that is not connected at that moment never gets the message: use it for what can be lost, such as dropping an entry of a cache the process holds. A fact that must not be lost is an event (`tx.Publish`).
+- **Tell every replica:** `redis.Publish(ctx, client, channel, message)`, and a `redis.Subscribe(client, logger, channel, handle)` given to `lifecycle.WithServer` in `app.go`. A replica that is not connected at that moment never gets the message: use it for what can be lost, such as dropping an entry of a cache the process holds. A fact that must not be lost is an event (`store.Publish`).
 
 ### Send an email
 
@@ -342,5 +347,5 @@ Every module (the core and each battery) is versioned and released on its own, w
 - Features depend on each other in one direction (`account` imports `user`). When two features need each other, the shared part is a third feature, or one publishes an event the other subscribes to. Writes across features share a `store.WithTx`.
 - Calls to other services go through `httpclient`, one client per service, never `http.DefaultClient`: it has no timeout. A client that sends requests to URLs someone else chose (a presigned upload, a callback) is built with `httpclient.WithNoRedirects()`. A dependency's rejection (`*httpclient.StatusError`) is handled where it is made or it becomes a 500; never forward a dependency's status or body to a client.
 - Every goroutine has an owner that stops and waits for it: a `job`, a `lifecycle.Server`, or a function that waits before returning.
-- A job is enqueued, and an event published, in the transaction of the write that causes it (`tx.Enqueue`, `tx.Publish`), never after the commit: a crash in between would lose it. Handlers and subscribers are safe to run twice.
+- A job is enqueued, and an event published, in the transaction of the write that causes it (`store.Enqueue` and `store.Publish` with the `ctx` of `store.WithTx`), never after the commit: a crash in between would lose it. Handlers and subscribers are safe to run twice.
 - Split a package by feature before it reaches about 50 files.

@@ -1,6 +1,11 @@
 // Package queue is a job queue on Postgres: work that must survive a crash,
 // run on one worker at a time, and be retried when it fails.
 //
+// A kind of job is declared once, with the type of its payload and what
+// holds for every job of it:
+//
+//	var KindReceipt = queue.Kind[Receipt]{Name: "orders.send_receipt", Queue: "mail"}
+//
 // A job is a row. It is enqueued in the same transaction as the change that
 // causes it, so it exists exactly when that change is committed:
 //
@@ -8,7 +13,7 @@
 //	    if err := orders.MarkPaid(ctx, tx, id); err != nil {
 //	        return err
 //	    }
-//	    _, _, err := jobs.EnqueueTx(ctx, tx, "orders.send_receipt", Receipt{OrderID: id})
+//	    _, _, err := KindReceipt.EnqueueTx(ctx, jobs, tx, Receipt{OrderID: id})
 //	    return err
 //	})
 //
@@ -16,8 +21,12 @@
 // replicas share a queue without a job running twice at once:
 //
 //	worker := jobs.Worker(logger, queue.Queues{"default": 10, "mail": 2})
-//	queue.Register(worker, "orders.send_receipt", receipts.Send)
+//	KindReceipt.Register(worker, receipts.Send)
 //	// run it with lifecycle, next to or instead of the HTTP server
+//
+// The functions that take the kind as a string ([Client.EnqueueTx],
+// [Register], [Worker.Handle]) are the layer under [Kind], for a kind that
+// is only known at run time.
 //
 // # What a job is promised
 //
@@ -26,9 +35,9 @@
 // worker that stalls past its lease loses the job to another one, its
 // handler's context is canceled, and its late result is discarded. A worker
 // that cannot renew, because it lost the database, cancels its handler
-// before the lease runs out. Handlers
-// therefore have to be safe to run again; give a job MaxAttempts(1) when it is
-// not, and it fails instead of repeating.
+// before the lease runs out. Handlers therefore have to be safe to run
+// again; a kind that declares one attempt is not retried after a failure,
+// which narrows when that happens and does not end it (see [Kind]).
 //
 // A handler that returns an error is retried later, waiting longer each time,
 // until its attempts run out. Then the job is failed, and stays in the table
@@ -152,8 +161,14 @@ func Priority(priority int) EnqueueOption {
 }
 
 // MaxAttempts sets how many times the job runs before it is failed. Use 1
-// for work that must never repeat: it then fails, instead of running again,
-// even when the worker dies in the middle of it.
+// for work that must not be tried again: the job is failed after its first
+// run fails, or after its worker dies in the middle of it. That is not "at
+// most once": a run interrupted by a worker shutting down gets its attempt
+// back and starts over, and so does a failed job put back with Retry.
+//
+// A kind that takes one attempt cannot depend on every enqueue saying so:
+// declare it as a [Kind], once, and keep this option for the enqueue that
+// differs.
 func MaxAttempts(n int) EnqueueOption {
 	return func(o *enqueueOptions) { o.maxAttempts = n }
 }
@@ -216,7 +231,7 @@ func (c *Client) EnqueueTx(ctx context.Context, tx postgres.Conn, kind string, p
 		opt(&o)
 	}
 	if o.queue == "" || o.maxAttempts < 1 {
-		return 0, false, fmt.Errorf("queue: enqueue %s: the queue must be named and the attempts at least 1", kind)
+		return 0, false, fmt.Errorf("queue: enqueue %s: the queue must be named and the attempts at least 1 (queue %q, %d attempts)", kind, o.queue, o.maxAttempts)
 	}
 
 	encoded, err := json.Marshal(payload)

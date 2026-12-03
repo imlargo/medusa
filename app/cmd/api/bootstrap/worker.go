@@ -28,7 +28,7 @@ import (
 
 // kindPurgeIdempotencyKeys runs daily and deletes expired Idempotency-Key
 // rows. It belongs to no feature: the table is the middleware's.
-const kindPurgeIdempotencyKeys = "idempotency.purge"
+var kindPurgeIdempotencyKeys = queue.Kind[struct{}]{Name: "idempotency.purge", Timeout: 5 * time.Minute}
 
 // workerConcurrency is how many jobs of the default queue one worker process
 // runs at once.
@@ -113,16 +113,16 @@ func registerJobs(worker *queue.Worker, jobs *queue.Client, c *Container) {
 
 	// Daily, at a quiet hour. With CatchUp a deploy at that minute delays the
 	// run instead of skipping it; Coalesce keeps a backlog from repeating it.
-	queue.Register(worker, account.KindPurgeSessions, account.PurgeSessions(c.Services.Account), queue.Coalesce())
-	worker.Schedule(account.KindPurgeSessions, "17 3 * * *", nil, queue.CatchUp(6*time.Hour))
+	account.KindPurgeSessions.Register(worker, account.PurgeSessions(c.Services.Account), queue.Coalesce())
+	account.KindPurgeSessions.Schedule(worker, "17 3 * * *", struct{}{}, queue.CatchUp(6*time.Hour))
 
 	// Expired Idempotency-Key rows are already free keys; this gives their
 	// space back.
-	queue.Register(worker, kindPurgeIdempotencyKeys, func(ctx context.Context, _ struct{}) error {
+	kindPurgeIdempotencyKeys.Register(worker, func(ctx context.Context, _ struct{}) error {
 		_, err := c.Idempotency.Purge(ctx)
 		return err
 	}, queue.Coalesce())
-	worker.Schedule(kindPurgeIdempotencyKeys, "47 3 * * *", nil, queue.CatchUp(6*time.Hour))
+	kindPurgeIdempotencyKeys.Schedule(worker, "47 3 * * *", struct{}{}, queue.CatchUp(6*time.Hour))
 }
 
 // queueStats adapts the queue's state to what the metrics package exports.

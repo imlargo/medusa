@@ -65,11 +65,12 @@ func (s *Store) WithTx(ctx context.Context, fn func(ctx context.Context) error) 
 	return postgres.Transact(ctx, s.pool, fn)
 }
 
-// Enqueue adds a job for the worker (see cmd/worker). Called with the
-// context of a WithTx, the job is part of the transaction: it exists exactly
-// when the writes around it are committed.
-func (s *Store) Enqueue(ctx context.Context, kind string, payload any, opts ...queue.EnqueueOption) error {
-	_, _, err := s.jobs.EnqueueTx(ctx, postgres.ConnFrom(ctx, s.pool), kind, payload, opts...)
+// Enqueue adds a job of kind for the worker (see cmd/worker), in the queue
+// and with the attempts the kind declares. Called with the context of a
+// WithTx, the job is part of the transaction: it exists exactly when the
+// writes around it are committed.
+func (s *Store) Enqueue[T any](ctx context.Context, kind queue.Kind[T], payload T, opts ...queue.EnqueueOption) error {
+	_, _, err := kind.EnqueueTx(ctx, s.jobs, postgres.ConnFrom(ctx, s.pool), payload, opts...)
 	return err
 }
 

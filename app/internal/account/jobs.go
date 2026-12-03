@@ -3,6 +3,7 @@ package account
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/imlargo/medusa/mail"
 	"github.com/imlargo/medusa/postgres/events"
@@ -19,14 +20,14 @@ type Registered struct {
 	UserID int64 `json:"user_id"`
 }
 
-// Names of this feature's jobs and subscribers.
-const (
-	// SubscriberWelcome reacts to EventRegistered.
-	SubscriberWelcome = "account.welcome"
+// SubscriberWelcome is the name of the subscriber that reacts to
+// EventRegistered.
+const SubscriberWelcome = "account.welcome"
 
-	// KindPurgeSessions runs daily and deletes expired refresh tokens.
-	KindPurgeSessions = "account.purge_sessions"
-)
+// KindPurgeSessions runs daily and deletes expired refresh tokens. A run
+// that takes this long is stuck, behind a lock or on a table that outgrew
+// one statement: it gives its place in the worker back and is tried again.
+var KindPurgeSessions = queue.Kind[struct{}]{Name: "account.purge_sessions", Timeout: 5 * time.Minute}
 
 // Welcome reacts to a new account with a welcome email. A delivery that runs
 // twice sends two: the mail server has no way to tell.
