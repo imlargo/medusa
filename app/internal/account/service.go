@@ -49,10 +49,6 @@ const (
 	purposeEmailVerification = "email.verify"
 )
 
-// ErrEmailAlreadyVerified is what IssueEmailVerification answers for an
-// account that needs no link.
-var ErrEmailAlreadyVerified = errors.New("account: the email is already verified")
-
 // Session is what a successful registration or login returns.
 type Session struct {
 	User   user.User `json:"user"`

@@ -189,7 +189,14 @@ Signing in returns two tokens with different jobs.
 3. The frontend's page reads the token and sends it with the new password to `POST /v1/auth/password/reset`. In one transaction the token is used up, the password replaced, every refresh token of the account deleted and `account.password_changed` published. A password the policy refuses leaves the link usable.
 4. The `account.password_notice` subscriber mails the owner that the password changed.
 
-The link works once, for 30 minutes. Its known limits are below, after the other mailed link.
+The link works once, for 30 minutes. Known limits:
+
+- Access tokens issued before the reset work until they expire.
+- A session created while the reset commits can survive it: a sign-in that verified the old password, or a refresh in flight, a few milliseconds before. Closing it needs a per-user counter that a new session is checked against (#154).
+- The address of a request is in the job's payload for as long as the queue keeps the job: 7 days by default for one that finished, and until someone removes it for one that failed. That is also true of an address with no account.
+- `POST /v1/auth/register` still says when an email is taken, so the reset not saying it only protects an API whose registration does not.
+
+The page at `FRONTEND_URL/reset-password` has to keep the token to itself: take it out of the address bar once read (`history.replaceState`), answer with `Referrer-Policy: no-referrer`, and load no third-party script. Turn click tracking off for this mail at the mail provider: a rewritten link hands the token to the provider.
 
 ### A verified email address
 
@@ -203,14 +210,7 @@ A route that is only for verified accounts is registered on the `verified` group
 
 Accounts that existed before the column have no date: they verify through the resend route.
 
-Known limits of the reset:
-
-- Access tokens issued before the reset work until they expire.
-- A session created while the reset commits can survive it: a sign-in that verified the old password, or a refresh in flight, a few milliseconds before. Closing it needs a per-user counter that a new session is checked against (#154).
-- The address of a request is in the job's payload for as long as the queue keeps the job: 7 days by default for one that finished, and until someone removes it for one that failed. That is also true of an address with no account.
-- `POST /v1/auth/register` still says when an email is taken, so the reset not saying it only protects an API whose registration does not.
-
-The page at `FRONTEND_URL/reset-password` has to keep the token to itself: take it out of the address bar once read (`history.replaceState`), answer with `Referrer-Policy: no-referrer`, and load no third-party script. Turn click tracking off for this mail at the mail provider: a rewritten link hands the token to the provider.
+Known limits: someone who registers an address that is not theirs can have the link mailed to it again every five minutes for as long as the account stays unverified, and the auth rate limit, which is per client address, does not stop that. A link opened a second time answers 400 although the address is verified: the frontend's page reads `email_verified_at` before it shows an error. Verifying an address does not sign out whoever registered it: sign-in with an identity provider (8.8) must not link to an account on the date alone.
 
 ## Tracing
 

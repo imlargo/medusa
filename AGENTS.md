@@ -91,7 +91,7 @@ app/
   internal/config/              loads and validates env vars
   internal/database/migrations/ the one migration history, assembled from every feature's (migrations.FS)
   internal/user/                feature, owns users: User, NormalizeEmail, errors, Repository
-  internal/account/             feature: register, login, refresh, logout, password reset, me (Service, Handler, errors, jobs and events)
+  internal/account/             feature: register, login, refresh, logout, password reset, email verification, me (Service, Handler, errors, jobs and events)
   internal/session/             feature, owns refresh_tokens: Repository, the auth.RefreshStore of the app
   internal/token/               feature, owns one_time_tokens: Repository, the auth.OneTimeTokenStore of the app
   internal/events/              feature: SSE stream and publish (Handler, errors)

@@ -1,6 +1,7 @@
 package bootstrap
 
 import (
+	"errors"
 	"log/slog"
 	"net/http"
 
@@ -23,8 +24,8 @@ import (
 // apiVersion is the version of the contract in the OpenAPI document.
 const apiVersion = "1.0.0"
 
-// apiGroups are the two authorization scopes every feature registers routes
-// into. Both already carry the shared middleware stack, and every route
+// apiGroups are the groups every feature registers routes into, by who may
+// call them. Each already carries the shared middleware stack, and every route
 // registered on them is in the OpenAPI document.
 type apiGroups struct {
 	// public needs no credentials.
@@ -47,7 +48,13 @@ func requireVerifiedEmail(accounts *account.Service) gin.HandlerFunc {
 			medusa.AbortWithError(c, medusa.ErrMissingCredentials)
 			return
 		}
-		if err := accounts.RequireVerifiedEmail(c.Request.Context(), userID); err != nil {
+		err := accounts.RequireVerifiedEmail(c.Request.Context(), userID)
+		if errors.Is(err, user.ErrNotFound) {
+			// The token is of an account that was deleted since it was
+			// signed: it is nobody's now.
+			err = auth.ErrInvalidToken.WithCause(err)
+		}
+		if err != nil {
 			medusa.AbortWithError(c, err)
 			return
 		}
