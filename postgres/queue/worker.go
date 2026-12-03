@@ -195,6 +195,11 @@ type Queues map[string]int
 // until Stop, which lets running jobs finish.
 type Worker struct {
 	client    *Client
+
+	// wakes has one channel per queue this worker serves, made before its
+	// loops start. A send makes that queue's loop claim without waiting
+	// for its poll.
+	wakes map[string]chan struct{}
 	logger    *slog.Logger
 	queues    Queues
 	handlers  map[string]handler
@@ -409,9 +414,14 @@ func (w *Worker) Start(ctx context.Context) error {
 
 	w.logger.InfoContext(ctx, "queue worker started", slog.String("owner", w.owner), slog.Any("queues", map[string]int(w.queues)))
 
+	w.wakes = make(map[string]chan struct{}, len(w.queues))
+	for name := range w.queues {
+		w.wakes[name] = make(chan struct{}, 1)
+	}
+
 	var loops sync.WaitGroup
 	for name, concurrency := range w.queues {
-		loops.Go(func() { w.runQueue(loopCtx, jobsCtx, name, concurrency) })
+		loops.Go(func() { w.runQueue(loopCtx, jobsCtx, name, concurrency, w.wakes[name]) })
 	}
 	loops.Go(func() { w.maintain(loopCtx) })
 	loops.Wait()
@@ -472,25 +482,22 @@ func (w *Worker) drain(ctx context.Context) {
 }
 
 // runQueue claims jobs of one queue, never holding more than concurrency.
-func (w *Worker) runQueue(loopCtx, jobsCtx context.Context, name string, concurrency int) {
+func (w *Worker) runQueue(loopCtx, jobsCtx context.Context, name string, concurrency int, wake <-chan struct{}) {
 	slots := make(chan struct{}, concurrency)
 	for range concurrency {
 		slots <- struct{}{}
 	}
 
 	// A job with a concurrency key that ends leaves a place, which a job
-	// this loop passed over can take: it claims again without waiting for
-	// its next poll.
-	wake := make(chan struct{}, 1)
+	// that a loop of this worker passed over can take, in this queue or in
+	// another: a key is shared by the queues. They all claim again without
+	// waiting for their next poll.
 	start := func(job *Job) {
 		w.jobs.Go(func() {
 			defer func() {
 				slots <- struct{}{}
 				if job.concurrencyKey != "" {
-					select {
-					case wake <- struct{}{}:
-					default:
-					}
+					w.wake()
 				}
 			}()
 			_ = w.run(jobsCtx, job)
@@ -553,6 +560,17 @@ func (w *Worker) runQueue(loopCtx, jobsCtx context.Context, name string, concurr
 			return
 		case <-wake:
 		case <-time.After(w.pollInterval):
+		}
+	}
+}
+
+// wake makes every queue loop of the worker claim now. A loop that is
+// already told is not told twice.
+func (w *Worker) wake() {
+	for _, wake := range w.wakes {
+		select {
+		case wake <- struct{}{}:
+		default:
 		}
 	}
 }

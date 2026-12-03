@@ -115,6 +115,9 @@ type Client struct {
 	conn      postgres.Conn
 	correlate func(context.Context) string
 	metadata  func(context.Context) map[string]string
+
+	// admitLockWait replaces defaultAdmitLockTimeout, in tests.
+	admitLockWait time.Duration
 }
 
 // ClientOption configures a Client.
@@ -230,7 +233,7 @@ type Concurrency struct {
 //
 // A job whose key is full waits in the queue as a job that is not due
 // does, and the jobs behind it run: it holds no worker. It starts when a
-// job of its key ends, in the order of the queue: at once on the worker
+// job of its key ends, in the order of each queue: at once on the worker
 // where that job ran, at their next poll on the others.
 //
 //   - Give every job of a key the same n. A job is held while n or more

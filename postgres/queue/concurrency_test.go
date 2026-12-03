@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -304,12 +305,19 @@ func TestAnAdmissionThatCannotGetTheLockHandsItsJobsBack(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// The caller's deadline stands in for the lock timeout, which is longer.
-	short, cancel := context.WithTimeout(ctx, 200*time.Millisecond)
-	defer cancel()
-	run, held, err := c.admit(short, claimed)
+	// The database ends the wait, well before the deadline of the admission.
+	c.admitLockWait = 200 * time.Millisecond
+	began := time.Now()
+	run, held, err := c.admit(ctx, claimed)
 	if err == nil || len(run) != 0 || held != 0 {
 		t.Fatalf("admit() = %d jobs, %d held back, %v, want an error and nothing to run", len(run), held, err)
+	}
+	var refused *pgconn.PgError
+	if !errors.As(err, &refused) || refused.Code != "55P03" {
+		t.Errorf("admit() = %v, want the lock timeout of Postgres (55P03)", err)
+	}
+	if took := time.Since(began); took > writeTimeout/2 {
+		t.Errorf("admit() gave up after %s: the lock timeout did not end the wait", took)
 	}
 
 	var (
@@ -345,6 +353,28 @@ func TestAPlaceThatFreesIsTakenWithoutWaitingForThePoll(t *testing.T) {
 	startWorker(t, w)
 
 	eventually(t, "the five jobs to run one after the other within one poll", func() bool { return ran.Load() == 5 })
+}
+
+// A place that frees in one queue is taken by a job of the key that waits
+// in another queue of the worker, without waiting for that queue's poll.
+func TestAPlaceThatFreesWakesTheOtherQueuesOfTheWorker(t *testing.T) {
+	t.Parallel()
+	c, _ := newClient(t)
+
+	var ran atomic.Int64
+	w := c.Worker(slog.New(slog.DiscardHandler), Queues{"mail": 2, "bulk": 2}, WithPollInterval(time.Hour))
+	w.Handle("provider.call", func(context.Context, *Job) error {
+		ran.Add(1)
+		return nil
+	})
+	for _, queue := range []string{"mail", "bulk", "mail", "bulk"} {
+		if _, _, err := c.Enqueue(t.Context(), "provider.call", struct{}{}, In(queue), ConcurrencyKey("provider:acme", 1)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	startWorker(t, w)
+
+	eventually(t, "the jobs of both queues to run within one poll", func() bool { return ran.Load() == 4 })
 }
 
 // The limit is of the key, whatever the queue.

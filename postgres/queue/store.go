@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -61,6 +62,17 @@ const (
 	claimOfKind = claimHead + `kind = $1 AND status = 'queued'` + claimTail
 )
 
+// defaultAdmitLockTimeout is how long an admission waits for the lock of a
+// key before it gives up.
+const defaultAdmitLockTimeout = 5 * time.Second
+
+func (c *Client) admitLockTimeout() time.Duration {
+	if c.admitLockWait > 0 {
+		return c.admitLockWait
+	}
+	return defaultAdmitLockTimeout
+}
+
 // concurrencyLocks is the first key of the advisory locks that admissions
 // take, one per concurrency key: the second is the hash of the key. The
 // locks with two keys are apart from the ones with a single 64-bit key,
@@ -108,7 +120,7 @@ func (c *Client) admit(ctx context.Context, claimed []*Job) (run []*Job, held in
 		if _, err := conn.Exec(ctx, "SET TRANSACTION ISOLATION LEVEL READ COMMITTED"); err != nil {
 			return fmt.Errorf("set the isolation of the admission: %w", err)
 		}
-		if _, err := conn.Exec(ctx, "SET LOCAL lock_timeout = '5s'"); err != nil {
+		if _, err := conn.Exec(ctx, "SELECT set_config('lock_timeout', $1, true)", strconv.FormatInt(c.admitLockTimeout().Milliseconds(), 10)+"ms"); err != nil {
 			return fmt.Errorf("bound the wait for the concurrency keys: %w", err)
 		}
 

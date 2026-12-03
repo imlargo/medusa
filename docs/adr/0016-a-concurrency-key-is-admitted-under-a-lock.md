@@ -21,7 +21,7 @@ A claim is one statement, `UPDATE ... WHERE id IN (SELECT ... FOR UPDATE SKIP LO
 - **The admission reads committed data, and does not wait forever.** Its transaction sets `READ COMMITTED` itself: with `REPEATABLE READ` as the default of a role or a database, every statement would count in a snapshot older than the locks. It gives up after five seconds without a lock (`lock_timeout`) and ten in all, and hands its jobs back where they were: a worker frozen in the middle of an admission keeps its locks for as long as its connection lives.
 - **Nothing waits for an admission but the jobs it admits.** The worker starts the jobs without a key before it admits the others.
 - **A worker that handed a job back claims again at once.** The job took a slot another job could have had. The second claim sees the key full and passes over it.
-- **A worker claims again when a job with a key ends on it,** without waiting for its poll: the place that job leaves is for a job the last claim passed over. A place freed on another worker is found at the next poll.
+- **A worker claims again when a job with a key ends on it,** in every queue it serves and without waiting for their polls: the place that job leaves is for a job a claim passed over, and a key is shared by the queues. A place freed on another worker is found at the next poll.
 - **A queue with no job that has a key pays nothing.** Its claim is the statement it was, with one more condition that is true for a job without a key. The transaction and the locks are only for the claims that took a job with a key.
 
 The limit is of the key, whatever the queue and the kind. Three kinds that send mail declare the same `queue.Concurrency` value.
