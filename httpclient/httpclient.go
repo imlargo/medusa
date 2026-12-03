@@ -143,8 +143,8 @@ type Client struct {
 	backoff  time.Duration
 	retryOn  []int
 
-	// guard is the transport WithSSRFGuard asked for.
-	guard *http.Transport
+	// guarded is the transport WithSSRFGuard asked for.
+	guarded *http.Transport
 }
 
 // DefaultRetryOn returns the statuses that mean "not now" rather than "no":
@@ -177,13 +177,13 @@ func New(opts ...Option) *Client {
 	for _, opt := range opts {
 		opt(c)
 	}
-	if c.guard != nil {
+	if c.guarded != nil {
 		if c.http.Transport != nil {
 			// Whichever came last would win, and a guard that is silently
 			// not there is worse than a process that does not start.
 			panic("httpclient: WithSSRFGuard cannot be combined with WithTransport; give WithTransport a GuardedTransport")
 		}
-		c.http.Transport = c.guard
+		c.http.Transport = c.guarded
 	}
 	return c
 }

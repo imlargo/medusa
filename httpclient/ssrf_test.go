@@ -12,7 +12,7 @@ import (
 	"github.com/imlargo/medusa/httpclient"
 )
 
-var loopback = netip.MustParsePrefix("127.0.0.1/32")
+var loopback = httpclient.AllowNetworks(netip.MustParsePrefix("127.0.0.1/32"))
 
 // The test server listens on 127.0.0.1: exactly what a guarded client must
 // not reach.
@@ -117,8 +117,11 @@ func TestTheGuardAndACustomTransportAreAWiringMistake(t *testing.T) {
 		"a transport, then the guard": func() {
 			httpclient.New(httpclient.WithTransport(http.DefaultTransport), httpclient.WithSSRFGuard())
 		},
-		"an allow prefix that is not valid": func() {
-			httpclient.WithSSRFGuard(netip.Prefix{})
+		"a network that is not valid": func() {
+			httpclient.AllowNetworks(netip.Prefix{})
+		},
+		"a network wider than the IPv4-mapped range": func() {
+			httpclient.DenyNetworks(netip.MustParsePrefix("::ffff:0:0/80"))
 		},
 	}
 	for name, build := range tests {

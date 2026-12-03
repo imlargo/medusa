@@ -9,7 +9,7 @@ import (
 
 func TestGuardRefusesEveryAddressThatIsNotPublic(t *testing.T) {
 	t.Parallel()
-	guarded := newGuard(nil)
+	guarded := &guard{}
 
 	refused := map[string]string{
 		"loopback":                        "127.0.0.1",
@@ -83,14 +83,20 @@ func TestGuardRefusesEveryAddressThatIsNotPublic(t *testing.T) {
 	}
 }
 
-func TestGuardAllowsTheListedNetworks(t *testing.T) {
+func TestGuardAllowsAndDeniesTheListedNetworks(t *testing.T) {
 	t.Parallel()
-	guarded := newGuard([]netip.Prefix{
+	guarded := &guard{}
+	AllowNetworks(
 		netip.MustParsePrefix("10.20.0.0/16"),
 		netip.MustParsePrefix("10.30.1.7/24"), // not masked: the network counts
 		netip.MustParsePrefix("::ffff:192.168.5.0/120"),
 		netip.MustParsePrefix("fd00:1::/32"),
-	})
+	)(guarded)
+	DenyNetworks(
+		netip.MustParsePrefix("10.20.9.0/24"),        // inside an allowed network
+		netip.MustParsePrefix("203.0.114.0/24"),      // public, and this deployment's own
+		netip.MustParsePrefix("2600:1f18:1234::/56"), // global IPv6 of an internal network
+	)(guarded)
 
 	tests := []struct {
 		ip      string
@@ -107,6 +113,19 @@ func TestGuardAllowsTheListedNetworks(t *testing.T) {
 		{"fd00:2::1", false},
 		{"127.0.0.1", false},
 		{"93.184.215.14", true},
+
+		// An allowed IPv4 network reached through NAT64, as on an IPv6-only
+		// network with DNS64.
+		{"64:ff9b::a14:304", true},
+		{"64:ff9b::a15:1", false},
+
+		// Denied wins, over allowed and over public, in either form.
+		{"10.20.9.1", false},
+		{"64:ff9b::a14:901", false},
+		{"203.0.114.7", false},
+		{"64:ff9b::cb00:7207", false},
+		{"2600:1f18:1234:5::1", false},
+		{"2600:1f18:1334::1", true},
 	}
 	for _, tt := range tests {
 		err := guarded.control("tcp", net.JoinHostPort(tt.ip, "8080"), nil)
