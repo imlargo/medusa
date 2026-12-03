@@ -4,6 +4,8 @@ All notable changes to `github.com/imlargo/medusa/postgres`. The format follows 
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-03
+
 ### Added
 
 - `postgres.NewListener(pool, logger, opts...)` and `postgres.Notify(ctx, conn, channel, payload)`: `LISTEN/NOTIFY` for what can be lost. The listener holds one connection outside the pool, calls the handler of each channel (`Handle`), reconnects with backoff, and calls `WithOnListening`'s function each time it listens again. It is a `lifecycle.Server`. `Notify` in a transaction sends at the commit.
@@ -111,7 +113,8 @@ All notable changes to `github.com/imlargo/medusa/postgres`. The format follows 
 - `Conn`, `IsNoRows`, `IsUniqueViolation`.
 - `pgtest.New`: a fresh database per test, cloned from a template migrated once.
 
-[Unreleased]: https://github.com/imlargo/medusa/compare/postgres/v0.8.0...HEAD
+[Unreleased]: https://github.com/imlargo/medusa/compare/postgres/v0.9.0...HEAD
+[0.9.0]: https://github.com/imlargo/medusa/releases/tag/postgres/v0.9.0
 [0.8.0]: https://github.com/imlargo/medusa/releases/tag/postgres/v0.8.0
 [0.7.0]: https://github.com/imlargo/medusa/releases/tag/postgres/v0.7.0
 [0.6.0]: https://github.com/imlargo/medusa/releases/tag/postgres/v0.6.0
