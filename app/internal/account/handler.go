@@ -184,9 +184,14 @@ func signedIn(ctx context.Context) (auth.Principal, int64, error) {
 	return caller, userID, nil
 }
 
-// VerifyEmail verifies the address a link was mailed to.
+// VerifyEmail verifies the address of the signed-in account, with the token
+// of the link mailed to it.
 func (h *Handler) VerifyEmail(ctx context.Context, in *VerifyEmailInput) (*api.Empty, error) {
-	return nil, h.service.VerifyEmail(ctx, in.Body.Token)
+	_, userID, err := signedIn(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return nil, h.service.VerifyEmail(ctx, userID, in.Body.Token)
 }
 
 // ResendVerification has the verification link mailed again to the

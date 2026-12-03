@@ -211,14 +211,14 @@ The page at `FRONTEND_URL/reset-password` has to keep the token to itself: take 
 An account starts with an address nobody checked: `email_verified_at` is null in `GET /v1/auth/user`.
 
 1. The `account.verify_email` subscriber reacts to `account.registered` with a link to `FRONTEND_URL/verify-email#token=...`. The token is a one-time token like a reset's, with its own purpose (`email.verify`), so neither works as the other. It lasts 24 hours.
-2. The frontend's page sends the token to `POST /v1/auth/email/verify`. The route is public: the link is often opened on another device than the one that registered.
+2. The frontend's page sends the token to `POST /v1/auth/email/verify`. The route needs the session of that account: the link proves the mailbox was read and the session proves it was read by whoever knows the password. A link opened where nobody is signed in leads to the sign-in first. Someone who gets a link for an account they did not create has no session of it and verifies nothing; they take the account, if they want it, with a password reset.
 3. `POST /v1/auth/email/verification` mails a new link to the signed-in account, at most one every five minutes, and nothing to an address that is already verified.
 
 A route that is only for verified accounts is registered on the `verified` group in `routes.go`, and answers 403 `account.email_not_verified` to the others. The address is looked up on each request, through the cache of the signed-in user when Redis is on, so a token signed before the verification works after it. `POST /v1/events/publish` is on that group.
 
 Accounts that existed before the column have no date: they verify through the resend route.
 
-Known limits: someone who registers an address that is not theirs can have the link mailed to it again every five minutes for as long as the account stays unverified, and the auth rate limit, which is per client address, does not stop that. A link opened a second time answers 400 although the address is verified: the frontend's page reads `email_verified_at` before it shows an error. Verifying an address does not sign out whoever registered it: sign-in with an identity provider (8.8) must not link to an account on the date alone.
+Known limits: someone who registers an address that is not theirs can have the link mailed to it again every five minutes for as long as the account stays unverified, and the auth rate limit, which is per client address, does not stop that. A link opened a second time answers 400 although the address is verified: the frontend's page reads `email_verified_at` before it shows an error.
 
 ### A changed password or address
 

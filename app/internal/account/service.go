@@ -719,21 +719,27 @@ func (s *Service) IssueEmailVerification(ctx context.Context, userID int64) (*us
 	return found, verification, nil
 }
 
-// VerifyEmail records that the address of an account is its owner's, with
-// the token of the link mailed to it. A token that is unknown, expired,
-// used or replaced by a newer link is auth.ErrInvalidOneTimeToken.
+// VerifyEmail records that the address of the signed-in account is its
+// owner's, with the token of the link mailed to it. A token that is unknown,
+// expired, used, replaced by a newer link or of another account is
+// auth.ErrInvalidOneTimeToken.
 //
-// It needs no session: the link may be opened on another device than the
-// one that registered.
-func (s *Service) VerifyEmail(ctx context.Context, verification string) error {
+// The link proves the mailbox and the session proves the password: it
+// takes both. Someone can register an address that is not theirs; if the
+// link alone verified it, the owner of the mailbox who followed it would
+// verify an account whose password the registrant chose, and a sign-in at
+// an identity provider would then link the owner to it. The owner who has
+// no session takes the account with a password reset instead.
+func (s *Service) VerifyEmail(ctx context.Context, userID int64, verification string) error {
 	return s.store.WithTx(ctx, func(ctx context.Context) error {
 		subject, err := s.verifies.Redeem(ctx, verification)
 		if err != nil {
 			return err
 		}
-		userID, err := strconv.ParseInt(subject, 10, 64)
-		if err != nil {
-			return fmt.Errorf("verify email: the token's subject is not a user ID: %w", err)
+		if subject != strconv.FormatInt(userID, 10) {
+			// The link of another account. Returning the error rolls the
+			// redeem back: the token is still that account's to use.
+			return auth.ErrInvalidOneTimeToken
 		}
 
 		if err := s.users.MarkEmailVerified(ctx, userID); err != nil {

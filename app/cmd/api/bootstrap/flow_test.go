@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/imlargo/medusa"
 	"github.com/imlargo/medusa/auth"
 	"github.com/imlargo/medusa/auth/password"
 	"github.com/imlargo/medusa/postgres/events/eventstest"
@@ -139,15 +140,20 @@ func TestAccountFlow(t *testing.T) {
 	}
 
 	// The link's token, as the mail would carry it. It verifies the address
-	// with no session, once, and the same access token then writes.
+	// of the account that is signed in, once, and the same access token
+	// then writes. Without a session it verifies nothing and stays good.
 	_, verification, err := accounts.IssueEmailVerification(t.Context(), int64(userID))
 	if err != nil {
 		t.Fatalf("IssueEmailVerification() = %v", err)
 	}
-	if status := sendNoBody(http.MethodPost, "/v1/auth/email/verify", `{"token":"`+verification+`"}`); status != http.StatusNoContent {
-		t.Fatalf("verify the address = %d, want 204", status)
-	}
 	status, body = send(http.MethodPost, "/v1/auth/email/verify", `{"token":"`+verification+`"}`, "")
+	if status != http.StatusUnauthorized || body["code"] != medusa.ErrMissingCredentials.Code() {
+		t.Errorf("verify without a session = %d %v, want 401 %s", status, body, medusa.ErrMissingCredentials.Code())
+	}
+	if status, body = send(http.MethodPost, "/v1/auth/email/verify", `{"token":"`+verification+`"}`, access); status != http.StatusNoContent {
+		t.Fatalf("verify the address = %d %v, want 204", status, body)
+	}
+	status, body = send(http.MethodPost, "/v1/auth/email/verify", `{"token":"`+verification+`"}`, access)
 	if status != http.StatusBadRequest || body["code"] != auth.ErrInvalidOneTimeToken.Code() {
 		t.Errorf("verify with a used link = %d %v, want 400 %s", status, body, auth.ErrInvalidOneTimeToken.Code())
 	}
