@@ -36,14 +36,18 @@ var (
 	leadingComments = regexp.MustCompile(`\A\s*(?:--[^\n]*\n\s*)*`)
 	// crossTenant marks a query that crosses organizations on purpose, and
 	// says why in more than a word.
-	crossTenant = regexp.MustCompile(`(?mi)^--\s*cross-tenant:\s*\S+\s+\S+`)
+	crossTenant = regexp.MustCompile(`(?mi)^--[ \t]*cross-tenant:[ \t]*\S+[ \t]+\S+`)
 
 	// tenantFilter compares the column with a parameter of the query. A
 	// comparison with another column (a join) filters nothing.
 	tenantFilter = regexp.MustCompile(`(?i)\b` + tenantColumn + `"?\s*=\s*(?:\$[0-9]+|sqlc\.n?arg\s*\(|@[a-z_])`)
 	// setClause is what an UPDATE assigns: "SET organization_id = $2"
-	// moves a row, it does not find one.
-	setClause = regexp.MustCompile(`(?is)\bset\b.*?(\bwhere\b|\bfrom\b|\breturning\b|$)`)
+	// moves a row, it does not find one. It runs to the WHERE, and not to a
+	// FROM, which is also a word inside trim() and substring().
+	setClause = regexp.MustCompile(`(?is)\bset\b.*?(\bwhere\b|\breturning\b|$)`)
+	// tenantColumnWord is the column as a whole word:
+	// parent_organization_id is another column.
+	tenantColumnWord = regexp.MustCompile(`(?i)\b` + tenantColumn + `\b`)
 )
 
 // tenantTablesIn returns the tables that the migration in sql gives the
@@ -90,7 +94,7 @@ func unfiltered(statement string, tenant []string) []string {
 		name := `(?:[a-z_][a-z0-9_]*\.)?(?:"` + regexp.QuoteMeta(table) + `"|` + regexp.QuoteMeta(table) + `\b)`
 
 		upsert := regexp.MustCompile(`(?is)\binsert\s+into\s+` + name + `.*?\bon\s+conflict\b\s*(\([^)]*\))?.*?\bdo\s+update\b`)
-		if match := upsert.FindStringSubmatch(statement); match != nil && !strings.Contains(strings.ToLower(match[1]), tenantColumn) {
+		if match := upsert.FindStringSubmatch(statement); match != nil && !tenantColumnWord.MatchString(match[1]) {
 			tables = append(tables, table)
 			continue
 		}
@@ -135,8 +139,12 @@ func marked(query string) bool {
 // The check reads statements, not their meaning. It is satisfied by one
 // comparison anywhere in the statement, so it does not see a filter that
 // is in the wrong place: on one of two joined tenant tables, behind an OR,
-// or in a subquery. It does not know MERGE, TRUNCATE or a table that a
-// migration creates in a form createTableBody does not read. It is there
+// or in a subquery. It does not know MERGE, TRUNCATE, a table that was
+// renamed, or one that a migration creates in a form createTableBody does
+// not read. The organizations table is not tenant data to it: its rows are
+// the tenants, and org is the feature that reads them. A column or an
+// alias named like a tenant table, after a comma, is taken for the table:
+// that refuses a query that was fine, and the comment answers it. It is there
 // for the filter that was forgotten, which is the usual way this goes
 // wrong; Row Level Security is the line behind it.
 func TestQueriesOnTenantDataFilterByOrganization(t *testing.T) {
@@ -179,6 +187,7 @@ func TestTheTenantCheckReadsStatements(t *testing.T) {
 		{"an update by ID alone", `UPDATE projects SET name = $2 WHERE id = $1`, []string{"projects"}},
 		{"an update by ID and organization", `UPDATE projects SET name = $3 WHERE id = $1 AND organization_id = $2`, nil},
 		{"an update that moves a row", `UPDATE projects SET organization_id = $2 WHERE id = $1`, []string{"projects"}},
+		{"an update that moves a row, after a FROM inside a function", `UPDATE projects SET name = trim(both from $3), organization_id = $2 WHERE id = $1`, []string{"projects"}},
 		{"a delete by ID alone", `DELETE FROM projects WHERE id = $1`, []string{"projects"}},
 		{"a join that compares two columns", `SELECT p.id FROM projects p JOIN memberships m ON m.organization_id = p.organization_id WHERE m.user_id = $1`, []string{"memberships", "projects"}},
 		{"a table after a comma", `SELECT p.name FROM users u, projects p WHERE p.id = $1`, []string{"projects"}},
@@ -188,6 +197,7 @@ func TestTheTenantCheckReadsStatements(t *testing.T) {
 		{"an insert", `INSERT INTO projects (organization_id, name) VALUES ($1, $2)`, nil},
 		{"an insert that reads", `INSERT INTO archive (id) SELECT id FROM projects WHERE id = $1`, []string{"projects"}},
 		{"an upsert by ID", `INSERT INTO projects (id, organization_id, name) VALUES ($1, $2, $3) ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name`, []string{"projects"}},
+		{"an upsert on a column that only ends the same", `INSERT INTO projects (parent_organization_id, slug) VALUES ($1, $2) ON CONFLICT (parent_organization_id, slug) DO UPDATE SET slug = EXCLUDED.slug`, []string{"projects"}},
 		{"an upsert within the organization", `INSERT INTO projects (organization_id, slug, name) VALUES ($1, $2, $3) ON CONFLICT (organization_id, slug) DO UPDATE SET name = EXCLUDED.name`, nil},
 		{"an insert that ignores a conflict", `INSERT INTO projects (id, organization_id) VALUES ($1, $2) ON CONFLICT (id) DO NOTHING`, nil},
 		{"another table", `SELECT id FROM users WHERE id = $1`, nil},
@@ -239,6 +249,7 @@ SELECT id FROM projects WHERE user_id = $1;
 
 -- name: Lazy :many
 -- cross-tenant: yes
+-- More words, on another line.
 SELECT id FROM projects;
 `
 	found := queries(file)
@@ -264,7 +275,8 @@ func selectsFrom(table string) *regexp.Regexp {
 	return regexp.MustCompile("(?i)[\"`][^\"`]*\\bselect\\b[^\"`]*\\b(?:from|join)\\s+" + regexp.QuoteMeta(table) + "\\b")
 }
 
-// entersByInput is a handler that takes the organization from its input.
+// entersByInput is a handler that takes the organization from its input,
+// when the input is named in, as the recipes name it.
 var entersByInput = regexp.MustCompile(`\bin\.OrganizationID\b`)
 
 // Two ways around the check, in the Go code of the features (the files of
