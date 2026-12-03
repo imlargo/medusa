@@ -4,6 +4,11 @@ All notable changes to `github.com/imlargo/medusa/auth`. The format follows [Kee
 
 ## [Unreleased]
 
+### Added
+
+- `OneTimeTokens`: the tokens that travel in a link mailed to someone, such as a password reset, the verification of an address or an invitation. `NewOneTimeTokens(store, purpose, ttl)`, `Issue(ctx, subject)` returns the token to mail, and `Redeem(ctx, token)` returns the subject it was issued to, once. A token is random (130 bits) and stored by a hash that includes its purpose, so a token of one purpose does nothing for another. A subject has one token per purpose: issuing a new one voids the one before. A token that is unknown, expired, used or replaced is `ErrInvalidOneTimeToken` (400 `auth.invalid_one_time_token`).
+- `OneTimeTokenStore`, the two methods an application implements on its own database (`Replace`, `Take`), so that issuing and redeeming join the transaction of the writes around them. `Take` answers `ErrOneTimeTokenNotFound` for a hash it does not hold.
+
 ## [0.5.0] - 2026-12-03
 
 ### Added

@@ -16,6 +16,7 @@ const (
 	envMailURL        = "MAIL_URL"
 	envMailFrom       = "MAIL_FROM"
 	envMailWithoutTLS = "MAIL_WITHOUT_TLS"
+	envFrontendURL    = "FRONTEND_URL"
 
 	envJWTSecret            = "JWT_SECRET"
 	envJWTIssuer            = "JWT_ISSUER"
@@ -53,6 +54,9 @@ const (
 
 	// defaultWorkerPort is where the worker serves its metrics and health.
 	defaultWorkerPort = 8001
+
+	// defaultFrontendURL is where a frontend runs on a developer's machine.
+	defaultFrontendURL = "http://localhost:3000"
 
 	defaultJWTIssuer         = "medusa"
 	defaultTokenExpiration   = 15 * time.Minute

@@ -22,6 +22,7 @@ import (
 	"github.com/imlargo/medusa/app/internal/database/migrations"
 	"github.com/imlargo/medusa/app/internal/session"
 	"github.com/imlargo/medusa/app/internal/store"
+	"github.com/imlargo/medusa/app/internal/token"
 	"github.com/imlargo/medusa/app/internal/user"
 )
 
@@ -32,7 +33,7 @@ func newService(t *testing.T) (*account.Service, *auth.JWT[int64]) {
 	if err := queue.Install(t.Context(), pool); err != nil {
 		t.Fatalf("install the job queue: %v", err)
 	}
-	return account.NewService(store.New(pool), user.NewRepository(pool), session.NewRepository(pool), tokens, time.Minute, time.Hour, 0), tokens
+	return account.NewService(store.New(pool), user.NewRepository(pool), session.NewRepository(pool), token.NewRepository(pool), tokens, time.Minute, time.Hour, 0), tokens
 }
 
 func TestRegisterThenLogin(t *testing.T) {
@@ -96,7 +97,7 @@ func TestRegisterTwiceIsEmailTaken(t *testing.T) {
 // the client's input to fix, with the rule it broke.
 func TestRegisterAppliesThePasswordPolicy(t *testing.T) {
 	t.Parallel()
-	svc := account.NewService(store.New(nil), user.NewRepository(nil), session.NewRepository(nil), auth.MustNewJWT[int64](strings.Repeat("s", 32)), time.Minute, time.Hour, 0)
+	svc := account.NewService(store.New(nil), user.NewRepository(nil), session.NewRepository(nil), token.NewRepository(nil), auth.MustNewJWT[int64](strings.Repeat("s", 32)), time.Minute, time.Hour, 0)
 
 	if _, err := svc.Register(t.Context(), "ada@example.com", "too short"); !errors.Is(err, password.ErrTooShort) {
 		t.Errorf("Register() with 9 characters = %v, want password.ErrTooShort", err)
@@ -115,7 +116,7 @@ func TestLoginUpgradesAnOldHash(t *testing.T) {
 		t.Fatalf("install the job queue: %v", err)
 	}
 	users := user.NewRepository(pool)
-	svc := account.NewService(store.New(pool), users, session.NewRepository(pool), auth.MustNewJWT[int64](strings.Repeat("s", 32)), time.Minute, time.Hour, 0)
+	svc := account.NewService(store.New(pool), users, session.NewRepository(pool), token.NewRepository(pool), auth.MustNewJWT[int64](strings.Repeat("s", 32)), time.Minute, time.Hour, 0)
 	ctx := t.Context()
 
 	legacy, err := bcrypt.GenerateFromPassword([]byte("an old password"), bcrypt.MinCost)
@@ -155,7 +156,7 @@ func TestMeForgetsACachedUserWhenItsWriteCommits(t *testing.T) {
 	cache := redis.NewCache[user.User](redistest.New(t), slog.New(slog.DiscardHandler), redistest.Prefix(t), time.Minute)
 	users := user.NewRepository(pool)
 	shared := store.New(pool)
-	svc := account.NewService(shared, users, session.NewRepository(pool), auth.MustNewJWT[int64](strings.Repeat("s", 32)), time.Minute, time.Hour, 0, account.WithUserCache(cache))
+	svc := account.NewService(shared, users, session.NewRepository(pool), token.NewRepository(pool), auth.MustNewJWT[int64](strings.Repeat("s", 32)), time.Minute, time.Hour, 0, account.WithUserCache(cache))
 	ctx := t.Context()
 
 	// A bcrypt hash, so that signing in rewrites the user's row.
@@ -206,5 +207,44 @@ func TestMeForgetsACachedUserWhenItsWriteCommits(t *testing.T) {
 	}
 	if !after.UpdatedAt.After(first.UpdatedAt) {
 		t.Errorf("Me() after the write has updated_at %v, want later than %v", after.UpdatedAt, first.UpdatedAt)
+	}
+}
+
+// Asking for a second link voids the first: an old mail found later resets
+// nothing.
+func TestANewResetLinkVoidsTheOneBefore(t *testing.T) {
+	t.Parallel()
+	svc, _ := newService(t)
+	ctx := t.Context()
+
+	if _, err := svc.Register(ctx, "ada@example.com", "correct horse"); err != nil {
+		t.Fatalf("Register() = %v", err)
+	}
+	first, err := svc.IssuePasswordReset(ctx, "ada@example.com")
+	if err != nil {
+		t.Fatalf("IssuePasswordReset() = %v", err)
+	}
+	second, err := svc.IssuePasswordReset(ctx, "Ada@Example.com")
+	if err != nil {
+		t.Fatalf("second IssuePasswordReset() = %v", err)
+	}
+
+	if err := svc.ResetPassword(ctx, first, "a brand new passphrase"); !errors.Is(err, auth.ErrInvalidOneTimeToken) {
+		t.Errorf("ResetPassword() with the older link = %v, want auth.ErrInvalidOneTimeToken", err)
+	}
+	if _, err := svc.Login(ctx, "ada@example.com", "correct horse"); err != nil {
+		t.Errorf("Login() after a refused reset = %v, want the password unchanged", err)
+	}
+	if err := svc.ResetPassword(ctx, second, "a brand new passphrase"); err != nil {
+		t.Errorf("ResetPassword() with the newer link = %v", err)
+	}
+}
+
+func TestNoResetLinkForAnAddressWithoutAnAccount(t *testing.T) {
+	t.Parallel()
+	svc, _ := newService(t)
+
+	if _, err := svc.IssuePasswordReset(t.Context(), "nobody@example.com"); !errors.Is(err, user.ErrNotFound) {
+		t.Errorf("IssuePasswordReset() = %v, want user.ErrNotFound", err)
 	}
 }

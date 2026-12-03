@@ -201,6 +201,18 @@ func registerAccountRoutes(g apiGroups, c *Container) {
 		api.Summary("Sign out"),
 		api.Description("Ends the session of a refresh token, on every device that holds a token of it. Signing out twice is not an error."),
 	)
+	// Public: whoever forgot the password cannot sign in. Both are under the
+	// auth rate limit, per client address; a reset is also mailed at most
+	// once a minute per address it is asked for.
+	api.Post(g.public, "/auth/password/forgot", h.ForgotPassword,
+		api.Summary("Ask for a password reset"),
+		api.Description("Mails a link that resets the password, if the email is the one of an account. The answer is the same whether it is or not. A new link voids the one before, and an address is mailed at most one a minute."),
+	)
+	api.Post(g.public, "/auth/password/reset", h.ResetPassword,
+		api.Summary("Reset the password"),
+		api.Description("Sets a new password with the token of the link that was mailed, and signs the account out on every device. The token works once."),
+		api.Errors(auth.ErrInvalidOneTimeToken, password.ErrTooShort, password.ErrTooLong),
+	)
 
 	api.Get(g.protected, "/auth/user", h.Me,
 		api.Summary("The signed-in user"),

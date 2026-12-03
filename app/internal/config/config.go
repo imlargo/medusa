@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"net/url"
 	"slices"
 	"strings"
 	"time"
@@ -182,6 +183,10 @@ type MailConfig struct {
 	// WithoutTLS sends in the clear, to a mail catcher on the developer's
 	// machine. Refused outside development.
 	WithoutTLS bool
+	// FrontendURL is the address of the application people use, where the
+	// links in a mail point: the page that resets a password is under it.
+	// https outside development.
+	FrontendURL string
 }
 
 // Enabled reports whether an SMTP server is configured.
@@ -248,9 +253,10 @@ func Load() (*Config, error) {
 			URL: l.String(envRedisURL, ""),
 		},
 		Mail: MailConfig{
-			URL:        l.String(envMailURL, ""),
-			From:       l.String(envMailFrom, ""),
-			WithoutTLS: l.Bool(envMailWithoutTLS, false),
+			URL:         l.String(envMailURL, ""),
+			From:        l.String(envMailFrom, ""),
+			WithoutTLS:  l.Bool(envMailWithoutTLS, false),
+			FrontendURL: strings.TrimRight(l.String(envFrontendURL, defaultFrontendURL), "/"),
 		},
 		Storage: StorageConfig{
 			Provider: storage.Provider(strings.ToLower(l.String(envStorageProvider, string(storage.ProviderR2)))),
@@ -388,6 +394,16 @@ func (c *Config) Validate() error {
 	}
 	if !c.Environment.IsDevelopment() && c.Mail.WithoutTLS {
 		errs = append(errs, fmt.Errorf("%s: mail cannot be sent in the clear in %s", envMailWithoutTLS, c.Environment))
+	}
+	// The links that carry a reset token point here.
+	frontend, err := url.Parse(c.Mail.FrontendURL)
+	switch {
+	case err != nil || frontend.Host == "" || (frontend.Scheme != "http" && frontend.Scheme != "https"):
+		errs = append(errs, fmt.Errorf("%s: must be an http or https URL", envFrontendURL))
+	case frontend.RawQuery != "" || frontend.Fragment != "":
+		errs = append(errs, fmt.Errorf("%s: must have no query and no fragment", envFrontendURL))
+	case !c.Environment.IsDevelopment() && frontend.Scheme != "https":
+		errs = append(errs, fmt.Errorf("%s: must be an https URL in %s", envFrontendURL, c.Environment))
 	}
 
 	errs = append(errs, c.Storage.validate())

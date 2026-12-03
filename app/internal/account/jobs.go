@@ -25,6 +25,31 @@ type Registered struct {
 // EventRegistered.
 const SubscriberWelcome = "account.welcome"
 
+// EventPasswordChanged is published when the password of an account is
+// replaced through a reset.
+const EventPasswordChanged = "account.password_changed"
+
+// PasswordChanged is the data of an EventPasswordChanged event.
+type PasswordChanged struct {
+	UserID int64 `json:"user_id"`
+}
+
+// SubscriberPasswordNotice is the name of the subscriber that tells the
+// owner of an account that its password changed.
+const SubscriberPasswordNotice = "account.password_notice"
+
+// KindPasswordReset mails a reset link to an address, if it has an account.
+// The lookup is here and not in the request, so the request takes the same
+// time for every address.
+var KindPasswordReset = queue.Kind[PasswordResetJob]{Name: "account.password_reset", Timeout: time.Minute}
+
+// PasswordResetJob is the payload of a KindPasswordReset job.
+type PasswordResetJob struct {
+	// Email is the address as it was asked for, normalized. It may belong
+	// to nobody.
+	Email string `json:"email"`
+}
+
 // KindPurgeSessions runs daily and deletes expired refresh tokens. A run
 // that takes this long is stuck, behind a lock or on a table that outgrew
 // one statement: it gives its place in the worker back and is tried again.
@@ -46,21 +71,70 @@ func Welcome(users *user.Repository, sender mail.Sender, templates *mail.Templat
 		// Rendered here and not where the account was created: a retry
 		// writes what the account says now.
 		msg, err := mails.Welcome.Render(templates, mails.WelcomeData{Email: account.Email})
-		if err != nil {
-			// The template was rendered with its sample when it was loaded,
-			// so this is data it cannot take: the same on every attempt.
-			return queue.Permanent(err)
-		}
-		msg.To = []string{account.Email}
-
-		err = sender.Send(ctx, msg)
-		if mail.IsPermanent(err) {
-			// The address does not exist or the message is malformed: the
-			// same send fails the same way.
-			return queue.Permanent(err)
-		}
-		return err
+		return send(ctx, sender, account.Email, msg, err)
 	}
+}
+
+// SendPasswordReset handles KindPasswordReset jobs: it mails a link to
+// resetURL with a new token, to an address that has an account, and does
+// nothing for one that has none. A run that is repeated mails a new link
+// and voids the one before.
+func SendPasswordReset(service *Service, sender mail.Sender, templates *mail.Templates, resetURL string) func(ctx context.Context, job PasswordResetJob) error {
+	return func(ctx context.Context, job PasswordResetJob) error {
+		token, err := service.IssuePasswordReset(ctx, job.Email)
+		if errors.Is(err, user.ErrNotFound) {
+			// Nobody to write to, and nobody to tell: the request already
+			// answered as it does for every address.
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+
+		msg, err := mails.PasswordReset.Render(templates, mails.PasswordResetData{
+			// In the fragment, which a browser sends to no server: the
+			// token stays out of access logs and Referer headers.
+			Link:    resetURL + "#token=" + token,
+			Minutes: int(PasswordResetTTL.Minutes()),
+		})
+		return send(ctx, sender, job.Email, msg, err)
+	}
+}
+
+// PasswordNotice reacts to a changed password with a mail to the owner of
+// the account, who may not be the one who changed it.
+func PasswordNotice(users *user.Repository, sender mail.Sender, templates *mail.Templates) func(ctx context.Context, event events.Event[PasswordChanged]) error {
+	return func(ctx context.Context, event events.Event[PasswordChanged]) error {
+		account, err := users.Get(ctx, event.Data.UserID)
+		if errors.Is(err, user.ErrNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+
+		msg, err := mails.PasswordChanged.Render(templates, mails.PasswordChangedData{Email: account.Email})
+		return send(ctx, sender, account.Email, msg, err)
+	}
+}
+
+// send mails a rendered message to address, and says which failures a
+// retry cannot fix.
+func send(ctx context.Context, sender mail.Sender, address string, msg mail.Message, renderErr error) error {
+	if renderErr != nil {
+		// The template was rendered with its sample when it was loaded, so
+		// this is data it cannot take: the same on every attempt.
+		return queue.Permanent(renderErr)
+	}
+	msg.To = []string{address}
+
+	err := sender.Send(ctx, msg)
+	if mail.IsPermanent(err) {
+		// The address does not exist or the message is malformed: the same
+		// send fails the same way.
+		return queue.Permanent(err)
+	}
+	return err
 }
 
 // PurgeSessions handles KindPurgeSessions jobs.

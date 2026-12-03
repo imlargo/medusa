@@ -34,6 +34,21 @@ type RefreshInput struct {
 	}
 }
 
+// ForgotPasswordInput is the input of a password reset request.
+type ForgotPasswordInput struct {
+	Body struct {
+		Email string `json:"email" format:"email" maxLength:"254" doc:"The email of the account whose password was forgotten"`
+	}
+}
+
+// ResetPasswordInput is the input that completes a password reset.
+type ResetPasswordInput struct {
+	Body struct {
+		Token    string `json:"token" minLength:"1" maxLength:"128" doc:"The token of the link that was mailed"`
+		Password string `json:"password" minLength:"1" doc:"The new password"`
+	}
+}
+
 // Handler serves the account routes. Each method takes its typed input and
 // returns the resource or an error; the api battery binds, validates,
 // documents and renders them.
@@ -64,6 +79,17 @@ func (h *Handler) Refresh(ctx context.Context, in *RefreshInput) (*Tokens, error
 // Logout ends the session a refresh token belongs to.
 func (h *Handler) Logout(ctx context.Context, in *RefreshInput) (*api.Empty, error) {
 	return nil, h.service.Logout(ctx, in.Body.RefreshToken)
+}
+
+// ForgotPassword has a reset link mailed to the address, if it has an
+// account. The answer does not say whether it has one.
+func (h *Handler) ForgotPassword(ctx context.Context, in *ForgotPasswordInput) (*api.Empty, error) {
+	return nil, h.service.RequestPasswordReset(ctx, in.Body.Email)
+}
+
+// ResetPassword sets a new password with the token of a mailed link.
+func (h *Handler) ResetPassword(ctx context.Context, in *ResetPasswordInput) (*api.Empty, error) {
+	return nil, h.service.ResetPassword(ctx, in.Body.Token, in.Body.Password)
 }
 
 // Me returns the signed-in user.
