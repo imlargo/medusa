@@ -186,7 +186,8 @@ jobs:
   # without CONCURRENTLY, a constraint validated in place or a column
   # rewritten holds a lock that every request on the table waits behind.
   # squawk reads the migrations this branch adds and fails on those. The ones
-  # already on the base are not read: an applied migration is never edited.
+  # already on the base are not read, and the job fails when one of them is
+  # edited, renamed or removed: an applied migration is never changed.
   squawk:
     name: migration lint
     runs-on: ubuntu-latest
@@ -208,7 +209,18 @@ jobs:
             exit 0
           fi
 
-          git diff --name-only --diff-filter=A "$(git merge-base "$base" HEAD)" HEAD > "$RUNNER_TEMP/added.txt"
+          set -o pipefail
+          from="$(git merge-base "$base" HEAD)"
+
+          # A migration on the base may be applied somewhere: goose would
+          # not run an edited one again, and nothing here would read it.
+          git -c core.quotePath=false diff --no-renames --name-only --diff-filter=MD "$from" HEAD > "$RUNNER_TEMP/changed.txt"
+          if grep -E '/migrations/[^/]+\.sql$' "$RUNNER_TEMP/changed.txt"; then
+            echo "::error::a migration that is on the base was edited, renamed or removed (listed above). Leave it as it is and add a new migration"
+            exit 1
+          fi
+
+          git -c core.quotePath=false diff --no-renames --name-only --diff-filter=A "$from" HEAD > "$RUNNER_TEMP/added.txt"
           if ! grep -E '/migrations/[^/]+\.sql$' "$RUNNER_TEMP/added.txt" > "$RUNNER_TEMP/migrations.txt"; then
             echo "no new migration"
             exit 0
@@ -225,15 +237,16 @@ jobs:
             # first. A file goose runs outside a transaction says so to
             # goose, and here the same line says it to squawk; replaced in
             # place, so the line numbers squawk reports are the file's.
-            if ! awk '/^-- \+goose Down/ { exit } { print }' "$file" \
-              | sed 's/^-- +goose NO TRANSACTION.*/-- squawk-disable-assume-in-transaction/' \
+            # goose reads its annotations in any case, so this does too.
+            if ! awk 'tolower($0) ~ /^-- \+goose down/ { exit } { print }' "$file" \
+              | sed 's/^-- +goose NO TRANSACTION.*/-- squawk-disable-assume-in-transaction/I' \
               | "$RUNNER_TEMP/squawk" --stdin-filepath "$file"; then
               status=1
             fi
           done < "$RUNNER_TEMP/migrations.txt"
 
           if [ "$status" -ne 0 ]; then
-            echo "::error::a new migration is not safe to run while the app serves. AGENTS.md, 'Change a table the app is using', has the form each of these takes"
+            echo "::error::squawk refused a new migration (above). AGENTS.md, 'Change a table the app is using', has the form that passes for each kind of change"
           fi
           exit "$status"
 
