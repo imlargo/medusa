@@ -30,7 +30,7 @@ func newReplica(t *testing.T, key string) *Container {
 
 	return newTestContainer(t, func(c *Container) {
 		c.Events = sse.NewBroker("events", log)
-		c.Handlers.Events = events.NewHandler(c.Events, c.EventsLifecycle, c.JWT)
+		c.Handlers.Events = events.NewHandler(c.Events, c.EventsLifecycle, c.JWT, c.streamTickets(), time.Minute)
 	})
 }
 
