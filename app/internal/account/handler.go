@@ -59,7 +59,8 @@ type VerifyEmailInput struct {
 
 // ChangePasswordInput is the input of a change of password.
 type ChangePasswordInput struct {
-	Body struct {
+	IdempotencyKey string `header:"Idempotency-Key" doc:"Not accepted on this route: its body carries a password"`
+	Body           struct {
 		CurrentPassword string `json:"current_password" minLength:"1" doc:"The password the account has now"`
 		NewPassword     string `json:"new_password" minLength:"1" doc:"The password it will have"`
 	}
@@ -67,7 +68,8 @@ type ChangePasswordInput struct {
 
 // ChangeEmailInput is the input that starts a change of address.
 type ChangeEmailInput struct {
-	Body struct {
+	IdempotencyKey string `header:"Idempotency-Key" doc:"Not accepted on this route: its body carries a password"`
+	Body           struct {
 		CurrentPassword string `json:"current_password" minLength:"1" doc:"The account's password"`
 		Email           string `json:"email" format:"email" maxLength:"254" doc:"The address the account will have once the link mailed to it is followed"`
 	}
@@ -204,6 +206,9 @@ func (h *Handler) ChangePassword(ctx context.Context, in *ChangePasswordInput) (
 	if err != nil {
 		return nil, err
 	}
+	if in.IdempotencyKey != "" {
+		return nil, ErrIdempotencyKeyWithPassword
+	}
 	return nil, h.service.ChangePassword(ctx, userID, caller.Session, in.Body.CurrentPassword, in.Body.NewPassword)
 }
 
@@ -213,6 +218,9 @@ func (h *Handler) ChangeEmail(ctx context.Context, in *ChangeEmailInput) (*api.E
 	_, userID, err := signedIn(ctx)
 	if err != nil {
 		return nil, err
+	}
+	if in.IdempotencyKey != "" {
+		return nil, ErrIdempotencyKeyWithPassword
 	}
 	return nil, h.service.RequestEmailChange(ctx, userID, in.Body.CurrentPassword, in.Body.Email)
 }

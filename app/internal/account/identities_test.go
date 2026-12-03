@@ -47,7 +47,7 @@ func TestAProviderAccountNobodyKnowsBecomesANewVerifiedAccount(t *testing.T) {
 	// hears of it. The other event is the account newAccount registered.
 	heard := false
 	for _, registered := range eventstest.Published[account.Registered](t, pool, account.EventRegistered) {
-		heard = heard || registered.UserID == signedIn.User.ID
+		heard = heard || registered.Data.UserID == signedIn.User.ID
 	}
 	if !heard {
 		t.Errorf("no %s event was published for the new account", account.EventRegistered)
