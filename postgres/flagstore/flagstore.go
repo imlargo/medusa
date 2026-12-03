@@ -32,7 +32,6 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/jackc/pgx/v5"
 
 	"github.com/imlargo/medusa/postgres"
 	"github.com/imlargo/medusa/postgres/internal/install"
