@@ -42,7 +42,7 @@ Medusa ships the queue as `postgres/queue`, a package of the `postgres` battery,
 
 - At-least-once: a handler has to be safe to run again, or declare one attempt.
 - **Two runs of one job can overlap.** Canceling a context only stops a handler that listens to it. A handler stuck in a subprocess or a blocking call keeps running after its lease expires, while the reaper hands the job to a second worker. The fence protects the queue's row, not the handler's own writes: a handler with side effects must be idempotent, or check that it still matters before its final write.
-- Polling, every 2 seconds by default. `LISTEN/NOTIFY` can replace it later without changing callers.
+- Polling, every 2 seconds by default. Since [ADR 0017](0017-an-enqueue-notifies-and-the-poll-stays.md) an enqueue also notifies the workers, and the poll is what finds the rest.
 - Medusa maintains the queue. Features River has and this does not: a UI, unique jobs by arguments, workflows. Cron expressions were five numeric fields in UTC at first; names, `@daily` and time zones (`queue.TimeZone`) came later.
 - Metrics are exported by the core's `metrics.NewJobs`, which knows no queue: the app adapts `Stats` and reports each run from `WithOnFinish`.
 - `job.Every` stays for work that belongs to one process: refreshing a cache it holds, flushing a buffer.
