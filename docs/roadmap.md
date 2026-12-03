@@ -6,7 +6,7 @@ The goal: a batteries-included Go framework on Gin whose batteries are opt-in (A
 
 ## Where it stands (2026-12-03)
 
-On `main` and released: the core `v0.9.0`, `api/v0.2.0`, `auth/v0.6.0`, `auth/oidc/v0.1.0`, `env/v0.1.0`, `mail/v0.3.0`, `postgres/v0.9.0`, `redis/v0.3.0`, `storage/v0.2.0`, `tracing/v0.1.0`, `ws/v0.1.0`, `cmd/medusa/v0.1.0`.
+On `main` and released: the core `v0.9.0`, `api/v0.2.0`, `auth/v0.6.0`, `auth/oidc/v0.1.0`, `env/v0.1.0`, `mail/v0.3.0`, `postgres/v0.10.0`, `redis/v0.3.0`, `storage/v0.2.0`, `tracing/v0.1.0`, `ws/v0.1.0`, `cmd/medusa/v0.1.0`.
 
 - Medusa separated from the app (ADR 0001); pgx + sqlc + goose instead of GORM.
 - Core: `medusa`, `apperr`, `httperr`, `middleware`, `health`, `httpserver`, `lifecycle`, `job`, `metrics`. The core no longer pulls the AWS SDK or godotenv.
@@ -222,7 +222,7 @@ D14 and D15 are decided.
 
 | ID | Item | Size | Priority | Depends on | Issue |
 |---|---|---|---|---|---|
-| 10.1 | **Websockets across replicas** (4.5). Done (ADR 0013, `ws/v0.1.0`, `redis/v0.3.0`): the `ws` battery (`Hub`, `Serve`, `Send`, `Request`, `Disconnect`, `Drain`, `Backplane`) and `redis.Backplane`; the app's `device` feature is its caller. The Postgres backplane, for a deployment without Redis, is `postgres/backplane` (ADR 0018, unreleased), and its tickets are `postgres/onetime` (#178, unreleased) | L | P0 | D15, 7.4 | #77 |
+| 10.1 | **Websockets across replicas** (4.5). Done (ADR 0013, `ws/v0.1.0`, `redis/v0.3.0`): the `ws` battery (`Hub`, `Serve`, `Send`, `Request`, `Disconnect`, `Drain`, `Backplane`) and `redis.Backplane`; the app's `device` feature is its caller. The Postgres backplane, for a deployment without Redis, is `postgres/backplane` (ADR 0018, `postgres/v0.10.0`), and its tickets are `postgres/onetime` (#178, `postgres/v0.10.0`) | L | P0 | D15, 7.4 | #77 |
 | 10.2 | **Queue admin** on `WORKER_PORT`: failed jobs, depth, retry, cancel. Done (ADR 0014, `postgres/v0.9.0`): `postgres/queue/queueadmin` | M | P1 | | #115 |
 | 10.3 | **Job steps**: a retried job skips the steps it already finished. Done (ADR 0015, `postgres/v0.9.0`): `queue.Step`, `queue.StepValue`, `Client.RetryFromStart` | M | P1 | D14 | #116 |
 | 10.4 | **Concurrency per key**, for providers with quotas. Done (ADR 0016, `postgres/v0.9.0`): `queue.ConcurrencyKey`, `Kind.Concurrency` | M | P2 | | #117 |
