@@ -4,6 +4,10 @@ All notable changes to the Medusa core (`github.com/imlargo/medusa`). Each batte
 
 ## [Unreleased]
 
+### Added
+
+- `httpclient/httpclienttest`: an `http.RoundTripper` for tests. `New(t)`, then `Respond("GET /v1/users/{id}", responses...)` with the patterns of `http.ServeMux`; responses are given in order and the last one repeats, so a test can put a service down and bring it back. `Requests()` returns what was sent. A request nothing was set for fails the test instead of answering 404.
+
 ## [0.7.0] - 2026-11-30
 
 ### Added

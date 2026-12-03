@@ -151,7 +151,7 @@ Response shapes (a nil slice in `data` is always sent as `[]`, never `null`):
 | Readiness | `/ready` pings the pool and Redis concurrently, bounded by 5 s |
 | Transactions | `store.WithTx(ctx, fn)` gives `fn` a context that carries the transaction; every repository, job and event called with it joins, whichever feature it belongs to. Nested calls are savepoints. Work registered with `postgres.AfterCommit` runs once the outermost one has committed, and not at all after a rollback |
 | Cache | With `REDIS_URL`, `GET /v1/auth/user` answers from a copy of the user kept for 5 minutes, without the password's hash. A write to the user drops the copy after its commit |
-| Tests | `pgtest.New(t, migrations.FS)` creates a migrated database per test on `TEST_DATABASE_URL` and drops it afterwards |
+| Tests | `pgtest.New(t, migrations.FS)` creates a migrated database per test on `TEST_DATABASE_URL` and drops it afterwards. What a test would otherwise wait for or fake by hand has a helper: `queuetest` and `eventstest` read what was enqueued or published and run one job at a time in the test's goroutine, `mailtest.Sender` keeps the mail, `httpclienttest` answers outbound calls |
 
 The baseline migration (`00001`) matches the table GORM created, so existing databases adopt it without changes. The schema is the single source for both goose and sqlc, so the queries are checked against it at generation time.
 
