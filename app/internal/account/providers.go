@@ -378,7 +378,7 @@ func (h *ProviderHandler) Exchange(ctx context.Context, in *SignInCodeInput) (*S
 // the verifier says that this page started the sign-in, to link: a code
 // someone else's sign-in ended with links nothing here.
 func (h *ProviderHandler) Link(ctx context.Context, in *SignInCodeInput) (*api.Empty, error) {
-	_, userID, err := signedIn(ctx)
+	caller, userID, err := signedIn(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -386,5 +386,5 @@ func (h *ProviderHandler) Link(ctx context.Context, in *SignInCodeInput) (*api.E
 	if err != nil {
 		return nil, err
 	}
-	return nil, h.service.LinkIdentity(ctx, userID, who)
+	return nil, h.service.LinkIdentity(ctx, userID, caller.Session, who)
 }

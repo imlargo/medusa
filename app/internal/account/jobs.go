@@ -81,6 +81,24 @@ type EmailChanged struct {
 	NewEmail string `json:"new_email,omitempty"`
 }
 
+// EventProviderLinked is published when an account at an identity provider
+// is linked to a user that already existed: from the account, or by a
+// sign-in whose verified email is the user's.
+const EventProviderLinked = "account.provider_linked"
+
+// ProviderLinked is the data of an EventProviderLinked event.
+type ProviderLinked struct {
+	UserID int64 `json:"user_id"`
+	// Email is the address the account had when the provider was linked,
+	// where the notice goes.
+	Email    string `json:"email"`
+	Provider string `json:"provider"`
+}
+
+// SubscriberProviderNotice is the name of the subscriber that tells the
+// owner of an account that a provider was linked to it.
+const SubscriberProviderNotice = "account.provider_notice"
+
 // SubscriberEmailNotice is the name of the subscriber that tells the old
 // address of an account that it was replaced.
 const SubscriberEmailNotice = "account.email_notice"
@@ -265,6 +283,15 @@ func EmailNotice(users *user.Repository, sender mail.Sender, templates *mail.Tem
 
 		msg, err := mails.EmailChanged.Render(templates, mails.EmailChangedData{OldEmail: event.Data.OldEmail, NewEmail: changedTo})
 		return send(ctx, sender, event.Data.OldEmail, msg, err)
+	}
+}
+
+// ProviderNotice reacts to a linked provider with a mail to the owner of
+// the account, who may not be the one who linked it.
+func ProviderNotice(sender mail.Sender, templates *mail.Templates) func(ctx context.Context, event events.Event[ProviderLinked]) error {
+	return func(ctx context.Context, event events.Event[ProviderLinked]) error {
+		msg, err := mails.ProviderLinked.Render(templates, mails.ProviderLinkedData{Email: event.Data.Email, Provider: event.Data.Provider})
+		return send(ctx, sender, event.Data.Email, msg, err)
 	}
 }
 

@@ -332,7 +332,7 @@ func registerProviderRoutes(g apiGroups, c *Container) {
 
 	api.Document(g.public, http.MethodGet, "/auth/providers/{"+account.ProviderParam+"}/start",
 		api.Summary("Sign in at an identity provider"),
-		api.Description("Send the browser here, as a navigation and not as a call, with ?challenge= and optionally &intent=link: it is redirected to the provider (google, microsoft or github) to sign in. The challenge is the SHA-256, in base64url without padding, of a random verifier of 43 to 128 characters that the page keeps, for example in sessionStorage. The browser ends on the frontend's /auth/callback, with provider and code in the URL's fragment, or provider and error when the sign-in did not complete. The error is the code of a problem: oidc.sign_in_refused when the user declined, oidc.invalid_callback or oidc.sign_in_failed when the sign-in has to be started again, oidc.provider_unavailable, account.provider_unknown, account.invalid_sign_in_start or server.internal. Trade the code and the verifier with POST /v1/auth/providers/exchange to sign in, or, when the sign-in was started with intent=link, with POST /v1/auth/providers/link. A page that lands with a code and holds no verifier did not start the sign-in: it must drop the code."),
+		api.Description("Send the browser here, as a navigation and not as a call, with ?challenge= and optionally &intent=link: it is redirected to the provider (google, microsoft or github) to sign in. The challenge is the SHA-256, in base64url without padding, of a random verifier of 43 to 128 characters that the page keeps, for example in sessionStorage. The browser ends on the frontend's /auth/callback, with provider and code in the URL's fragment, or provider and error when the sign-in did not complete. The error is the code of a problem: oidc.sign_in_refused when the user declined, oidc.invalid_callback or oidc.sign_in_failed when the sign-in has to be started again, oidc.provider_unavailable, account.provider_unknown, account.invalid_sign_in_start or server.internal. Trade the code and the verifier with POST /v1/auth/providers/exchange to sign in, or, when the sign-in was started with intent=link, with POST /v1/auth/providers/link. A page that lands with a code and holds no verifier did not start the sign-in: it must drop the code. Either way the page removes the fragment from the URL at once (history.replaceState), before anything else can read the address."),
 		api.Status(http.StatusFound),
 	)
 	api.Document(g.public, http.MethodGet, "/auth/providers/{"+account.ProviderParam+"}/callback",
@@ -352,8 +352,8 @@ func registerProviderRoutes(g apiGroups, c *Container) {
 	// password its owner resets.
 	api.Post(g.verified, "/auth/providers/link", h.Link,
 		api.Summary("Link a provider to the signed-in account"),
-		api.Description("Trades the code the browser landed with, and the verifier a sign-in started with intent=link, for a link: from then on, signing in at the provider with that account signs in to this one. Linking it again changes nothing. The account's own address has to be verified. A password reset removes the links of the account."),
-		api.Errors(auth.ErrInvalidToken, account.ErrEmailNotVerified, account.ErrInvalidSignInCode, account.ErrProviderAccountTaken, account.ErrProviderAlreadyLinked),
+		api.Description("Trades the code the browser landed with, and the verifier a sign-in started with intent=link, for a link: from then on, signing in at the provider with that account signs in to this one. Linking it again changes nothing. The account's own address has to be verified, and its session has to be one that has not ended. The owner is told by mail. A password reset removes the links of the account."),
+		api.Errors(auth.ErrInvalidToken, account.ErrEmailNotVerified, account.ErrCurrentSessionUnknown, account.ErrInvalidSignInCode, account.ErrProviderAccountTaken, account.ErrProviderAlreadyLinked, user.ErrNotFound),
 	)
 }
 
