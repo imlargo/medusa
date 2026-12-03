@@ -166,7 +166,7 @@ func Priority(priority int) EnqueueOption {
 // most once": a run interrupted by a worker shutting down gets its attempt
 // back and starts over, and so does a failed job put back with Retry.
 //
-// A kind that must never repeat cannot depend on every enqueue saying so:
+// A kind that takes one attempt cannot depend on every enqueue saying so:
 // declare it as a [Kind], once, and keep this option for the enqueue that
 // differs.
 func MaxAttempts(n int) EnqueueOption {
