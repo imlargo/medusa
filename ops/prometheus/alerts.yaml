@@ -1,0 +1,76 @@
+# Alert rules for an application built on Medusa, from the metrics its API
+# and its worker export. Load the file with rule_files in prometheus.yml.
+#
+# The thresholds are starting points: docs/operations.md says what each alert
+# means and which numbers to change. Every rule aggregates over all scraped
+# instances; add a matcher such as {job="api"} if one Prometheus scrapes
+# several applications.
+groups:
+  - name: medusa-http
+    rules:
+      - alert: MedusaHTTPErrorRateHigh
+        # More than 5 in 100 requests are answered with a 5xx, for five
+        # minutes. The second condition keeps a quiet API, where one failed
+        # request is the whole traffic, from paging anyone.
+        expr: |
+          sum(rate(http_requests_total{status=~"5.."}[5m])) / sum(rate(http_requests_total[5m])) > 0.05
+          and
+          sum(rate(http_requests_total[5m])) > 0.1
+        for: 5m
+        labels:
+          severity: page
+        annotations:
+          summary: "{{ $value | humanizePercentage }} of requests fail with a 5xx"
+          description: "The API has answered more than 5% of its requests with a server error for 5 minutes. The panel 'Server errors by route' of the HTTP dashboard says which routes."
+
+      - alert: MedusaHTTPLatencyHigh
+        # 5 in 100 requests of a route take longer than a second, for ten
+        # minutes. By route, so one slow route is not hidden by fast ones.
+        expr: |
+          histogram_quantile(0.95, sum by (le, method, path) (rate(http_request_duration_seconds_bucket[5m]))) > 1
+          and
+          sum by (method, path) (rate(http_request_duration_seconds_count[5m])) > 0.1
+        for: 10m
+        labels:
+          severity: ticket
+        annotations:
+          summary: "{{ $labels.method }} {{ $labels.path }} has a p95 of {{ $value | humanizeDuration }}"
+          description: "The 95th percentile of this route has been over 1 second for 10 minutes."
+
+  - name: medusa-jobs
+    rules:
+      - alert: MedusaQueueAgeHigh
+        # The oldest due job of a queue has waited five minutes, for five
+        # minutes: the workers of that queue are down or cannot keep up.
+        expr: max by (queue) (jobs_oldest_ready_seconds) > 300
+        for: 5m
+        labels:
+          severity: page
+        annotations:
+          summary: "The oldest ready job of queue {{ $labels.queue }} has waited {{ $value | humanizeDuration }}"
+          description: "Jobs of this queue are due and no worker takes them in time. Check that its workers are running, then the panel 'p95 run time by kind' of the jobs dashboard for a kind that got slow."
+
+      - alert: MedusaJobsGivenUp
+        # A queue has more failed jobs than fifteen minutes ago: at least one
+        # job ran out of attempts. It fires for the fifteen minutes after,
+        # not for as long as the job stays failed.
+        expr: max by (queue) (jobs_failed) - (max by (queue) (jobs_failed offset 15m) or max by (queue) (jobs_failed) * 0) > 0
+        labels:
+          severity: ticket
+        annotations:
+          summary: "{{ $value }} more jobs of queue {{ $labels.queue }} were given up"
+          description: "Jobs ran out of attempts in the last 15 minutes. The queue admin lists them with their errors and retries them."
+
+      - alert: MedusaJobRunsFailing
+        # More than 1 in 5 runs of a kind return an error, for fifteen
+        # minutes. Runs are retried, so this fires before jobs are given up.
+        expr: |
+          sum by (queue, kind) (rate(jobs_runs_total{outcome="failed"}[15m])) / sum by (queue, kind) (rate(jobs_runs_total[15m])) > 0.2
+          and
+          sum by (queue, kind) (increase(jobs_runs_total[15m])) > 5
+        for: 15m
+        labels:
+          severity: ticket
+        annotations:
+          summary: "{{ $value | humanizePercentage }} of the runs of {{ $labels.kind }} fail"
+          description: "More than 20% of the runs of this kind have returned an error for 15 minutes. They are being retried; the worker's log has the errors."

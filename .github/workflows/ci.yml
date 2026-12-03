@@ -362,11 +362,40 @@ jobs:
           fi
           echo "::warning::#$pr breaks the API contract and accepts it with the label breaking-api"
 
+  # The alert rules load and behave as their tests say, and the dashboards
+  # are documents Grafana can read. That they name metrics the code exports
+  # is a test of the core (metrics/ops_test.go).
+  ops:
+    name: dashboards and alerts
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: The alert rules load and their tests pass
+        run: |
+          promtool() {
+            docker run --rm -v "$PWD/ops/prometheus:/rules:ro" -w /rules --entrypoint promtool prom/prometheus:v3.5.0 "$@"
+          }
+          promtool check rules alerts.yaml
+          promtool test rules alerts_test.yaml
+
+      - name: The dashboards are valid, with a panel layout that fits
+        run: |
+          for dashboard in ops/grafana/*.json; do
+            jq -e '
+              (.uid | type == "string") and (.title | type == "string")
+              and (.panels | length > 0)
+              and ([.panels[].id] | length == (unique | length))
+              and all(.panels[]; .gridPos.x + .gridPos.w <= 24)
+              and all(.panels[] | select(.type != "row"); (.targets | length > 0) and all(.targets[]; .expr | length > 0))
+            ' "$dashboard" > /dev/null || { echo "::error file=$dashboard::the dashboard is not well formed"; exit 1; }
+          done
+
   # The one check main's protection requires, so adding a module to the
   # matrices never needs a settings change.
   ci:
     if: always()
-    needs: [test, lint, vulncheck, docker, migrations, squawk, contract]
+    needs: [test, lint, vulncheck, docker, migrations, squawk, contract, ops]
     runs-on: ubuntu-latest
     steps:
       - name: Every job passed
