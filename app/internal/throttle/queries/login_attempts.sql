@@ -18,4 +18,9 @@ WHERE key = $1;
 
 -- name: DeleteStaleLoginAttempts :execrows
 DELETE FROM login_attempts
-WHERE last_failed_at < $1;
+WHERE key IN (
+    SELECT stale.key
+    FROM login_attempts stale
+    WHERE stale.last_failed_at < $1
+    LIMIT $2
+);
