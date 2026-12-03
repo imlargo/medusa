@@ -10,13 +10,16 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"golang.org/x/crypto/bcrypt"
 
 	"github.com/imlargo/medusa/auth"
 	"github.com/imlargo/medusa/auth/password"
 	"github.com/imlargo/medusa/postgres"
+	"github.com/imlargo/medusa/postgres/events/eventstest"
 	"github.com/imlargo/medusa/postgres/pgtest"
 	"github.com/imlargo/medusa/postgres/queue"
+	"github.com/imlargo/medusa/postgres/queue/queuetest"
 	"github.com/imlargo/medusa/redis"
 	"github.com/imlargo/medusa/redis/redistest"
 
@@ -574,5 +577,250 @@ func TestAPasswordResetEndsTheWait(t *testing.T) {
 	}
 	if _, err := svc.Login(ctx, "ada@example.com", "a new passphrase"); err != nil {
 		t.Errorf("Login() after the reset = %v, want the owner in at once", err)
+	}
+}
+
+// newAccount is a service on a database of its own, with one account
+// registered.
+func newAccount(t *testing.T, opts ...account.Option) (*account.Service, *pgxpool.Pool, *account.Session) {
+	t.Helper()
+	pool := pgtest.New(t, migrations.FS)
+	if err := queue.Install(t.Context(), pool); err != nil {
+		t.Fatalf("install the job queue: %v", err)
+	}
+	svc := account.NewService(store.New(pool), user.NewRepository(pool), session.NewRepository(pool), token.NewRepository(pool), auth.MustNewJWT[int64](strings.Repeat("s", 32)), time.Minute, time.Hour, 0, opts...)
+	registered, err := svc.Register(t.Context(), "ada@example.com", "correct horse")
+	if err != nil {
+		t.Fatalf("Register() = %v", err)
+	}
+	return svc, pool, registered
+}
+
+// sessionOf is the session an access token names.
+func sessionOf(t *testing.T, access string) string {
+	t.Helper()
+	claims, err := auth.MustNewJWT[int64](strings.Repeat("s", 32)).Parse(access)
+	if err != nil || claims.Session == "" {
+		t.Fatalf("Parse() = %+v, %v, want an access token that names its session", claims, err)
+	}
+	return claims.Session
+}
+
+// A stolen access token does not change the password: the current one is
+// asked for. The change signs every other device out and tells the owner.
+func TestChangePasswordAsksForTheCurrentOneAndSignsTheOthersOut(t *testing.T) {
+	t.Parallel()
+	svc, pool, here := newAccount(t)
+	ctx := t.Context()
+	userID, current := here.User.ID, sessionOf(t, here.Tokens.AccessToken)
+
+	elsewhere, err := svc.Login(ctx, "ada@example.com", "correct horse")
+	if err != nil {
+		t.Fatalf("Login() = %v", err)
+	}
+
+	if err := svc.ChangePassword(ctx, userID, current, "a wrong guess", "a new passphrase"); !errors.Is(err, account.ErrWrongPassword) {
+		t.Errorf("ChangePassword() with a wrong current password = %v, want ErrWrongPassword", err)
+	}
+	if err := svc.ChangePassword(ctx, userID, "", "correct horse", "a new passphrase"); !errors.Is(err, account.ErrCurrentSessionUnknown) {
+		t.Errorf("ChangePassword() from a token that names no session = %v, want ErrCurrentSessionUnknown", err)
+	}
+	if err := svc.ChangePassword(ctx, userID, current, "correct horse", "short"); !errors.Is(err, password.ErrTooShort) {
+		t.Errorf("ChangePassword() to a password the policy rejects = %v, want password.ErrTooShort", err)
+	}
+	if _, err := svc.Login(ctx, "ada@example.com", "correct horse"); err != nil {
+		t.Fatalf("Login() after the refused changes = %v, want the password unchanged", err)
+	}
+
+	if err := svc.ChangePassword(ctx, userID, current, "correct horse", "a new passphrase"); err != nil {
+		t.Fatalf("ChangePassword() = %v", err)
+	}
+	if _, err := svc.Login(ctx, "ada@example.com", "correct horse"); !errors.Is(err, account.ErrInvalidCredentials) {
+		t.Errorf("Login() with the old password = %v, want ErrInvalidCredentials", err)
+	}
+	if _, err := svc.Login(ctx, "ada@example.com", "a new passphrase"); err != nil {
+		t.Errorf("Login() with the new password = %v", err)
+	}
+	if _, err := svc.Refresh(ctx, elsewhere.Tokens.RefreshToken); !errors.Is(err, auth.ErrInvalidRefreshToken) {
+		t.Errorf("Refresh() on another device = %v, want auth.ErrInvalidRefreshToken", err)
+	}
+	if _, err := svc.Refresh(ctx, here.Tokens.RefreshToken); err != nil {
+		t.Errorf("Refresh() on the device that changed the password = %v, want it still signed in", err)
+	}
+
+	changed := eventstest.Published[account.PasswordChanged](t, pool, account.EventPasswordChanged)
+	if len(changed) != 1 || changed[0].Data.UserID != userID || !changed[0].Data.SignedIn {
+		t.Errorf("published %+v, want one password change by the signed-in owner", changed)
+	}
+}
+
+// The guesses of the current password count with the failed sign-ins of
+// the account: a stolen token tries passwords no faster than a stranger.
+func TestTheCurrentPasswordIsGuessedNoFasterThanASignIn(t *testing.T) {
+	t.Parallel()
+	pool := pgtest.New(t, migrations.FS)
+	if err := queue.Install(t.Context(), pool); err != nil {
+		t.Fatalf("install the job queue: %v", err)
+	}
+	// A clock that stands still: the wait never ends by itself.
+	started := time.Now()
+	logins := throttle.New(pool, throttle.WithClock(func() time.Time { return started }))
+	svc := account.NewService(store.New(pool), user.NewRepository(pool), session.NewRepository(pool), token.NewRepository(pool), auth.MustNewJWT[int64](strings.Repeat("s", 32)), time.Minute, time.Hour, 0, account.WithLoginThrottle(logins))
+	ctx := t.Context()
+
+	registered, err := svc.Register(ctx, "ada@example.com", "correct horse")
+	if err != nil {
+		t.Fatalf("Register() = %v", err)
+	}
+	userID, current := registered.User.ID, sessionOf(t, registered.Tokens.AccessToken)
+
+	for range throttle.FreeAttempts {
+		if err := svc.RequestEmailChange(ctx, userID, "a wrong guess", "ada@new.example.com"); !errors.Is(err, account.ErrWrongPassword) {
+			t.Fatalf("RequestEmailChange() with a wrong password = %v, want ErrWrongPassword", err)
+		}
+	}
+	if err := svc.ChangePassword(ctx, userID, current, "correct horse", "a new passphrase"); !errors.Is(err, account.ErrWrongPassword) {
+		t.Errorf("ChangePassword() with the right password during the wait = %v, want ErrWrongPassword", err)
+	}
+	if _, err := svc.Login(ctx, "ada@example.com", "correct horse"); !errors.Is(err, account.ErrInvalidCredentials) {
+		t.Errorf("Login() during the wait = %v, want the sign-in slowed by the same count", err)
+	}
+}
+
+// The address changes when the link mailed to the new one is followed by
+// the signed-in account, and only for the address the account still waits
+// on.
+func TestAnEmailChangeIsConfirmedByTheLinkMailedToTheNewAddress(t *testing.T) {
+	t.Parallel()
+	svc, pool, registered := newAccount(t)
+	ctx := t.Context()
+	userID := registered.User.ID
+
+	other, err := svc.Register(ctx, "grace@example.com", "correct horse")
+	if err != nil {
+		t.Fatalf("Register() = %v", err)
+	}
+
+	if err := svc.RequestEmailChange(ctx, userID, "a wrong guess", "ada@new.example.com"); !errors.Is(err, account.ErrWrongPassword) {
+		t.Errorf("RequestEmailChange() with a wrong password = %v, want ErrWrongPassword", err)
+	}
+	if err := svc.RequestEmailChange(ctx, userID, "correct horse", "Grace@example.com"); !errors.Is(err, user.ErrEmailTaken) {
+		t.Errorf("RequestEmailChange() to the address of another account = %v, want user.ErrEmailTaken", err)
+	}
+	if _, _, err := svc.IssueEmailChange(ctx, userID); !errors.Is(err, account.ErrNoEmailChange) {
+		t.Errorf("IssueEmailChange() with no change waiting = %v, want ErrNoEmailChange", err)
+	}
+
+	// A reset asked for while the account still has its old address.
+	_, reset, err := svc.IssuePasswordReset(ctx, "ada@example.com")
+	if err != nil {
+		t.Fatalf("IssuePasswordReset() = %v", err)
+	}
+
+	if err := svc.RequestEmailChange(ctx, userID, "correct horse", "first@example.com"); err != nil {
+		t.Fatalf("RequestEmailChange() = %v", err)
+	}
+	if jobs := queuetest.Enqueued[account.EmailChangeJob](t, pool, account.KindEmailChange.Name); len(jobs) != 1 || jobs[0].UserID != userID {
+		t.Fatalf("enqueued %+v, want the job that mails the link", jobs)
+	}
+	waiting, first, err := svc.IssueEmailChange(ctx, userID)
+	if err != nil || waiting.PendingEmail != "first@example.com" || waiting.Email != "ada@example.com" {
+		t.Fatalf("IssueEmailChange() = %+v, %v, want the account still at its address, waiting on the new one", waiting, err)
+	}
+
+	// The account asks for another address: the link mailed to the first
+	// confirms nothing, though it was never used.
+	if err := svc.RequestEmailChange(ctx, userID, "correct horse", "Ada@New.example.com"); err != nil {
+		t.Fatalf("RequestEmailChange() = %v", err)
+	}
+	_, second, err := svc.IssueEmailChange(ctx, userID)
+	if err != nil {
+		t.Fatalf("IssueEmailChange() = %v", err)
+	}
+	if err := svc.ConfirmEmailChange(ctx, userID, first); !errors.Is(err, auth.ErrInvalidOneTimeToken) {
+		t.Errorf("ConfirmEmailChange() with the link of the address asked for before = %v, want auth.ErrInvalidOneTimeToken", err)
+	}
+	if err := svc.ConfirmEmailChange(ctx, other.User.ID, second); !errors.Is(err, auth.ErrInvalidOneTimeToken) {
+		t.Errorf("ConfirmEmailChange() by another account = %v, want auth.ErrInvalidOneTimeToken", err)
+	}
+
+	if err := svc.ConfirmEmailChange(ctx, userID, second); err != nil {
+		t.Fatalf("ConfirmEmailChange() = %v", err)
+	}
+	changed, err := svc.Me(ctx, userID)
+	if err != nil || changed.Email != "ada@new.example.com" || changed.PendingEmail != "" || !changed.EmailVerified() {
+		t.Errorf("Me() = %+v, %v, want the new address, verified, with none waiting", changed, err)
+	}
+	if _, err := svc.Login(ctx, "ada@new.example.com", "correct horse"); err != nil {
+		t.Errorf("Login() with the new address = %v", err)
+	}
+	if _, err := svc.Login(ctx, "ada@example.com", "correct horse"); !errors.Is(err, account.ErrInvalidCredentials) {
+		t.Errorf("Login() with the old address = %v, want ErrInvalidCredentials", err)
+	}
+	if err := svc.ConfirmEmailChange(ctx, userID, second); !errors.Is(err, auth.ErrInvalidOneTimeToken) {
+		t.Errorf("ConfirmEmailChange() with a used link = %v, want auth.ErrInvalidOneTimeToken", err)
+	}
+
+	// The old mailbox no longer resets the password.
+	if err := svc.ResetPassword(ctx, reset, "a new passphrase"); !errors.Is(err, auth.ErrInvalidOneTimeToken) {
+		t.Errorf("ResetPassword() with a link mailed to the old address = %v, want auth.ErrInvalidOneTimeToken", err)
+	}
+	if _, _, err := svc.IssuePasswordReset(ctx, "ada@example.com"); !errors.Is(err, user.ErrNotFound) {
+		t.Errorf("IssuePasswordReset() for the old address = %v, want user.ErrNotFound", err)
+	}
+
+	events := eventstest.Published[account.EmailChanged](t, pool, account.EventEmailChanged)
+	if len(events) != 1 || events[0].Data.UserID != userID || events[0].Data.OldEmail != "ada@example.com" {
+		t.Errorf("published %+v, want one change away from ada@example.com", events)
+	}
+}
+
+// Whoever asked for a change of address with the old password does not
+// get to confirm it after the password changed.
+func TestAChangeOfPasswordDropsAPendingEmailChange(t *testing.T) {
+	t.Parallel()
+	svc, _, registered := newAccount(t)
+	ctx := t.Context()
+	userID, current := registered.User.ID, sessionOf(t, registered.Tokens.AccessToken)
+
+	issue := func() string {
+		t.Helper()
+		if err := svc.RequestEmailChange(ctx, userID, "correct horse", "mallory@example.com"); err != nil {
+			t.Fatalf("RequestEmailChange() = %v", err)
+		}
+		_, change, err := svc.IssueEmailChange(ctx, userID)
+		if err != nil {
+			t.Fatalf("IssueEmailChange() = %v", err)
+		}
+		return change
+	}
+
+	change := issue()
+	_, reset, err := svc.IssuePasswordReset(ctx, "ada@example.com")
+	if err != nil {
+		t.Fatalf("IssuePasswordReset() = %v", err)
+	}
+	if err := svc.ResetPassword(ctx, reset, "correct horse"); err != nil {
+		t.Fatalf("ResetPassword() = %v", err)
+	}
+	if err := svc.ConfirmEmailChange(ctx, userID, change); !errors.Is(err, auth.ErrInvalidOneTimeToken) {
+		t.Errorf("ConfirmEmailChange() after a reset = %v, want auth.ErrInvalidOneTimeToken", err)
+	}
+
+	// The reset signed every session out: this one is new.
+	again, err := svc.Login(ctx, "ada@example.com", "correct horse")
+	if err != nil {
+		t.Fatalf("Login() = %v", err)
+	}
+	current = sessionOf(t, again.Tokens.AccessToken)
+	change = issue()
+	if err := svc.ChangePassword(ctx, userID, current, "correct horse", "a new passphrase"); err != nil {
+		t.Fatalf("ChangePassword() = %v", err)
+	}
+	if err := svc.ConfirmEmailChange(ctx, userID, change); !errors.Is(err, auth.ErrInvalidOneTimeToken) {
+		t.Errorf("ConfirmEmailChange() after a change of password = %v, want auth.ErrInvalidOneTimeToken", err)
+	}
+	if after, err := svc.Me(ctx, userID); err != nil || after.Email != "ada@example.com" || after.PendingEmail != "" {
+		t.Errorf("Me() = %+v, %v, want the account at its address with no change waiting", after, err)
 	}
 }
