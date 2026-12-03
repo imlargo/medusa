@@ -180,7 +180,7 @@ type MailConfig struct {
 	// From is the sender of every message.
 	From string
 	// WithoutTLS sends in the clear, to a mail catcher on the developer's
-	// machine. Refused in production.
+	// machine. Refused outside development.
 	WithoutTLS bool
 }
 
@@ -345,8 +345,10 @@ func (c *Config) Validate() error {
 	if c.Environment.IsProduction() && len(c.Auth.JwtSecret) < minJWTSecretLength {
 		errs = append(errs, fmt.Errorf("%s: must be at least %d characters in %s", envJWTSecret, minJWTSecretLength, EnvProduction))
 	}
-	if c.Environment.IsProduction() && c.Auth.JwtSecret == exampleJWTSecret {
-		errs = append(errs, fmt.Errorf("%s: is the value of .env.example, which anyone can read; generate one for %s", envJWTSecret, EnvProduction))
+	// Staging is deployed too: what only a developer's machine may do is
+	// refused everywhere else.
+	if !c.Environment.IsDevelopment() && c.Auth.JwtSecret == exampleJWTSecret {
+		errs = append(errs, fmt.Errorf("%s: is the value of .env.example, which anyone can read; generate one for %s", envJWTSecret, c.Environment))
 	}
 
 	if c.Runtime.ShutdownTimeout <= 0 {
@@ -384,8 +386,8 @@ func (c *Config) Validate() error {
 	if c.Mail.Enabled() && c.Mail.From == "" {
 		errs = append(errs, fmt.Errorf("%s: required when %s is set", envMailFrom, envMailURL))
 	}
-	if c.Environment.IsProduction() && c.Mail.WithoutTLS {
-		errs = append(errs, fmt.Errorf("%s: mail cannot be sent in the clear in %s", envMailWithoutTLS, EnvProduction))
+	if !c.Environment.IsDevelopment() && c.Mail.WithoutTLS {
+		errs = append(errs, fmt.Errorf("%s: mail cannot be sent in the clear in %s", envMailWithoutTLS, c.Environment))
 	}
 
 	errs = append(errs, c.Storage.validate())

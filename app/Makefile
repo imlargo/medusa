@@ -6,7 +6,8 @@ SQLC_IMAGE := sqlc/sqlc:1.30.0
 DOCKER_RUN := docker run --rm -u "$$(id -u):$$(id -g)"
 
 # Starts Postgres, Redis, Mailpit and Jaeger (compose.yaml) and waits until
-# they accept connections.
+# the first three report healthy. Jaeger has no health check: it only has to
+# be running.
 up:
 	docker compose up --detach --wait
 

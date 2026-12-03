@@ -89,5 +89,5 @@ const (
 const minJWTSecretLength = 32
 
 // exampleJWTSecret is the JWT_SECRET of .env.example. Anyone can read it, so
-// production refuses it.
+// it is refused outside development. A test keeps the two equal.
 const exampleJWTSecret = "development-only-secret-do-not-deploy"

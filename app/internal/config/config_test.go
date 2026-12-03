@@ -2,6 +2,7 @@ package config
 
 import (
 	"net/netip"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -17,6 +18,19 @@ func validEnv(t *testing.T) {
 	// Production does not start without a mail server.
 	t.Setenv(envMailURL, "smtp://localhost:1025")
 	t.Setenv(envMailFrom, "no-reply@example.com")
+}
+
+// The secret the config refuses outside development is the one .env.example
+// ships. If the file changes and the constant does not, the public secret
+// would be accepted in production.
+func TestTheExampleSecretIsTheOneOfTheEnvExample(t *testing.T) {
+	example, err := os.ReadFile("../../.env.example")
+	if err != nil {
+		t.Fatalf("read .env.example: %v", err)
+	}
+	if want := envJWTSecret + "=" + exampleJWTSecret + "\n"; !strings.Contains(string(example), "\n"+want) {
+		t.Errorf(".env.example does not set %q; keep it and exampleJWTSecret equal", strings.TrimSpace(want))
+	}
 }
 
 func TestLoadAppliesDefaults(t *testing.T) {
@@ -151,8 +165,18 @@ func TestLoadErrors(t *testing.T) {
 			wantErr: envJWTSecret + ": is the value of .env.example",
 		},
 		{
+			name:    "the secret of .env.example in staging",
+			env:     map[string]string{envAppEnv: "staging", envJWTSecret: exampleJWTSecret},
+			wantErr: envJWTSecret + ": is the value of .env.example",
+		},
+		{
 			name:    "mail in the clear in production",
 			env:     map[string]string{envAppEnv: "production", envMailWithoutTLS: "true"},
+			wantErr: envMailWithoutTLS + ": mail cannot be sent in the clear",
+		},
+		{
+			name:    "mail in the clear in staging",
+			env:     map[string]string{envAppEnv: "staging", envMailWithoutTLS: "true"},
 			wantErr: envMailWithoutTLS + ": mail cannot be sent in the clear",
 		},
 		{

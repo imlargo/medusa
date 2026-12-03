@@ -34,7 +34,7 @@ make worker             # in another terminal: runs the queued jobs
 | Mailpit | `localhost:1025`, read the mail at `http://localhost:8025` | Every message the app sends |
 | Jaeger | `localhost:4318`, read the traces at `http://localhost:16686` | OpenTelemetry traces |
 
-`make down` stops them and keeps the database's data; `docker compose down --volumes` deletes it. To run against your own servers instead, change their URLs in `.env`: an empty `REDIS_URL`, `MAIL_URL` or `OTEL_EXPORTER_OTLP_ENDPOINT` turns that part off.
+`make down` stops them and keeps the database's data; `docker compose down --volumes` deletes it. To run against your own servers instead, change their URLs in `.env`, and remove `MAIL_WITHOUT_TLS` with any `MAIL_URL` that is not Mailpit: it sends mail in the clear. An empty `REDIS_URL`, `MAIL_URL` or `OTEL_EXPORTER_OTLP_ENDPOINT` turns that part off.
 
 The API listens on `http://localhost:8000`. `/health` and `/ready` are the probes, `/metrics` is the Prometheus endpoint, and the routes live under `/v1`. `cmd/api/bootstrap/routes.go` lists all of them.
 
@@ -49,9 +49,9 @@ make migrate                                                              # loca
 docker run --rm --env-file .env --entrypoint /usr/local/bin/migrate <image>   # from the image
 ```
 
-`00001_create_users.sql` reproduces the table GORM's `AutoMigrate` used to create, with `IF NOT EXISTS`. A database created by an earlier version adopts it unchanged, and goose records it as applied.
+Each feature keeps the migrations of the tables it owns in its own `migrations/`, and `internal/database/migrations` assembles them into one history. `user/migrations/00001_create_users.sql` reproduces the table GORM's `AutoMigrate` used to create, with `IF NOT EXISTS`: a database created by an earlier version adopts it unchanged, and goose records it as applied.
 
-To change the schema, add the next numbered file to `internal/database/migrations`, then run `make sqlc` so the generated queries follow it.
+To change the schema, add a file named by timestamp to the feature's `migrations/`, then run `make sqlc` so the generated queries follow it. The steps are in [AGENTS.md](../AGENTS.md), "Add a table or a query".
 
 ## Tests
 
@@ -62,7 +62,7 @@ go test ./...   # unit tests; the tests that need a database or Redis are skippe
 TEST_DATABASE_URL='postgres://medusa:medusa@localhost:5432/medusa?sslmode=disable' TEST_REDIS_URL=redis://localhost:6379 go test ./...
 ```
 
-Database tests use `pgtest.New(t, migrations.FS)` from the `postgres` battery. It creates a database per test on that server, applies the migrations and drops it at the end. In CI, set `REQUIRE_DB_TESTS=1` so a missing database fails the run instead of skipping it.
+Database tests use `pgtest.New(t, migrations.FS)` from the `postgres` battery. It creates a database per test on that server, cloned from a migrated template, and drops it at the end. The template stays, one per version of the migrations, until `docker compose down --volumes`. In CI, set `REQUIRE_DB_TESTS=1` so a missing database fails the run instead of skipping it.
 
 ## Code generation
 

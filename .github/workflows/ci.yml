@@ -127,14 +127,19 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
-      # The services of local development start and report healthy, so a
-      # tag that does not exist or a broken health check fails here.
+      # The services of local development start, and those with a health
+      # check report healthy, so a tag that does not exist or a broken
+      # health check fails here.
       - name: Start the development services
         working-directory: app
         run: |
           docker compose up --detach --wait --wait-timeout 120
           docker compose ps
-          docker compose down --volumes
+
+      - name: Show why the development services did not start
+        if: failure()
+        working-directory: app
+        run: docker compose logs --no-color
 
   # A migration is refused by Migrate when it is older than one already
   # applied. Two branches adding migrations produce exactly that, when the
