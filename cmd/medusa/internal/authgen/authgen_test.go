@@ -163,12 +163,22 @@ func TestGenerateWritesTheAuthStorageIntoTheApplicationsModule(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s is reported as written: %v", name, err)
 		}
-		if bytes.Contains(content, []byte(templateModule)) {
-			t.Errorf("%s still imports the example app (%s)", name, templateModule)
+		if bytes.Contains(content, []byte(templatePackages)) {
+			t.Errorf("%s still imports the example app (%s)", name, templatePackages)
 		}
 		if strings.HasSuffix(name, templateSuffix) || strings.HasSuffix(name, "_test.go") {
 			t.Errorf("Generate() wrote %s, want neither a template nor a test", name)
 		}
+	}
+
+	// Medusa's own packages keep their paths, also the one whose name
+	// starts like the example app's module.
+	declared, err := os.ReadFile(filepath.Join(dir, "internal", "identity", "errors.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(declared, []byte(`"github.com/imlargo/medusa/apperr"`)) {
+		t.Errorf("internal/identity/errors.go does not import Medusa's apperr:\n%s", declared)
 	}
 
 	// A Go file of a feature imports its own generated queries under the
@@ -177,7 +187,7 @@ func TestGenerateWritesTheAuthStorageIntoTheApplicationsModule(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{`"` + shop + `/internal/session/internal/db"`, `"github.com/imlargo/medusa/postgres"`} {
+	for _, want := range []string{`"` + shop + `/internal/session/internal/db"`, `"github.com/imlargo/medusa/postgres"`, `"github.com/imlargo/medusa/auth"`} {
 		if !bytes.Contains(repository, []byte(want)) {
 			t.Errorf("internal/session/repository.go does not import %s", want)
 		}

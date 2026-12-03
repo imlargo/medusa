@@ -36,9 +36,11 @@ const (
 	templateRoot   = "templates"
 	templateSuffix = ".tmpl"
 
-	// templateModule is the module the templates were written in. Its
-	// import paths become the application's.
-	templateModule = "github.com/imlargo/medusa/app"
+	// templatePackages starts the import path of every package of the
+	// module the templates were written in. It becomes the application's.
+	// With its slash: github.com/imlargo/medusa/apperr is Medusa's, and
+	// stays.
+	templatePackages = "github.com/imlargo/medusa/app/"
 
 	migrationsDir = "migrations"
 
@@ -95,7 +97,7 @@ func Generate(opts Options) (Result, error) {
 		if err != nil {
 			return Result{}, fmt.Errorf("read the template of %s: %w", file.target, err)
 		}
-		content = bytes.ReplaceAll(content, []byte(templateModule), []byte(module))
+		content = bytes.ReplaceAll(content, []byte(templatePackages), []byte(module+"/"))
 
 		target := file.target
 		if file.migration != "" {
@@ -285,7 +287,7 @@ func (r Result) Report(out io.Writer) error {
 		fmt.Fprintf(&b, "kept       %s (it differs from what the generator writes)\n", name)
 	}
 	if len(r.Written) > 0 {
-		b.WriteString(strings.ReplaceAll(nextSteps, templateModule, r.Module))
+		b.WriteString(nextSteps)
 	}
 	_, err := io.WriteString(out, b.String())
 	return err
