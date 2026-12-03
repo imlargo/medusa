@@ -4,6 +4,8 @@ All notable changes to the Medusa core (`github.com/imlargo/medusa`). Each batte
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-03
+
 ### Added
 
 - `httpclient/httpclienttest`: an `http.RoundTripper` for tests. `New(t)`, then `Respond("GET /v1/users/{id}", responses...)` with the patterns of `http.ServeMux`; responses are given in order and the last one repeats, so a test can put a service down and bring it back. `Requests()` returns what was sent. A request nothing was set for fails the test instead of answering 404.
@@ -99,7 +101,8 @@ The first release of Medusa as a toolkit. `v0.0.1` was an application template; 
 - `job`: periodic background work owned by `lifecycle`.
 - `metrics`: Prometheus HTTP metrics on an injected registry.
 
-[Unreleased]: https://github.com/imlargo/medusa/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/imlargo/medusa/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/imlargo/medusa/releases/tag/v0.8.0
 [0.7.0]: https://github.com/imlargo/medusa/releases/tag/v0.7.0
 [0.6.0]: https://github.com/imlargo/medusa/releases/tag/v0.6.0
 [0.5.0]: https://github.com/imlargo/medusa/releases/tag/v0.5.0

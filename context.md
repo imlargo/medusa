@@ -93,10 +93,20 @@ Released the same day as the core `v0.6.0` and `postgres/v0.6.0`, from the engin
 
 Released on 2026-11-30 as the core `v0.7.0`, `postgres/v0.7.0`, `mail/v0.1.0` and `redis/v0.1.0` (#30, #32, #33): the `mail` battery, stored `Idempotency-Key` results, the `redis` battery, and rate limits and SSE shared across replicas in the example app.
 
-Every module is released; nothing waits on `main`. Open: websockets reachable from any replica (#77).
+Then phase 7 of the roadmap, the cheap foundations (#88 to #96), released on 2026-12-03 as the core `v0.8.0`, `postgres/v0.8.0`, `auth/v0.5.0`, `mail/v0.2.0` and `redis/v0.2.0`:
+
+- `postgres.AfterCommit`, and a job kind as a typed value, `queue.Kind[T]` (ADR 0009).
+- Fakes for tests: `mailtest`, `queuetest`, `eventstest` and `httpclienttest`.
+- `httpclient`: an SSRF guard checked after DNS resolution, and a circuit breaker per client.
+- Single-use tickets that open a stream or a websocket, in place of a token in the URL (ADR 0010): `auth.Tickets`, `redis.OneTime`.
+- In the repository and its CI, with no release: `make up` for local dependencies, the OpenAPI document compared with the base's on every PR (`api contract`), and squawk on new migrations (`migration lint`) with a recipe for changing a table in use.
+
+Every module is released; nothing waits on `main`.
+
+Decided on 2026-12-03: EdDSA for asymmetric access tokens (D11), `html/template` for mail (D16), `queue.Step` written here (D14), and Redis as the websocket backplane with `LISTEN/NOTIFY` as the mode without it (D15).
 
 Decided on 2026-11-27: the queue is written in Medusa on `SKIP LOCKED` (D7), auth v1 ships password and OIDC logins with opaque, rotating refresh tokens (D1, D6), and the API contract is built on Huma (D3).
 
 ## What's next
 
-The phases, open items, pending decisions and how the work runs are in [docs/roadmap.md](docs/roadmap.md). Phase 0 is done. `main` only takes PRs whose `ci` check passed, and a module is released by its tag (see Release a module in AGENTS.md). Next are the decisions D1-D7, which unblock the auth battery, the `api` battery and the `queue` battery.
+The phases, open items, pending decisions and how the work runs are in [docs/roadmap.md](docs/roadmap.md). Phases 0 and 7 are done. `main` only takes PRs whose `ci` check passed, and a module is released by its tag (see Release a module in AGENTS.md). Next is phase 8, auth v1: mail templates, asymmetric keys, password reset, email verification, sessions and OIDC login. Open decisions: D4, D12 and D13.

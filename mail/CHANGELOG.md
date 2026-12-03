@@ -4,6 +4,8 @@ All notable changes to `github.com/imlargo/medusa/mail`. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-03
+
 ### Added
 
 - `mailtest.Sender`: a `Sender` for tests whose zero value keeps every message. `Sent()` returns them, narrowed with `To(address)` (To, Cc or Bcc, ignoring display name and case) and `Subject(subject)`. It refuses what a real sender refuses, with `ErrInvalidMessage`, and `FailWith(err)` makes every send fail.
@@ -18,5 +20,6 @@ All notable changes to `github.com/imlargo/medusa/mail`. The format follows [Kee
 - `NewLog` sends nothing and writes each message to the log, for development.
 - `IsPermanent` says whether a retry can help: false for a timeout or an SMTP 4xx reply, true for an invalid message or a 5xx reply.
 
-[Unreleased]: https://github.com/imlargo/medusa/compare/mail/v0.1.0...HEAD
+[Unreleased]: https://github.com/imlargo/medusa/compare/mail/v0.2.0...HEAD
+[0.2.0]: https://github.com/imlargo/medusa/releases/tag/mail/v0.2.0
 [0.1.0]: https://github.com/imlargo/medusa/releases/tag/mail/v0.1.0
