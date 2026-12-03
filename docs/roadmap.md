@@ -198,7 +198,7 @@ The auth flow a SaaS needs before real users, and the rest of 2.3. D11 and D16 a
 | 8.6 | **Sessions**: list them, sign out one, sign out all others. Done, unreleased: `auth.Refresher.Start`/`Renew`, `auth.WithSession`, `Principal.Session`, and the app's `/v1/auth/sessions` | S | P1 | | #102 |
 | 8.7 | **Login limited per account**, not only per IP. Done: `app/internal/throttle`, a wait that doubles after 5 failed sign-ins of an email, up to 15 minutes. It bounds the guesses at one account; a trusted-client bypass against malicious lockout is #158 | S | P1 | | #103 |
 | 8.8 | **OIDC login** (`auth/oidc` of 2.3): PKCE, state and nonce; links only verified emails; the callback hands the frontend a single-use code it exchanges for tokens. Done (ADR 0012), unreleased: the `auth/oidc` module (any issuer, Google, Microsoft, GitHub) with `oidctest`, and in the app `identities`, the `/v1/auth/providers` routes and the link from a signed-in account. Not built: listing and removing the providers of an account | L | P0 | | #104 |
-| 8.9 | **`medusa gen auth`**: the auth tables, queries and stores written into the app | M | P1 | 8.3-8.8 | #105 |
+| 8.9 | **`medusa gen auth`**: the auth tables, queries and stores written into the app. Done, unreleased: the `cmd/medusa` module; it writes the app's `session`, `token` and `identity` features, kept equal to them by a test, and never writes over a file | M | P1 | 8.3-8.8 | #105 |
 | 8.10 | ~~Cookie sessions and CSRF~~. Not built: D10 chose bearer tokens | | | D10 | #106 (closed) |
 
 ### Phase 9: Tenancy and data security

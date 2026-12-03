@@ -376,6 +376,16 @@ Medusa ships no tracker; it gives one function to call per source, each with the
 
 Inside either, `medusa.RequestIDFrom(ctx)` and `auth.PrincipalFrom(ctx)` say which request and whose, and with the `tracing` battery set up, the log line of the error carries its `trace_id`. One ID follows the work: the request's ID is stored with the jobs it enqueues, set again in their handlers, and sent as `X-Request-ID` by `httpclient` and by `webhook.Signer.NewRequest`, where the next service's `RequestID` middleware adopts it.
 
+### Change the auth storage
+
+The features `session`, `token` and `identity` of the app are also what `medusa gen auth` writes into other applications: `cmd/medusa/internal/authgen/templates` holds a copy of each of their files, apart from tests and generated code, and a test fails when a copy differs.
+
+1. Change the feature in `app/internal/<feature>` as any other, with its tests.
+2. Copy it to the templates: `go test ./internal/authgen -run TestTheTemplatesAreTheExampleAppsFiles -update` from `cmd/medusa/`. CI fails until this is done.
+3. An entry in `cmd/medusa/CHANGELOG.md`: applications that generated the files before do not get the change, so say what to change by hand, and write a new migration in the forms of "Change a table the app is using" for a table that changed.
+
+Keep these features free of the app's other packages: a file that imports `app/internal/user` would not compile in the application it is written into.
+
 ### Add something to Medusa
 
 A new **battery** is a new module: its own directory with a `go.mod`, added to `go.work` and, if the app uses it, to the app's `require` and `replace` and the `COPY` lines in `app/Dockerfile`. It is for an integration with a heavy or opinionated dependency that many APIs need. Its API may use that dependency's types.
@@ -403,8 +413,8 @@ Every module (the core and each battery) is versioned and released on its own, w
 
 | Where | Command | Does |
 |---|---|---|
-| root | `go test ./... ./api/... ./auth/... ./auth/oidc/... ./env/... ./mail/... ./postgres/... ./redis/... ./storage/... ./tracing/... ./app/...` | Tests every module (`./...` alone is only the core) |
-| root | `go vet ./... ./api/... ./auth/... ./auth/oidc/... ./env/... ./mail/... ./postgres/... ./redis/... ./storage/... ./tracing/... ./app/...` | Vets every module |
+| root | `go test ./... ./api/... ./auth/... ./auth/oidc/... ./cmd/medusa/... ./env/... ./mail/... ./postgres/... ./redis/... ./storage/... ./tracing/... ./app/...` | Tests every module (`./...` alone is only the core) |
+| root | `go vet ./... ./api/... ./auth/... ./auth/oidc/... ./cmd/medusa/... ./env/... ./mail/... ./postgres/... ./redis/... ./storage/... ./tracing/... ./app/...` | Vets every module |
 | `app/` | `TEST_DATABASE_URL=postgres://... go test ./...` | Also runs the database tests (skipped without the URL) |
 | `app/` | `TEST_REDIS_URL=redis://... go test ./...` | Also runs the tests that need Redis (skipped without the URL) |
 | `app/` | `make up` / `make down` | Starts / stops what the app runs against locally: Postgres, Redis, Mailpit and Jaeger (`compose.yaml`, matching `.env.example`) |
@@ -420,7 +430,7 @@ Every module (the core and each battery) is versioned and released on its own, w
 - The core never imports a battery, the app, GORM, a database driver, a config loader or a logger other than `log/slog`.
 - A battery imports at most the core and its own integration, never the app or another battery.
 - Never run `go work sync`: it raises every module's dependencies to the highest version any of them uses.
-- Generated code (each feature's `internal/db`, `app/api/errors.md`) is regenerated, never edited. The OpenAPI document is not generated into the repo: it is built from the routes when the API starts, and served at `/openapi.json` and `/docs` when `DOCS_ENABLED` is on. CI compares it with the base's and fails on a breaking change the PR does not accept (see Change the API contract).
+- Generated code (each feature's `internal/db`, `app/api/errors.md`, the templates of `cmd/medusa`) is regenerated, never edited. The OpenAPI document is not generated into the repo: it is built from the routes when the API starts, and served at `/openapi.json` and `/docs` when `DOCS_ENABLED` is on. CI compares it with the base's and fails on a breaking change the PR does not accept (see Change the API contract).
 - Migrations never run on API startup, and a migration on `main` is never edited. A new one passes CI's `migration lint`, and what renames or removes goes through expand and contract (see "Change a table the app is using").
 - Every error a client can see is an `apperr` error declared in an `errors.go`, with a `domain.rule` code. Causes go in `WithCause` and reach the log, never the response.
 - A link that proves someone received a mail (a password reset, a verification) carries an `auth.OneTimeTokens` token in its fragment, is redeemed in the transaction of the write it allows, and its request endpoint answers the same for every address: the lookup and the mail are a job's.
