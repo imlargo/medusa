@@ -102,7 +102,8 @@ Middleware runs in this order:
 Routes outside `/v1` are deliberately free of auth and rate limiting:
 
 - `/health` and `/ready` keep answering orchestrators while the app sheds load.
-- `/metrics` is only registered when metrics are enabled. It should be restricted at the network layer.
+- `/metrics` is only registered when metrics are enabled. It should be restricted at the network layer, or moved: with `ADMIN_PORT` set the API opens a second listener (`admin.New`) with `/metrics`, `/health`, `/ready` and the profiler under `/debug/pprof/`, and `/metrics` is no longer on the public port. The probes stay on both. The admin listener asks for no credential and is still served when the public one is saturated.
+- `/ready` tolerates a blip: a dependency that fails its check is reported as `degraded` and the instance stays ready for `READINESS_GRACE` (15 s), then becomes unready, and is ready again at the first check that passes (`health.WithGrace`). Every replica checks the same database, so without the grace a failure of a second takes all of them out of the load balancer at once.
 - `/docs` and `/openapi.json` are served only when docs are enabled, which is off by default in production. The document is OpenAPI 3.1, built by the `api` battery from the routes as they are registered (ADR 0008): the types that bind and validate a request are the ones that document it.
 
 Inside a route, a `medusa.Handle*` adapter:

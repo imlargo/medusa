@@ -71,6 +71,11 @@ type ServerConfig struct {
 	// WorkerPort is where the worker process serves its metrics and health.
 	WorkerPort int
 
+	// AdminPort is where the API serves /metrics, the probes and the
+	// profiler, apart from its clients. Zero, the default, leaves /metrics
+	// and the probes on Port and the profiler off.
+	AdminPort int
+
 	// QueueAdminToken is what an operator sends to read the job queue and
 	// to retry or cancel jobs, on the worker's port. Empty leaves the queue
 	// admin off.
@@ -155,6 +160,12 @@ type RuntimeConfig struct {
 	// wait; behind Kubernetes, a few probe periods (5s) is typical. It comes on
 	// top of ShutdownTimeout.
 	DrainDelay time.Duration
+
+	// ReadinessGrace is how long a dependency may fail its check before
+	// /ready answers 503. It keeps a blip of the database from taking every
+	// replica out of the load balancer at once. Zero takes the instance out
+	// at the first failed check.
+	ReadinessGrace time.Duration
 
 	// RequestTimeout is the deadline on every request's context, except event
 	// streams.
@@ -271,6 +282,7 @@ func Load() (*Config, error) {
 			Host:            l.String(envHost, defaultHost),
 			Port:            l.Int(envPort, defaultPort),
 			WorkerPort:      l.Int(envWorkerPort, defaultWorkerPort),
+			AdminPort:       l.Int(envAdminPort, 0),
 			QueueAdminToken: l.String(envQueueAdminToken, ""),
 		},
 		Database: DatabaseConfig{
@@ -306,6 +318,7 @@ func Load() (*Config, error) {
 		Runtime: RuntimeConfig{
 			ShutdownTimeout: l.Duration(envShutdownTimeout, defaultShutdownTimeout),
 			DrainDelay:      l.Duration(envDrainDelay, 0),
+			ReadinessGrace:  l.Duration(envReadinessGrace, defaultReadinessGrace),
 			RequestTimeout:  l.Duration(envRequestTimeout, defaultRequestTimeout),
 			MaxRequestBody:  int64(l.Int(envMaxRequestBody, defaultMaxRequestBody)),
 			DocsEnabled:     l.Bool(envDocsEnabled, !environment.IsProduction()),
@@ -390,6 +403,17 @@ func (c *Config) Validate() error {
 		if token != strings.TrimSpace(token) {
 			errs = append(errs, fmt.Errorf("%s: starts or ends with a space or a line break", envQueueAdminToken))
 		}
+	}
+	if port := c.Server.AdminPort; port != 0 {
+		if port < 1 || port > 65535 {
+			errs = append(errs, fmt.Errorf("%s: %d is out of the valid port range 1-65535", envAdminPort, port))
+		}
+		if port == c.Server.Port {
+			errs = append(errs, fmt.Errorf("%s: %d is the port of the API (%s); the admin listener needs its own", envAdminPort, port, envPort))
+		}
+	}
+	if c.Runtime.ReadinessGrace < 0 {
+		errs = append(errs, fmt.Errorf("%s: must not be negative, got %s", envReadinessGrace, c.Runtime.ReadinessGrace))
 	}
 	if c.Server.WorkerPort < 1 || c.Server.WorkerPort > 65535 {
 		errs = append(errs, fmt.Errorf("%s: %d is out of the valid port range 1-65535", envWorkerPort, c.Server.WorkerPort))

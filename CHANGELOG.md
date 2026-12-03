@@ -4,6 +4,11 @@ All notable changes to the Medusa core (`github.com/imlargo/medusa`). Each batte
 
 ## [Unreleased]
 
+### Added
+
+- `health.WithGrace(d)`, an option of `health.New`: a check that starts failing is reported as `degraded` and the instance stays ready until it has failed at every probe for `d`; the first probe at which it passes makes it healthy again. Without it one failed ping of a shared database takes every replica out of the load balancer at once. `health.StatusDegraded` is the new status of a check in the `/ready` body; the status of the report is still `healthy` or `unhealthy`. `health.New` takes options after its timeout: a call with the timeout alone is unchanged.
+- `admin`: a mux for a listener of its own, apart from the API's clients. `admin.New(logger, opts...)` serves `GET /health`, and with `WithHealth(service)` `GET /ready`, with `WithMetrics(handler)` `GET /metrics`, and with `WithPprof()` the profiler under `/debug/pprof/`. It returns the `*http.ServeMux`, so a process adds its own routes. It asks for no credential: the port is the boundary.
+
 ## [0.8.1] - 2026-12-03
 
 ### Fixed

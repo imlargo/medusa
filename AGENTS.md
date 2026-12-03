@@ -33,6 +33,7 @@ The direction is one way: **app -> batteries -> core**. If a change to Medusa ne
 | Change how routes are bound, validated or documented | Medusa: `api/` |
 | Change how websockets are held, drained or reached from another replica | Medusa: `ws/`; what the replicas share is `redis.Backplane` |
 | Add a dependency to the running app (a client, a pool) | `app/cmd/api/bootstrap/container.go` |
+| Serve something for operators and not for clients (a profile, a debug page) | The admin listener: `newAdmin` in `app/cmd/api/bootstrap/app.go` for the API (`ADMIN_PORT`), `workerAdmin` in `worker.go` for the worker. Never a route of the API |
 | Change the error model or how errors are rendered | Medusa: `apperr/`, `httperr/`, `response.go` |
 | Change the pool, migrations runner or test databases | Medusa: `postgres/` |
 | Add a generic middleware or helper any API could use | Medusa, if it passes the checklist below |
@@ -49,7 +50,8 @@ Core:
 | `apperr` | `Error`, `Kind`, declaring constructors (`NotFound`, `Conflict`, `FailedPrecondition`, `ResourceExhausted`...), `From`, `Declared` (every declared error, for the catalog) |
 | `httperr` | `Status(kind)`, `Problem` (RFC 9457), `NewProblem`, `Write` for plain net/http |
 | `middleware` | `RequestID`, `SecureHeaders`, `ReportErrors`, `Recover`, `Timeout`, `CORS`, `BodyLimit`, `Metrics`, `RateLimit`, `Idempotency`, `APIKey`, `BearerAPIKey` |
-| `health` | `Service.Register(name, fn)`, `Service.Drain(ctx, delay)`, `Handler.Live`, `Handler.Ready` |
+| `health` | `New(timeout, WithGrace(d))` (a check may fail for `d` before the instance is unready), `Service.Register(name, fn)`, `Service.Drain(ctx, delay)`, `Handler.Live`, `Handler.Ready` |
+| `admin` | `New(logger, opts...)`: a mux for a private listener, with `/health`, and `/ready` (`WithHealth`), `/metrics` (`WithMetrics`) and the profiler (`WithPprof`) |
 | `httpserver` | `New(handler, logger, opts...)`: serves any `http.Handler` with graceful shutdown |
 | `job` | `Every(name, interval, fn, opts...)`: periodic background work, run and stopped by `lifecycle` |
 | `lifecycle` | `New(opts...).Run(ctx)`: runs servers and hooks, stops on SIGINT/SIGTERM |

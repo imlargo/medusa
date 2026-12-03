@@ -7,9 +7,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"strings"
 
+	"github.com/prometheus/client_golang/prometheus/promhttp"
+
+	"github.com/imlargo/medusa/admin"
 	"github.com/imlargo/medusa/httpserver"
 	"github.com/imlargo/medusa/lifecycle"
 
@@ -68,12 +72,22 @@ func NewWithOptions(ctx context.Context, name string, opts Options) (*App, error
 
 	printBanner(os.Stdout, name, cfg)
 
+	// The hub of the websockets listens to the other replicas for as long
+	// as the server serves.
+	servers := []lifecycle.Server{server, container.Sockets}
+	if cfg.Server.AdminPort != 0 {
+		servers = append(servers, httpserver.New(
+			newAdmin(container),
+			container.Logger,
+			httpserver.WithHost(cfg.Server.Host),
+			httpserver.WithPort(cfg.Server.AdminPort),
+		))
+	}
+
 	return &App{
 		App: lifecycle.New(
 			lifecycle.WithName(name),
-			// The hub of the websockets listens to the other replicas for
-			// as long as the server serves.
-			lifecycle.WithServer(server, container.Sockets),
+			lifecycle.WithServer(servers...),
 			lifecycle.WithLogger(container.Logger),
 			// Both run before the HTTP server stops, in this order: first
 			// the load balancer stops sending requests, then open SSE
@@ -84,6 +98,17 @@ func NewWithOptions(ctx context.Context, name string, opts Options) (*App, error
 		),
 		Container: container,
 	}, nil
+}
+
+// newAdmin is what the API serves on ADMIN_PORT, apart from its clients:
+// the probes, the metrics when they are on, and the profiler. The probes
+// stay on the public port too, where a load balancer looks for them.
+func newAdmin(c *Container) http.Handler {
+	opts := []admin.Option{admin.WithHealth(c.HealthService), admin.WithPprof()}
+	if c.MetricsRegistry != nil {
+		opts = append(opts, admin.WithMetrics(promhttp.HandlerFor(c.MetricsRegistry, promhttp.HandlerOpts{})))
+	}
+	return admin.New(c.Logger, opts...)
 }
 
 // Close releases every resource held by the application. Defer it right after

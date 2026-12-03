@@ -118,3 +118,72 @@ func TestDrainStopsWaitingWhenTheContextEnds(t *testing.T) {
 		t.Errorf("Drain waited %s with a canceled context, want it to return", elapsed)
 	}
 }
+
+// A check that starts failing keeps the instance ready for the grace, and
+// takes it out only if it failed at every probe for that long. The first
+// probe at which it passes makes it healthy again.
+func TestWithGraceReadinessRidesOverABlip(t *testing.T) {
+	now := time.Date(2026, 12, 3, 10, 0, 0, 0, time.UTC)
+	var database error
+
+	svc := New(time.Second, WithGrace(15*time.Second))
+	svc.now = func() time.Time { return now }
+	svc.Register("database", func(context.Context) error { return database })
+	svc.Register("redis", func(context.Context) error { return nil })
+
+	probe := func(after time.Duration) Report {
+		now = now.Add(after)
+		return svc.Check(t.Context())
+	}
+	expect := func(report Report, status, check string) {
+		t.Helper()
+		if report.Status != status || report.Checks[0].Status != check || report.Checks[1].Status != StatusHealthy {
+			t.Fatalf("report = %+v, want %s with the database %s and redis healthy", report, status, check)
+		}
+	}
+
+	expect(probe(0), StatusHealthy, StatusHealthy)
+
+	database = errors.New("connection refused")
+	first := probe(5 * time.Second)
+	expect(first, StatusHealthy, StatusDegraded)
+	if first.Checks[0].Err == nil {
+		t.Error("a degraded check lost its error: the log would not say why")
+	}
+	expect(probe(5*time.Second), StatusHealthy, StatusDegraded)
+	expect(probe(5*time.Second), StatusHealthy, StatusDegraded)
+	// Fifteen seconds after it was first seen failing.
+	expect(probe(5*time.Second), StatusUnhealthy, StatusUnhealthy)
+	expect(probe(5*time.Second), StatusUnhealthy, StatusUnhealthy)
+
+	// Back at the first success, and the next failure has a grace again.
+	database = nil
+	expect(probe(5*time.Second), StatusHealthy, StatusHealthy)
+	database = errors.New("connection refused")
+	expect(probe(time.Hour), StatusHealthy, StatusDegraded)
+	expect(probe(14*time.Second), StatusHealthy, StatusDegraded)
+	expect(probe(time.Second), StatusUnhealthy, StatusUnhealthy)
+}
+
+func TestWithoutGraceOneFailureIsUnhealthy(t *testing.T) {
+	svc := New(time.Second)
+	svc.Register("database", func(context.Context) error { return errors.New("connection refused") })
+
+	if report := svc.Check(t.Context()); report.Status != StatusUnhealthy || report.Checks[0].Status != StatusUnhealthy {
+		t.Errorf("report = %+v, want unhealthy at the first failure", report)
+	}
+}
+
+// The grace is for dependencies. An instance that is shutting down is out
+// at once.
+func TestGraceDoesNotDelayADrain(t *testing.T) {
+	svc := New(time.Second, WithGrace(time.Hour))
+	svc.Register("database", func(context.Context) error { return nil })
+
+	if err := svc.Drain(t.Context(), 0); err != nil {
+		t.Fatal(err)
+	}
+	if report := svc.Check(t.Context()); report.Status != StatusUnhealthy || !report.Draining {
+		t.Errorf("report = %+v, want unhealthy and draining", report)
+	}
+}
