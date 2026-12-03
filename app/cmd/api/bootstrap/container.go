@@ -32,6 +32,7 @@ import (
 	"github.com/imlargo/medusa/postgres"
 	"github.com/imlargo/medusa/postgres/backplane"
 	"github.com/imlargo/medusa/postgres/idempotency"
+	"github.com/imlargo/medusa/postgres/onetime"
 	"github.com/imlargo/medusa/redis"
 	"github.com/imlargo/medusa/storage"
 	"github.com/imlargo/medusa/tracing"
@@ -557,10 +558,10 @@ func (c *Container) buildHandlers() *Handlers {
 	}
 }
 
-// streamTickets issues the tickets that open an event stream. With Redis
-// every replica knows them, so the stream can be opened on another replica
-// than the one that issued the ticket; without it they live in this
-// process, which is right for one replica only.
+// streamTickets issues the tickets that open an event stream, kept where
+// oneTime says: every replica knows them when that is Redis or Postgres,
+// so the stream can be opened on another replica than the one that issued
+// the ticket.
 func (c *Container) streamTickets() *auth.Tickets {
 	return c.tickets(streamTicketPrefix, streamTicketPurpose)
 }
@@ -572,11 +573,21 @@ func (c *Container) socketTickets() *auth.Tickets {
 }
 
 func (c *Container) tickets(prefix, purpose string) *auth.Tickets {
-	var store auth.TicketStore = auth.NewMemoryTicketStore()
-	if c.RedisClient != nil {
-		store = redis.NewOneTime(c.RedisClient, prefix)
+	return auth.NewTickets(c.oneTime(prefix), purpose, auth.DefaultTicketTTL)
+}
+
+// oneTime keeps the values that are read once, apart from those of every
+// other prefix: in Postgres when the deployment asked for it
+// (TICKET_STORE), in Redis when there is one, and otherwise in this
+// process, which is right for one replica only.
+func (c *Container) oneTime(prefix string) auth.TicketStore {
+	switch {
+	case c.Config.Runtime.TicketStore == config.TicketStorePostgres:
+		return onetime.New(c.DB, prefix)
+	case c.RedisClient != nil:
+		return redis.NewOneTime(c.RedisClient, prefix)
 	}
-	return auth.NewTickets(store, purpose, auth.DefaultTicketTTL)
+	return auth.NewMemoryTicketStore()
 }
 
 // newSocketHub builds the hub of this replica's websockets. The replicas
@@ -603,15 +614,12 @@ func servedOverHTTPS(rawURL string) bool {
 	return err == nil && parsed.Scheme == "https"
 }
 
-// signInStore keeps the sign-ins in progress and their codes. With Redis
-// every replica knows them, so the provider can send the browser back to
-// another replica than the one that started the sign-in; without it they
-// live in this process, which is right for one replica only.
+// signInStore keeps the sign-ins in progress and their codes, where oneTime
+// says: with Redis or Postgres every replica knows them, so the provider
+// can send the browser back to another replica than the one that started
+// the sign-in.
 func (c *Container) signInStore() account.OneTimeStore {
-	if c.RedisClient != nil {
-		return redis.NewOneTime(c.RedisClient, signInPrefix)
-	}
-	return auth.NewMemoryTicketStore()
+	return c.oneTime(signInPrefix)
 }
 
 // newSignInProviders builds the providers that have a client ID.

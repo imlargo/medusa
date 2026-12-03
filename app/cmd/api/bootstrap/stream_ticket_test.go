@@ -14,8 +14,12 @@ import (
 
 	"github.com/imlargo/medusa"
 	"github.com/imlargo/medusa/auth"
+	"github.com/imlargo/medusa/postgres/onetime"
+	"github.com/imlargo/medusa/postgres/pgtest"
 	"github.com/imlargo/medusa/redis/redistest"
 
+	"github.com/imlargo/medusa/app/internal/config"
+	"github.com/imlargo/medusa/app/internal/database/migrations"
 	"github.com/imlargo/medusa/app/internal/events"
 )
 
@@ -284,9 +288,45 @@ func TestANewTicketStreamResumesFromTheLastEventSeen(t *testing.T) {
 // the stream is not always the one that issued the ticket.
 func TestATicketIssuedByOneReplicaIsRedeemedByAnother(t *testing.T) {
 	redisClient := redistest.New(t)
-	replica := func() *Container {
-		return newTestContainer(t, func(c *Container) { c.RedisClient = redisClient })
+	ticketIsRedeemedByAnotherReplica(t, func(c *Container) { c.RedisClient = redisClient })
+}
+
+// Without Redis they are known to every replica through Postgres, when the
+// deployment asks for it.
+func TestATicketIssuedByOneReplicaIsRedeemedByAnotherThroughPostgres(t *testing.T) {
+	pool := pgtest.New(t, migrations.FS)
+	if err := onetime.Install(t.Context(), pool); err != nil {
+		t.Fatalf("Install() = %v", err)
 	}
+	ticketIsRedeemedByAnotherReplica(t, func(c *Container) {
+		c.DB = pool
+		c.Config.Runtime.TicketStore = config.TicketStorePostgres
+	})
+}
+
+// Postgres is used only when it is asked for: a replica with a database and
+// no TICKET_STORE keeps its tickets to itself.
+func TestTicketsStayInTheProcessUnlessTheDeploymentAsks(t *testing.T) {
+	pool := pgtest.New(t, migrations.FS)
+	replica := func() *Container {
+		return newTestContainer(t, func(c *Container) { c.DB = pool })
+	}
+
+	ticket, err := replica().streamTickets().Issue(t.Context(), auth.Principal{Kind: auth.KindUser, Subject: "42", Method: auth.MethodJWT})
+	if err != nil {
+		t.Fatalf("Issue() = %v, want a ticket kept in memory: the table of the store is not installed", err)
+	}
+	if _, err := replica().streamTickets().Redeem(t.Context(), ticket.Value); err == nil {
+		t.Error("Redeem() on another replica = nil, want the ticket unknown to it")
+	}
+}
+
+// ticketIsRedeemedByAnotherReplica issues a ticket on one replica and
+// redeems it on another, once. share gives a replica what the two have in
+// common.
+func ticketIsRedeemedByAnotherReplica(t *testing.T, share func(*Container)) {
+	t.Helper()
+	replica := func() *Container { return newTestContainer(t, share) }
 	ada := auth.Principal{Kind: auth.KindUser, Subject: "42", Method: auth.MethodJWT}
 
 	ticket, err := replica().streamTickets().Issue(t.Context(), ada)
@@ -301,5 +341,22 @@ func TestATicketIssuedByOneReplicaIsRedeemedByAnother(t *testing.T) {
 	}
 	if _, err := other.Redeem(t.Context(), ticket.Value); err == nil {
 		t.Error("Redeem() of a used ticket = nil, want it refused on every replica")
+	}
+	// A ticket of one kind does not open the other, wherever they are kept.
+	stream, err := replica().streamTickets().Issue(t.Context(), ada)
+	if err != nil {
+		t.Fatalf("Issue() = %v", err)
+	}
+	if _, err := replica().socketTickets().Redeem(t.Context(), stream.Value); err == nil {
+		t.Error("Redeem() of a stream ticket as a socket ticket = nil, want it refused")
+	}
+
+	// A sign-in at a provider started on one replica is finished on
+	// another: its flow is kept in the same place.
+	if err := replica().signInStore().Put(t.Context(), "flow", []byte("state"), time.Minute); err != nil {
+		t.Fatalf("Put() of a sign-in in progress = %v", err)
+	}
+	if value, found, err := replica().signInStore().Take(t.Context(), "flow"); err != nil || !found || string(value) != "state" {
+		t.Errorf("Take() on another replica = %q, %v, %v, want the sign-in the first one kept", value, found, err)
 	}
 }

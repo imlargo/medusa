@@ -46,7 +46,7 @@ RFC 9700 asks for PKCE and exact redirect URIs. D10 rules out cookie sessions: t
 
 - `auth/oidc` is released on its own, as `auth/oidc/v0.1.0`. The release workflow matches tags of nested modules.
 - A sign-in needs the browser to accept a first-party cookie from the API's origin during a top-level navigation. Blocking third-party cookies does not affect it.
-- Without Redis the flow and the code live in the process that made them: right for one replica. With several, Redis is required for this feature, as it is for stream tickets.
+- Without Redis the flow and the code live in the process that made them: right for one replica. With several, this feature needs Redis or `TICKET_STORE=postgres`, as stream tickets do.
 - An account created at a provider has no password. The routes that ask for the current password answer `account.wrong_password` for it until it sets one through a reset.
 - There is no route yet to list or remove the providers linked to an account. Removing one needs the rule that an account keeps a way to sign in.
 - `api.Document` lists path parameters and takes `Status`, so the two redirect routes are in the OpenAPI document as what they are.
