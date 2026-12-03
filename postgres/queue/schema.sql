@@ -32,6 +32,10 @@ ALTER TABLE medusa_jobs ADD COLUMN IF NOT EXISTS metadata jsonb NOT NULL DEFAULT
 -- stop. Its worker reads it at its next lease renewal.
 ALTER TABLE medusa_jobs ADD COLUMN IF NOT EXISTS cancel_requested_at timestamptz;
 
+-- Added with Step: the value of each step of the job that finished, by name.
+-- A run reads it at its claim and skips those steps.
+ALTER TABLE medusa_jobs ADD COLUMN IF NOT EXISTS steps jsonb NOT NULL DEFAULT '{}';
+
 -- What a claim reads: the next due job of a queue, best priority first.
 CREATE INDEX IF NOT EXISTS medusa_jobs_claim
     ON medusa_jobs (queue, priority DESC, scheduled_for, id)

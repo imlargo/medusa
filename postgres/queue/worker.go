@@ -76,6 +76,9 @@ type Job struct {
 	LeaseToken string
 
 	claimedAt time.Time
+
+	// steps holds the value of each step that finished in an earlier run.
+	steps map[string]json.RawMessage
 }
 
 // HandlerFunc runs a job. An error sends the job back to be retried; a
@@ -91,7 +94,8 @@ type Job struct {
 type HandlerFunc func(ctx context.Context, job *Job) error
 
 // ErrLeaseLost is the cause a handler's context is canceled with when its
-// job's lease is gone. The run's outcome is not recorded.
+// job's lease is gone, and what [Step] returns, wrapped, when it finds the
+// lease gone before the worker does. The run's outcome is not recorded.
 var ErrLeaseLost = errors.New("queue: the job's lease was lost")
 
 // ErrCanceled is the cause a handler's context is canceled with when the job
@@ -523,7 +527,9 @@ func (w *Worker) run(jobsCtx context.Context, job *Job) error {
 		return nil
 	}
 
-	ctx, cancel := context.WithCancelCause(w.jobContext(jobsCtx, job))
+	// After the application's own context, so nothing it does can leave
+	// the handler without its steps.
+	ctx, cancel := context.WithCancelCause(withSteps(w.jobContext(jobsCtx, job), w.client, job))
 	defer cancel(nil)
 	if h.timeout > 0 {
 		var cancelTimeout context.CancelFunc
@@ -556,7 +562,8 @@ func (w *Worker) run(jobsCtx context.Context, job *Job) error {
 
 	attrs := []any{slog.String("kind", job.Kind), slog.Int64("job", job.ID), slog.Int("attempt", job.Attempt), slog.Duration("took", took)}
 	switch {
-	case lost.Load():
+	case lost.Load(), errors.Is(err, ErrLeaseLost):
+		// The second is a step that found out before the heartbeat did.
 		w.logger.Warn("queue job lost its lease; another worker has it", attrs...)
 	case err == nil:
 		w.logger.Debug("queue job succeeded", attrs...)

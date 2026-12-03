@@ -771,21 +771,36 @@ func (s *Service) hash(ctx context.Context, plain string) (string, error) {
 	return hash, nil
 }
 
-// PurgeExpiredSessions deletes the refresh tokens and the one-time tokens
-// whose time has passed, and the counts of failed sign-ins nobody added to
-// for a day. All are already ignored; this gives their space back.
-func (s *Service) PurgeExpiredSessions(ctx context.Context) error {
-	if _, err := s.sessions.DeleteExpired(ctx); err != nil {
-		return err
+// purge deletes rows that are already ignored, from one table, to give
+// their space back.
+type purge struct {
+	// name is the name of its step in the job: stable, since a job in the
+	// queue remembers the ones it finished.
+	name string
+	run  func(ctx context.Context) error
+}
+
+// purges are what the daily job deletes: the refresh tokens and the
+// one-time tokens whose time has passed, and the counts of failed sign-ins
+// nobody added to for a day.
+func (s *Service) purges() []purge {
+	purges := []purge{
+		{name: "refresh_tokens", run: func(ctx context.Context) error {
+			_, err := s.sessions.DeleteExpired(ctx)
+			return err
+		}},
+		{name: "one_time_tokens", run: func(ctx context.Context) error {
+			_, err := s.oneTime.DeleteExpired(ctx)
+			return err
+		}},
 	}
-	if _, err := s.oneTime.DeleteExpired(ctx); err != nil {
-		return err
+	if s.logins != nil {
+		purges = append(purges, purge{name: "login_attempts", run: func(ctx context.Context) error {
+			_, err := s.logins.DeleteStale(ctx)
+			return err
+		}})
 	}
-	if s.logins == nil {
-		return nil
-	}
-	_, err := s.logins.DeleteStale(ctx)
-	return err
+	return purges
 }
 
 // Me returns the signed-in account, without its password's hash. A deleted

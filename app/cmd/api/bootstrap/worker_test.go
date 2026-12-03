@@ -388,3 +388,40 @@ func TestAccountChangesAreMailed(t *testing.T) {
 		t.Errorf("sent %+v, want one notice that says the other devices were signed out", outbox.Sent())
 	}
 }
+
+// The daily purge through the worker's real wiring: each table it clears is
+// a step the job remembers, so a run that is cut short does not start over.
+func TestThePurgeRunsInStepsTheJobRemembers(t *testing.T) {
+	t.Parallel()
+	pool := pgtest.New(t, migrations.FS)
+	if err := queue.Install(t.Context(), pool); err != nil {
+		t.Fatalf("install the job queue: %v", err)
+	}
+
+	tokens := auth.MustNewJWT[int64](strings.Repeat("s", 32))
+	service := account.NewService(store.New(pool), user.NewRepository(pool), session.NewRepository(pool), token.NewRepository(pool), identity.NewRepository(pool), tokens, time.Minute, time.Hour, 0)
+	container := newTestContainer(t, func(c *Container) {
+		c.DB = pool
+		c.Services = &Services{Account: service}
+	})
+
+	jobs := store.NewJobs(pool)
+	worker := jobs.Worker(container.Logger, queue.Queues{queue.DefaultQueue: 1})
+	registerJobs(worker, jobs, container)
+
+	id, _, err := account.KindPurgeSessions.Enqueue(t.Context(), jobs, struct{}{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := queuetest.RunNext(t, worker, account.KindPurgeSessions.Name); err != nil {
+		t.Fatalf("the purge = %v, want nil", err)
+	}
+
+	var steps string
+	if err := pool.QueryRow(t.Context(), "SELECT steps::text FROM medusa_jobs WHERE id = $1", id).Scan(&steps); err != nil {
+		t.Fatal(err)
+	}
+	if want := `{"refresh_tokens": {}, "one_time_tokens": {}}`; steps != want {
+		t.Errorf("the steps of the purge = %s, want %s", steps, want)
+	}
+}
