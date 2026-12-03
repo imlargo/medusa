@@ -44,6 +44,18 @@
 // client that sends requests to URLs someone else chose should not follow
 // them: [WithNoRedirects] returns the 3xx as a *StatusError, and
 // [WithCheckRedirect] decides for each one.
+//
+// # URLs someone else chose
+//
+// A URL that comes from a user or another service (a callback, a webhook
+// endpoint, a file to fetch) can name this network's own hosts: the
+// database, an admin port on localhost, the cloud's metadata service.
+// [WithSSRFGuard] refuses to connect to any address that is not public,
+// checking the address itself once the name is resolved:
+//
+//	callbacks := httpclient.New(httpclient.WithSSRFGuard(), httpclient.WithNoRedirects())
+//
+// A refused request fails with [ErrAddressNotAllowed].
 package httpclient
 
 import (
@@ -130,6 +142,9 @@ type Client struct {
 	retries  int
 	backoff  time.Duration
 	retryOn  []int
+
+	// guard is the transport WithSSRFGuard asked for.
+	guard *http.Transport
 }
 
 // DefaultRetryOn returns the statuses that mean "not now" rather than "no":
@@ -147,8 +162,9 @@ func DefaultRetryOn() []int {
 // Option configures a Client.
 type Option func(*Client)
 
-// New builds a client. It panics on a base URL that does not parse, which is
-// a wiring mistake found at startup.
+// New builds a client. It panics on a wiring mistake, found at startup: a
+// base URL that does not parse, or WithSSRFGuard together with
+// WithTransport.
 func New(opts ...Option) *Client {
 	c := &Client{
 		http:     &http.Client{Timeout: DefaultTimeout},
@@ -160,6 +176,14 @@ func New(opts ...Option) *Client {
 	}
 	for _, opt := range opts {
 		opt(c)
+	}
+	if c.guard != nil {
+		if c.http.Transport != nil {
+			// Whichever came last would win, and a guard that is silently
+			// not there is worse than a process that does not start.
+			panic("httpclient: WithSSRFGuard cannot be combined with WithTransport; give WithTransport a GuardedTransport")
+		}
+		c.http.Transport = c.guard
 	}
 	return c
 }
@@ -231,6 +255,7 @@ func WithCheckRedirect(check func(req *http.Request, via []*http.Request) error)
 }
 
 // WithTransport replaces the transport, for a proxy, custom TLS or tracing.
+// A client that needs the SSRF guard as well wraps a [GuardedTransport].
 func WithTransport(rt http.RoundTripper) Option {
 	return func(c *Client) { c.http.Transport = rt }
 }
@@ -253,6 +278,11 @@ func (c *Client) Do(req *http.Request) (*http.Response, error) {
 				// The caller gave up or ran out of time: its own outcome,
 				// not the other service's.
 				return nil, fmt.Errorf("%s %s: %w", req.Method, safeURL(req.URL), ctx.Err())
+			}
+			if errors.Is(err, ErrAddressNotAllowed) {
+				// Refused here, not by the other service: no retry changes
+				// it, and it is not a 503.
+				return nil, fmt.Errorf("%s %s: %w", req.Method, safeURL(req.URL), withoutURL(err))
 			}
 			err = ErrUnavailable.WithCause(fmt.Errorf("%s %s: %w", req.Method, safeURL(req.URL), withoutURL(err)))
 		case resp.StatusCode >= 200 && resp.StatusCode < 300:
