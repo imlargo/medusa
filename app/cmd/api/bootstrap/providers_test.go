@@ -155,6 +155,7 @@ func TestSignInAtAProvider(t *testing.T) {
 	router := newRouter(newTestContainer(t, func(c *Container) {
 		service := account.NewService(store.New(pool), users, session.NewRepository(pool), token.NewRepository(pool), identity.NewRepository(pool), c.JWT, time.Minute, time.Hour, 0)
 		c.Handlers.Account = account.NewHandler(service)
+		c.Handlers.RequireVerifiedEmail = requireVerifiedEmail(service)
 		c.Handlers.Providers = account.NewProviderHandler(service, []*oidc.Provider{provider}, auth.NewMemoryTicketStore(), c.Logger, testLanding, true)
 	}))
 
