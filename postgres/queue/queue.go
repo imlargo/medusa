@@ -118,6 +118,26 @@ type Client struct {
 
 	// admitLockWait replaces defaultAdmitLockTimeout, in tests.
 	admitLockWait time.Duration
+
+	// silent is a client that neither notifies nor listens (WithoutNotify).
+	silent bool
+}
+
+// notifyChannel is where an enqueue says which queue has a job that is
+// due, and where the workers listen.
+const notifyChannel = "medusa_jobs"
+
+// WithoutNotify makes the client's enqueues send no notification, and its
+// workers listen to none: a job is found at a worker's next poll, as before
+// notifications.
+//
+// It is for a service that enqueues thousands of jobs a second. A commit
+// that notifies takes a lock, one per database, that the other commits that
+// notify wait for; under that load the enqueues queue behind each other.
+// Set it on the client that enqueues: workers built on another client still
+// listen, and hear the other enqueuers.
+func WithoutNotify() ClientOption {
+	return func(c *Client) { c.silent = true }
 }
 
 // ClientOption configures a Client.
@@ -276,6 +296,25 @@ func CatchUp(window time.Duration) EnqueueOption {
 	return func(o *enqueueOptions) { o.catchUp = window }
 }
 
+const (
+	insertJob = `
+		INSERT INTO medusa_jobs (queue, kind, payload, priority, max_attempts, scheduled_for, unique_key, active_key, correlation_id, metadata, concurrency_key, concurrency_limit)
+		VALUES ($1, $2, $3, $4, $5, COALESCE($6::timestamptz, now() + make_interval(secs => $7::double precision)), $8, $9, $10, $11, $12, $13)
+		ON CONFLICT DO NOTHING
+		RETURNING id, NULL`
+
+	// The queue is the payload. Postgres delivers the identical
+	// notifications of one transaction as one.
+	insertJobAndNotify = `
+		WITH job AS (
+		    INSERT INTO medusa_jobs (queue, kind, payload, priority, max_attempts, scheduled_for, unique_key, active_key, correlation_id, metadata, concurrency_key, concurrency_limit)
+		    VALUES ($1, $2, $3, $4, $5, COALESCE($6::timestamptz, now() + make_interval(secs => $7::double precision)), $8, $9, $10, $11, $12, $13)
+		    ON CONFLICT DO NOTHING
+		    RETURNING id
+		)
+		SELECT id, pg_notify($14, $1) FROM job`
+)
+
 // Enqueue adds a job outside a transaction. See [Client.EnqueueTx].
 func (c *Client) Enqueue(ctx context.Context, kind string, payload any, opts ...EnqueueOption) (int64, bool, error) {
 	return c.EnqueueTx(ctx, c.conn, kind, payload, opts...)
@@ -325,14 +364,20 @@ func (c *Client) EnqueueTx(ctx context.Context, tx postgres.Conn, kind string, p
 		return 0, false, fmt.Errorf("queue: enqueue %s: encode metadata: %w", kind, err)
 	}
 
+	// A job that is due now is announced to the workers, in the statement
+	// that adds it: the notification is sent when tx commits, and never if
+	// it rolls back. One that is for later is found by a poll when its time
+	// comes.
+	insert := insertJob
+	args := []any{o.queue, kind, encoded, o.priority, o.maxAttempts, o.at, o.after.Seconds(), o.uniqueKey, o.activeKey, c.correlate(ctx), encodedMetadata, concurrencyKey, concurrencyLimit}
+	if !c.silent && o.at == nil && o.after <= 0 {
+		insert, args = insertJobAndNotify, append(args, notifyChannel)
+	}
+
 	var id int64
-	err = tx.QueryRow(ctx, `
-		INSERT INTO medusa_jobs (queue, kind, payload, priority, max_attempts, scheduled_for, unique_key, active_key, correlation_id, metadata, concurrency_key, concurrency_limit)
-		VALUES ($1, $2, $3, $4, $5, COALESCE($6::timestamptz, now() + make_interval(secs => $7::double precision)), $8, $9, $10, $11, $12, $13)
-		ON CONFLICT DO NOTHING
-		RETURNING id`,
-		o.queue, kind, encoded, o.priority, o.maxAttempts, o.at, o.after.Seconds(), o.uniqueKey, o.activeKey, c.correlate(ctx), encodedMetadata, concurrencyKey, concurrencyLimit,
-	).Scan(&id)
+	// The second column of the notifying form is what pg_notify returns,
+	// which is nothing.
+	err = tx.QueryRow(ctx, insert, args...).Scan(&id, nil)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, false, nil
 	}

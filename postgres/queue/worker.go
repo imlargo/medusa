@@ -15,6 +15,10 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/imlargo/medusa/postgres"
 	"github.com/imlargo/medusa/postgres/queue/internal/bridge"
 )
 
@@ -208,13 +212,17 @@ type Worker struct {
 
 	owner        string
 	pollInterval time.Duration
-	lease        time.Duration
-	retention    time.Duration
-	stopTimeout  time.Duration
-	backoff      func(attempt int) time.Duration
-	jobContext   func(ctx context.Context, job *Job) context.Context
-	onFinish     func(ctx context.Context, job *Job, took time.Duration, err error)
-	onGiveUp     GiveUpFunc
+
+	// notifyConnect opens the connection the worker listens on, when the
+	// client's pool is not the way (WithNotifyConnect).
+	notifyConnect func(ctx context.Context) (*pgx.Conn, error)
+	lease         time.Duration
+	retention     time.Duration
+	stopTimeout   time.Duration
+	backoff       func(attempt int) time.Duration
+	jobContext    func(ctx context.Context, job *Job) context.Context
+	onFinish      func(ctx context.Context, job *Job, took time.Duration, err error)
+	onGiveUp      GiveUpFunc
 
 	started   atomic.Bool
 	stopLoops context.CancelFunc
@@ -243,7 +251,21 @@ type scheduled struct {
 // WorkerOption configures a Worker.
 type WorkerOption func(*Worker)
 
-// WithPollInterval sets how often an idle queue is checked for work.
+// WithNotifyConnect opens the connection on which the worker hears of new
+// jobs with connect, in place of a connection with the configuration of
+// the client's pool. It is for a pool that goes through PgBouncer in
+// transaction mode, where listening does not work: connect then dials the
+// database itself. Without it such a worker hears nothing and finds its
+// jobs by polling, which is correct and slower.
+func WithNotifyConnect(connect func(ctx context.Context) (*pgx.Conn, error)) WorkerOption {
+	return func(w *Worker) { w.notifyConnect = connect }
+}
+
+// WithPollInterval sets how often an idle queue is checked for work. A
+// worker that listens (see [Client.Worker]) hears of a job that was just
+// enqueued without waiting for it: the poll is then for what no
+// notification announces, a job whose time came, a retry, a job another
+// worker handed back, and for the notifications that were lost.
 func WithPollInterval(d time.Duration) WorkerOption {
 	return func(w *Worker) { w.pollInterval = d }
 }
@@ -306,6 +328,13 @@ func WithOnGiveUp(fn GiveUpFunc) WorkerOption {
 
 // Worker builds a worker for queues. Register every handler before starting
 // it. A nil logger means slog.Default().
+//
+// A worker of a client built on a pool listens for the jobs that are
+// enqueued (LISTEN/NOTIFY), on one connection of its own beside the pool's,
+// and starts them without waiting for its poll. The poll goes on all the
+// same: a notification reaches whoever is connected at that moment and
+// nobody else. Through PgBouncer in transaction mode, see
+// [WithNotifyConnect].
 func (c *Client) Worker(logger *slog.Logger, queues Queues, opts ...WorkerOption) *Worker {
 	if logger == nil {
 		logger = slog.Default()
@@ -424,6 +453,10 @@ func (w *Worker) Start(ctx context.Context) error {
 		loops.Go(func() { w.runQueue(loopCtx, jobsCtx, name, concurrency, w.wakes[name]) })
 	}
 	loops.Go(func() { w.maintain(loopCtx) })
+	if listener := w.listener(); listener != nil {
+		// It returns when loopCtx ends, and never with an error before.
+		loops.Go(func() { _ = listener.Start(loopCtx) })
+	}
 	loops.Wait()
 	close(loopsDone)
 
@@ -562,6 +595,36 @@ func (w *Worker) runQueue(loopCtx, jobsCtx context.Context, name string, concurr
 		case <-time.After(w.pollInterval):
 		}
 	}
+}
+
+// listener hears the enqueues of every client of the database and wakes
+// the loop of the queue each names. It is nil for a worker that cannot
+// listen or was told not to.
+func (w *Worker) listener() *postgres.Listener {
+	if w.client.silent {
+		return nil
+	}
+	pool, _ := w.client.conn.(*pgxpool.Pool)
+	if pool == nil && w.notifyConnect == nil {
+		return nil
+	}
+
+	// Whatever was enqueued while the connection was down was not heard:
+	// every queue is looked at when it is back.
+	opts := []postgres.ListenerOption{postgres.OnListening(func(context.Context) { w.wake() })}
+	if w.notifyConnect != nil {
+		opts = append(opts, postgres.WithListenerConnect(w.notifyConnect))
+	}
+	listener := postgres.NewListener(pool, w.logger, opts...)
+	listener.Handle(notifyChannel, func(_ context.Context, queue string) {
+		if wake, served := w.wakes[queue]; served {
+			select {
+			case wake <- struct{}{}:
+			default:
+			}
+		}
+	})
+	return listener
 }
 
 // wake makes every queue loop of the worker claim now. A loop that is
