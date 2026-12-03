@@ -18,6 +18,8 @@ var (
 	sqlComment  = regexp.MustCompile(`--[^\n]*`)
 	createTable = regexp.MustCompile(`(?i)\bcreate\s+table\s+(?:if\s+not\s+exists\s+)?([a-z_][a-z0-9_]*)`)
 	writesTable = regexp.MustCompile(`(?i)\b(?:insert\s+into|update|delete\s+from)\s+([a-z_][a-z0-9_]*)`)
+	// A SELECT that locks its rows (FOR UPDATE SKIP LOCKED) writes nothing.
+	rowLock = regexp.MustCompile(`(?i)\bfor\s+(?:no\s+key\s+)?update\b`)
 )
 
 // sqlFiles returns the .sql files of every feature's dir ("migrations" or
@@ -75,7 +77,7 @@ func TestOnlyATablesOwnerWritesIt(t *testing.T) {
 
 	for feature, paths := range sqlFiles(t, "queries") {
 		for _, path := range paths {
-			for _, match := range writesTable.FindAllStringSubmatch(readSQL(t, path), -1) {
+			for _, match := range writesTable.FindAllStringSubmatch(rowLock.ReplaceAllString(readSQL(t, path), ""), -1) {
 				table := strings.ToLower(match[1])
 				if table == "set" { // ON CONFLICT ... DO UPDATE SET
 					continue
