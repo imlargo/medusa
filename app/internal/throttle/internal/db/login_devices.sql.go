@@ -17,9 +17,10 @@ WHERE token_hash IN (
     SELECT expired.token_hash
     FROM login_devices expired
     WHERE expired.expires_at < $1
+    ORDER BY expired.token_hash
     LIMIT $2
+    FOR UPDATE SKIP LOCKED
 )
-AND expires_at < $1
 `
 
 type DeleteExpiredLoginDevicesParams struct {
@@ -27,8 +28,9 @@ type DeleteExpiredLoginDevicesParams struct {
 	Limit     int32
 }
 
-// Again, on the row as it is once its lock is had: a sign-in that committed
-// meanwhile kept the device for longer.
+// A row a reset, a change of password or a sign-in holds is skipped, and
+// deleted by the next run: the purge never waits for one, so it cannot
+// make one of them fail in a deadlock.
 func (q *Queries) DeleteExpiredLoginDevices(ctx context.Context, arg DeleteExpiredLoginDevicesParams) (int64, error) {
 	result, err := q.db.Exec(ctx, deleteExpiredLoginDevices, arg.ExpiresAt, arg.Limit)
 	if err != nil {

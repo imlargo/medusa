@@ -357,6 +357,10 @@ func (s *Service) login(ctx context.Context, email, plain, device string) (*Sess
 			signedIn.DeviceToken = device
 			return nil
 		}
+		// Under the address that was typed. A sign-in that waited here for
+		// a change of address to commit leaves its client under the old
+		// one: a stranger at the new address once, and forgotten when
+		// someone registers the old.
 		signedIn.DeviceToken, err = s.logins.Remember(ctx, counted)
 		return err
 	})

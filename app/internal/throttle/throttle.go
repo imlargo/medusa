@@ -311,8 +311,9 @@ func (t *Throttle) Forget(ctx context.Context, email string) error {
 // Moved is for an account whose address changed from one email to another:
 // the clients it knew stay known under the new address. Whatever was known
 // under that address before is forgotten first, and nothing stays under
-// the old one, which is free for someone else to register. Call it in the
-// transaction that changes the address.
+// the old one, which is free for someone else to register. The counts of
+// failures are not moved: each starts over at the new address. Call it in
+// the transaction that changes the address.
 func (t *Throttle) Moved(ctx context.Context, from, to string) error {
 	queries := db.New(postgres.ConnFrom(ctx, t.pool))
 	if err := queries.DeleteLoginDevicesOfKey(ctx, keyOf(to)); err != nil {

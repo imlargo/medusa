@@ -37,13 +37,15 @@ SET key = sqlc.arg(to_key)
 WHERE key = sqlc.arg(from_key);
 
 -- name: DeleteExpiredLoginDevices :execrows
+-- A row a reset, a change of password or a sign-in holds is skipped, and
+-- deleted by the next run: the purge never waits for one, so it cannot
+-- make one of them fail in a deadlock.
 DELETE FROM login_devices
 WHERE token_hash IN (
     SELECT expired.token_hash
     FROM login_devices expired
     WHERE expired.expires_at < $1
+    ORDER BY expired.token_hash
     LIMIT $2
-)
--- Again, on the row as it is once its lock is had: a sign-in that committed
--- meanwhile kept the device for longer.
-AND expires_at < $1;
+    FOR UPDATE SKIP LOCKED
+);
