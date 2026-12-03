@@ -864,6 +864,9 @@ func TestNoResetLinkForAnAddressTheAccountIsLeaving(t *testing.T) {
 
 	// The change is written and not yet committed.
 	written, commit, done := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+	// Also when the test ends early: the transaction is not left open.
+	release := sync.OnceFunc(func() { close(commit) })
+	defer release()
 	go func() {
 		done <- store.New(pool).WithTx(ctx, func(ctx context.Context) error {
 			applied, err := users.ApplyPendingEmail(ctx, userID, "ada@new.example.com")
@@ -895,7 +898,7 @@ func TestNoResetLinkForAnAddressTheAccountIsLeaving(t *testing.T) {
 		t.Fatalf("IssuePasswordReset() during the change = %v, want it to wait for the change", err)
 	case <-time.After(300 * time.Millisecond):
 	}
-	close(commit)
+	release()
 	if err := <-done; err != nil {
 		t.Fatalf("the transaction that changes the address = %v", err)
 	}

@@ -87,6 +87,19 @@ func (r *Repository) SetPendingEmail(ctx context.Context, id int64, email string
 	return nil
 }
 
+// RequestPendingEmail records the address the account asked to change to,
+// if passwordHash is still the stored hash of its password, and reports
+// whether it was: a caller who proved to know a password asks with that
+// one, not after a reset replaced it and dropped what was waiting.
+func (r *Repository) RequestPendingEmail(ctx context.Context, id int64, passwordHash, email string) (bool, error) {
+	pending := pgtype.Text{String: NormalizeEmail(email), Valid: true}
+	requested, err := r.queries(ctx).RequestUserPendingEmail(ctx, db.RequestUserPendingEmailParams{ID: id, Password: passwordHash, PendingEmail: pending})
+	if err != nil {
+		return false, classify("request user pending email", err)
+	}
+	return requested == 1, nil
+}
+
 // Settled returns the account with id as it is once every write of it that
 // is in progress has finished: it waits for them. For a decision that a
 // change being committed right now would make wrong.

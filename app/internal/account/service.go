@@ -531,17 +531,13 @@ func (s *Service) RequestEmailChange(ctx context.Context, userID int64, currentP
 	return s.store.WithTx(ctx, func(ctx context.Context) error {
 		// The password proven above may have been replaced since, by a
 		// reset that also dropped the change that was waiting: this one
-		// must not put it back. It waits for such a write and holds the
-		// account until the commit.
-		current, err := s.users.PasswordIs(ctx, found.ID, found.Password)
+		// must not put it back. The write is the check.
+		requested, err := s.users.RequestPendingEmail(ctx, found.ID, found.Password, email)
 		if err != nil {
 			return err
 		}
-		if !current {
+		if !requested {
 			return ErrWrongPassword
-		}
-		if err := s.users.SetPendingEmail(ctx, found.ID, email); err != nil {
-			return err
 		}
 		enqueued, err := s.store.EnqueueOnce(ctx, KindEmailChange, EmailChangeJob{UserID: found.ID}, key)
 		if err != nil {
