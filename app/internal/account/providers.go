@@ -55,8 +55,8 @@ const (
 )
 
 // OneTimeStore keeps a value until it is read, once. The redis battery's
-// OneTime is one every replica shares; auth.NewMemoryTicketStore is one
-// for a single replica.
+// OneTime and the postgres battery's onetime.Store are shared by every
+// replica; auth.NewMemoryTicketStore is one for a single replica.
 type OneTimeStore interface {
 	Put(ctx context.Context, key string, value []byte, ttl time.Duration) error
 	Take(ctx context.Context, key string) (value []byte, found bool, err error)
