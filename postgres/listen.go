@@ -16,9 +16,9 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// MaxNotification is the most bytes a notification carries: Postgres
+// MaxNotifyPayload is the most bytes a notification carries: Postgres
 // refuses a longer payload.
-const MaxNotification = 7999
+const MaxNotifyPayload = 7999
 
 // maxChannel is the longest name a channel can have: an identifier of
 // Postgres, which cuts a longer one silently.
@@ -47,15 +47,17 @@ const (
 // at that moment and nobody else. What must not be lost is written to a
 // table, and the notification says to go and read it.
 //
-// A commit that notifies takes a lock the other commits that notify wait
-// for, one database at a time: thousands of notifying transactions a second
-// queue behind each other.
+// A commit that notifies takes a lock, one for the whole server, and keeps
+// it until the commit is on disk: the transactions that notify commit one
+// at a time, in every database of the server, so their rate is bounded by
+// how long a commit takes (hundreds a second on a disk that takes
+// milliseconds, fewer with a synchronous replica).
 func Notify(ctx context.Context, conn Conn, channel, payload string) error {
 	if err := checkChannel(channel); err != nil {
 		return err
 	}
-	if len(payload) > MaxNotification {
-		return fmt.Errorf("postgres: notify %s: the payload has %d bytes, and a notification carries at most %d", channel, len(payload), MaxNotification)
+	if len(payload) > MaxNotifyPayload {
+		return fmt.Errorf("postgres: notify %s: the payload has %d bytes, and a notification carries at most %d", channel, len(payload), MaxNotifyPayload)
 	}
 	if _, err := conn.Exec(ctx, "SELECT pg_notify($1, $2)", channel, payload); err != nil {
 		return fmt.Errorf("postgres: notify %s: %w", channel, err)
@@ -79,7 +81,7 @@ func checkChannel(channel string) error {
 //
 // It promises little, like the notifications themselves. A notification
 // sent while the connection was down, or before Start had subscribed, is
-// never delivered, and nothing says one was missed. [OnListening] runs
+// never delivered, and nothing says one was missed. [WithOnListening] runs
 // each time the listener is subscribed again: read there what may have been
 // missed, and keep a poll for the rest.
 //
@@ -96,6 +98,9 @@ type Listener struct {
 	mu       sync.Mutex
 	handlers map[string]func(ctx context.Context, payload string)
 
+	// dials is whether connect was given, and the pool is not needed.
+	dials bool
+
 	started atomic.Bool
 	stop    context.CancelFunc
 	stopped context.Context
@@ -110,20 +115,21 @@ type ListenerOption func(*Listener)
 // pool that goes through PgBouncer in transaction mode: connect then dials
 // the database itself.
 func WithListenerConnect(connect func(ctx context.Context) (*pgx.Conn, error)) ListenerOption {
-	return func(l *Listener) { l.connect = connect }
+	return func(l *Listener) { l.connect, l.dials = connect, true }
 }
 
-// OnListening runs fn each time the listener has subscribed to its
+// WithOnListening runs fn each time the listener has subscribed to its
 // channels: once after Start, and again after every reconnection. What was
 // notified in between is lost, so fn is where to look at the state the
 // notifications are about. It runs in the listener's goroutine, before any
 // notification of that connection is handled.
-func OnListening(fn func(ctx context.Context)) ListenerOption {
+func WithOnListening(fn func(ctx context.Context)) ListenerOption {
 	return func(l *Listener) { l.onListening = fn }
 }
 
 // NewListener creates a listener that connects to the database of pool,
-// with a connection that is not one of the pool's.
+// with a connection that is not one of the pool's. The pool may be nil with
+// [WithListenerConnect]; without either it panics.
 func NewListener(pool *pgxpool.Pool, logger *slog.Logger, opts ...ListenerOption) *Listener {
 	if logger == nil {
 		logger = slog.Default()
@@ -141,6 +147,9 @@ func NewListener(pool *pgxpool.Pool, logger *slog.Logger, opts ...ListenerOption
 	}
 	for _, opt := range opts {
 		opt(l)
+	}
+	if pool == nil && !l.dials {
+		panic("postgres: a listener needs a pool, or WithListenerConnect")
 	}
 	return l
 }
@@ -186,17 +195,20 @@ func (l *Listener) Start(ctx context.Context) error {
 
 	wait := listenMinBackoff
 	for ctx.Err() == nil && l.stopped.Err() == nil {
+		connected := time.Now()
 		subscribed, err := l.listen(ctx)
 		if ctx.Err() != nil {
 			break
 		}
-		if subscribed {
+		// A connection that listens and drops at once is not a recovery:
+		// the waits keep growing until one lasts.
+		if subscribed && time.Since(connected) >= listenMaxBackoff {
 			wait = listenMinBackoff
 		}
 		// A fifth either way, so the listeners of a deployment do not
 		// all come back in the same instant.
 		retryIn := wait - wait/5 + rand.N(2*wait/5+1) //nolint:gosec // G404: jitter spreads reconnections out, it guards nothing
-		l.logger.WarnContext(ctx, "postgres listener lost its connection", slog.Any("error", err), slog.Duration("retry_in", retryIn))
+		l.logger.WarnContext(ctx, "postgres listener is not connected", slog.Any("error", err), slog.Duration("retry_in", retryIn))
 
 		timer := time.NewTimer(retryIn)
 		select {
@@ -259,7 +271,7 @@ func (l *Listener) listen(ctx context.Context) (subscribed bool, err error) {
 
 	l.logger.InfoContext(ctx, "postgres listener is listening", slog.Any("channels", channels))
 	if l.onListening != nil {
-		l.guard(ctx, "OnListening", func() { l.onListening(ctx) })
+		l.guard(ctx, "WithOnListening", func() { l.onListening(ctx) })
 	}
 
 	for {
@@ -268,6 +280,9 @@ func (l *Listener) listen(ctx context.Context) (subscribed bool, err error) {
 		cancelWait()
 
 		switch {
+		case err == nil && notification == nil:
+			// The configuration has an OnNotification of its own, which
+			// took it.
 		case err == nil:
 			l.mu.Lock()
 			handle := l.handlers[notification.Channel]

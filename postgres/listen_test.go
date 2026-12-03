@@ -20,7 +20,7 @@ func startListener(t *testing.T, pool *pgxpool.Pool, handle map[string]func(ctx 
 	t.Helper()
 
 	subscriptions = &atomic.Int64{}
-	opts = append(opts, postgres.OnListening(func(context.Context) { subscriptions.Add(1) }))
+	opts = append(opts, postgres.WithOnListening(func(context.Context) { subscriptions.Add(1) }))
 	l := postgres.NewListener(pool, slog.New(slog.DiscardHandler), opts...)
 	for channel, fn := range handle {
 		l.Handle(channel, fn)
@@ -85,11 +85,11 @@ func TestAListenerReceivesWhatIsNotifiedOnItsChannels(t *testing.T) {
 		t.Errorf("orders received %q, want 42", got)
 	}
 
-	if err := postgres.Notify(ctx, pool, "Mixed.Case", strings.Repeat("x", postgres.MaxNotification)); err != nil {
+	if err := postgres.Notify(ctx, pool, "Mixed.Case", strings.Repeat("x", postgres.MaxNotifyPayload)); err != nil {
 		t.Fatalf("Notify() of the longest payload = %v", err)
 	}
-	if got := receive(t, mixed); len(got) != postgres.MaxNotification {
-		t.Errorf("Mixed.Case received %d bytes, want %d", len(got), postgres.MaxNotification)
+	if got := receive(t, mixed); len(got) != postgres.MaxNotifyPayload {
+		t.Errorf("Mixed.Case received %d bytes, want %d", len(got), postgres.MaxNotifyPayload)
 	}
 
 	// Nobody handles this one, and the listener is none the worse.
@@ -230,7 +230,7 @@ func TestNotifyRefusesWhatPostgresWouldNotTake(t *testing.T) {
 		"no channel":         func() error { return postgres.Notify(t.Context(), pool, "", "x") },
 		"a channel too long": func() error { return postgres.Notify(t.Context(), pool, strings.Repeat("c", 64), "x") },
 		"a payload too long": func() error {
-			return postgres.Notify(t.Context(), pool, "orders", strings.Repeat("x", postgres.MaxNotification+1))
+			return postgres.Notify(t.Context(), pool, "orders", strings.Repeat("x", postgres.MaxNotifyPayload+1))
 		},
 	} {
 		if err := send(); err == nil {

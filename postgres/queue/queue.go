@@ -131,11 +131,13 @@ const notifyChannel = "medusa_jobs"
 // workers listen to none: a job is found at a worker's next poll, as before
 // notifications.
 //
-// It is for a service that enqueues thousands of jobs a second. A commit
-// that notifies takes a lock, one per database, that the other commits that
-// notify wait for; under that load the enqueues queue behind each other.
-// Set it on the client that enqueues: workers built on another client still
-// listen, and hear the other enqueuers.
+// A commit that notified takes a lock, one for the whole server, until it
+// is on disk: the transactions that enqueue then commit one at a time,
+// and their rate is bounded by how long a commit takes. The option is for
+// a service that is near that rate, and for one whose workers cannot
+// listen (PgBouncer in transaction mode, with no [WithNotifyConnect]),
+// where the lock buys nothing. Set it on the client that enqueues: workers
+// built on another client still listen, and hear the other enqueuers.
 func WithoutNotify() ClientOption {
 	return func(c *Client) { c.silent = true }
 }
@@ -337,6 +339,10 @@ func (c *Client) EnqueueTx(ctx context.Context, tx postgres.Conn, kind string, p
 	}
 	if o.queue == "" || o.maxAttempts < 1 {
 		return 0, false, fmt.Errorf("queue: enqueue %s: the queue must be named and the attempts at least 1 (queue %q, %d attempts)", kind, o.queue, o.maxAttempts)
+	}
+	// The name is what the workers are told.
+	if len(o.queue) > postgres.MaxNotifyPayload {
+		return 0, false, fmt.Errorf("queue: enqueue %s: the name of the queue has %d bytes, at most %d", kind, len(o.queue), postgres.MaxNotifyPayload)
 	}
 
 	var (

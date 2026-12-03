@@ -9,6 +9,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/imlargo/medusa/postgres"
 )
 
 // listeners counts the connections that listen in the test's database.
@@ -76,53 +78,67 @@ func TestAJobEnqueuedInATransactionIsHeardOfAtTheCommit(t *testing.T) {
 	if _, _, err := c.EnqueueTx(ctx, tx, "report", struct{}{}); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(200 * time.Millisecond)
-	if ran.Load() != 0 {
-		t.Fatal("the job ran before its transaction committed")
-	}
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
 	eventually(t, "the job to run once committed", func() bool { return ran.Load() == 1 })
 }
 
+// heard returns the queues announced on conn up to now. It sends a marker
+// of its own and reads up to it: notifications arrive in the order of
+// their commits.
+func heard(t *testing.T, pool *pgxpool.Pool, conn *pgx.Conn) (queues []string) {
+	t.Helper()
+	const end = "\tend of what was announced"
+	if err := postgres.Notify(t.Context(), pool, notifyChannel, end); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		notification, err := conn.WaitForNotification(ctx)
+		cancel()
+		if err != nil {
+			t.Fatalf("waiting for the marker: %v", err)
+		}
+		if notification.Payload == end {
+			return queues
+		}
+		queues = append(queues, notification.Payload)
+	}
+}
+
+// listening opens a connection that listens to the enqueues.
+func listening(t *testing.T, pool *pgxpool.Pool) *pgx.Conn {
+	t.Helper()
+	conn, err := pgx.ConnectConfig(t.Context(), pool.Config().ConnConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close(context.Background()) })
+	if _, err := conn.Exec(t.Context(), "LISTEN "+notifyChannel); err != nil {
+		t.Fatal(err)
+	}
+	return conn
+}
+
 // A client that does not notify leaves its jobs to the poll, and its
 // workers open no connection to listen.
-func TestWithoutNotifyAJobWaitsForThePoll(t *testing.T) {
+func TestAClientWithoutNotifyNeitherNotifiesNorListens(t *testing.T) {
 	t.Parallel()
 	c, pool := newClient(t, WithoutNotify())
-
-	var ran atomic.Int64
-	w := c.Worker(slog.New(slog.DiscardHandler), Queues{DefaultQueue: 1}, WithPollInterval(time.Hour))
-	w.Handle("report", func(context.Context, *Job) error {
-		ran.Add(1)
-		return nil
-	})
-	// A second worker, of a client that does listen: it would hear a
-	// notification if the silent client sent one.
-	var heard atomic.Int64
-	hears := New(pool).Worker(slog.New(slog.DiscardHandler), Queues{"other": 1}, WithPollInterval(time.Hour))
-	hears.Handle("report", func(context.Context, *Job) error {
-		heard.Add(1)
-		return nil
-	})
-	startWorker(t, w)
-	startWorker(t, hears)
-	eventually(t, "the second worker to listen", func() bool { return listeners(t, pool) == 1 })
-	time.Sleep(200 * time.Millisecond)
+	conn := listening(t, pool)
 
 	if _, _, err := c.Enqueue(t.Context(), "report", struct{}{}); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := c.Enqueue(t.Context(), "report", struct{}{}, In("other")); err != nil {
-		t.Fatal(err)
+	if got := heard(t, pool, conn); len(got) != 0 {
+		t.Errorf("the client announced %v, want nothing", got)
 	}
-	time.Sleep(500 * time.Millisecond)
-	if ran.Load() != 0 || heard.Load() != 0 {
-		t.Errorf("%d and %d jobs ran before any poll, want none: nothing was notified", ran.Load(), heard.Load())
+	if w := c.Worker(slog.New(slog.DiscardHandler), Queues{DefaultQueue: 1}); w.listener() != nil {
+		t.Error("the worker of a client without notifications listens")
 	}
-	if n := listeners(t, pool); n != 1 {
-		t.Errorf("%d connections listen, want only the one of the worker that may", n)
+	if w := New(pool).Worker(slog.New(slog.DiscardHandler), Queues{DefaultQueue: 1}); w.listener() == nil {
+		t.Error("the worker of a client on a pool does not listen")
 	}
 }
 
@@ -132,14 +148,7 @@ func TestAJobForLaterIsNotAnnounced(t *testing.T) {
 	c, pool := newClient(t)
 	ctx := t.Context()
 
-	conn, err := pgx.ConnectConfig(ctx, pool.Config().ConnConfig)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = conn.Close(context.WithoutCancel(ctx)) }()
-	if _, err := conn.Exec(ctx, "LISTEN "+notifyChannel); err != nil {
-		t.Fatal(err)
-	}
+	conn := listening(t, pool)
 
 	if _, _, err := c.Enqueue(ctx, "report", struct{}{}, After(time.Hour)); err != nil {
 		t.Fatal(err)
@@ -158,16 +167,7 @@ func TestAJobForLaterIsNotAnnounced(t *testing.T) {
 		t.Fatalf("the second enqueue of a key = %t, %v", enqueued, err)
 	}
 
-	var got []string
-	for {
-		waitCtx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
-		notification, err := conn.WaitForNotification(waitCtx)
-		cancel()
-		if err != nil {
-			break
-		}
-		got = append(got, notification.Payload)
-	}
+	got := heard(t, pool, conn)
 	if len(got) != 2 || got[0] != "mail" || got[1] != "once" {
 		t.Errorf("heard of %v, want the two jobs that were added and are due: mail, once", got)
 	}

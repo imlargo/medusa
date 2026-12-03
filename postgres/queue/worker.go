@@ -212,17 +212,17 @@ type Worker struct {
 
 	owner        string
 	pollInterval time.Duration
+	lease        time.Duration
+	retention    time.Duration
+	stopTimeout  time.Duration
+	backoff      func(attempt int) time.Duration
+	jobContext   func(ctx context.Context, job *Job) context.Context
+	onFinish     func(ctx context.Context, job *Job, took time.Duration, err error)
+	onGiveUp     GiveUpFunc
 
 	// notifyConnect opens the connection the worker listens on, when the
 	// client's pool is not the way (WithNotifyConnect).
 	notifyConnect func(ctx context.Context) (*pgx.Conn, error)
-	lease         time.Duration
-	retention     time.Duration
-	stopTimeout   time.Duration
-	backoff       func(attempt int) time.Duration
-	jobContext    func(ctx context.Context, job *Job) context.Context
-	onFinish      func(ctx context.Context, job *Job, took time.Duration, err error)
-	onGiveUp      GiveUpFunc
 
 	started   atomic.Bool
 	stopLoops context.CancelFunc
@@ -256,7 +256,9 @@ type WorkerOption func(*Worker)
 // the client's pool. It is for a pool that goes through PgBouncer in
 // transaction mode, where listening does not work: connect then dials the
 // database itself. Without it such a worker hears nothing and finds its
-// jobs by polling, which is correct and slower.
+// jobs by polling, which is correct and slower: build its client, and the
+// ones that enqueue for it, with [WithoutNotify] then, so no commit pays
+// for a notification nobody hears.
 func WithNotifyConnect(connect func(ctx context.Context) (*pgx.Conn, error)) WorkerOption {
 	return func(w *Worker) { w.notifyConnect = connect }
 }
@@ -611,7 +613,7 @@ func (w *Worker) listener() *postgres.Listener {
 
 	// Whatever was enqueued while the connection was down was not heard:
 	// every queue is looked at when it is back.
-	opts := []postgres.ListenerOption{postgres.OnListening(func(context.Context) { w.wake() })}
+	opts := []postgres.ListenerOption{postgres.WithOnListening(func(context.Context) { w.wake() })}
 	if w.notifyConnect != nil {
 		opts = append(opts, postgres.WithListenerConnect(w.notifyConnect))
 	}
