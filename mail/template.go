@@ -278,7 +278,7 @@ func parseMessage(name string, files map[string]string, funcs texttemplate.FuncM
 	trimEnds(text.Tree)
 	// Checked here and not on what is rendered: inside a layout an empty
 	// message still renders the layout.
-	if text.Tree == nil || parse.IsEmptyTree(text.Tree.Root) {
+	if tree := text.Tree; tree == nil || parse.IsEmptyTree(tree.Root) {
 		return nil, fmt.Errorf("mail: the text of %q is empty", name)
 	}
 	if text.Lookup(subjectName) == nil {
@@ -300,7 +300,7 @@ func parseMessage(name string, files map[string]string, funcs texttemplate.FuncM
 			return nil, fmt.Errorf("mail: parse %s: %w", file, err)
 		}
 	}
-	if html.Tree == nil || parse.IsEmptyTree(html.Tree.Root) {
+	if tree := html.Tree; tree == nil || parse.IsEmptyTree(tree.Root) {
 		return nil, fmt.Errorf("mail: the HTML of %q is empty", name)
 	}
 	message.html = html
