@@ -607,3 +607,25 @@ func TestPrivateKeysReplaceTheSecret(t *testing.T) {
 		t.Errorf("JwtPrivateKeys = %q, want %q", cfg.Auth.JwtPrivateKeys, want)
 	}
 }
+
+// The queue admin is off without a token, and a token short enough to guess
+// stops the start: it is the only thing between the network and the queue.
+func TestTheQueueAdminTokenIsOptionalAndLong(t *testing.T) {
+	validEnv(t)
+
+	cfg, err := Load()
+	if err != nil || cfg.Server.QueueAdminToken != "" {
+		t.Fatalf("Load() = %q, %v, want no token without %s", cfg.Server.QueueAdminToken, err, envQueueAdminToken)
+	}
+
+	long := strings.Repeat("t", 32)
+	t.Setenv(envQueueAdminToken, long)
+	if cfg, err = Load(); err != nil || cfg.Server.QueueAdminToken != long {
+		t.Fatalf("Load() = %q, %v, want the token", cfg.Server.QueueAdminToken, err)
+	}
+
+	t.Setenv(envQueueAdminToken, strings.Repeat("t", 31))
+	if _, err = Load(); err == nil || !strings.Contains(err.Error(), envQueueAdminToken) {
+		t.Errorf("Load() = %v, want an error that names %s", err, envQueueAdminToken)
+	}
+}

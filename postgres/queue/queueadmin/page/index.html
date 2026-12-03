@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Job queue</title>
+<link rel="stylesheet" href="page.css">
+</head>
+<body>
+<header>
+  <h1>Job queue</h1>
+  <form id="signin">
+    <label for="token">Token</label>
+    <input id="token" type="password" autocomplete="off" required>
+    <button type="submit">Open</button>
+  </form>
+  <button id="refresh" type="button" hidden>Refresh</button>
+  <button id="signout" type="button" hidden>Forget token</button>
+</header>
+<p id="notice" role="status"></p>
+<main id="content" hidden>
+  <section>
+    <h2>Queues</h2>
+    <table>
+      <thead><tr><th>Queue</th><th>Kind</th><th class="n">Ready</th><th class="n">Scheduled</th><th class="n">Running</th><th class="n">Failed</th><th class="n">Oldest ready</th></tr></thead>
+      <tbody id="queues"></tbody>
+    </table>
+  </section>
+  <section>
+    <h2>Failed</h2>
+    <table>
+      <thead><tr><th class="n">ID</th><th>Queue</th><th>Kind</th><th class="n">Attempts</th><th>Failed at</th><th>Error</th><th>Payload</th><th></th></tr></thead>
+      <tbody id="failed"></tbody>
+    </table>
+    <button id="more-failed" type="button" hidden>Older</button>
+  </section>
+  <section>
+    <h2>Waiting and running</h2>
+    <table>
+      <thead><tr><th class="n">ID</th><th>Queue</th><th>Kind</th><th>State</th><th class="n">Attempts</th><th>Due</th><th>Last error</th><th>Payload</th><th></th></tr></thead>
+      <tbody id="jobs"></tbody>
+    </table>
+    <button id="more-jobs" type="button" hidden>Older</button>
+  </section>
+</main>
+<script src="page.js"></script>
+</body>
+</html>

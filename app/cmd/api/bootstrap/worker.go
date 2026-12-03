@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"time"
 	"uuid"
@@ -18,6 +19,7 @@ import (
 	"github.com/imlargo/medusa/metrics"
 	"github.com/imlargo/medusa/postgres/events"
 	"github.com/imlargo/medusa/postgres/queue"
+	"github.com/imlargo/medusa/postgres/queue/queueadmin"
 	"github.com/imlargo/medusa/tracing"
 
 	"github.com/imlargo/medusa/app/internal/account"
@@ -42,8 +44,9 @@ const publicConcurrency = 2
 // dependencies as the API, with the queue's worker where the HTTP API is.
 // Any number of them can run; a job is claimed by one.
 //
-// It also listens on WORKER_PORT for /metrics and /health, which is all the
-// HTTP a worker serves.
+// It also listens on WORKER_PORT for /metrics and /health, and for the queue
+// admin at /queue/ when QUEUE_ADMIN_TOKEN is set: all the HTTP a worker
+// serves, on a port that stays off the public network.
 func NewWorker(ctx context.Context, name string) (*App, error) {
 	cfg, err := config.Load()
 	if err != nil {
@@ -93,7 +96,7 @@ func NewWorker(ctx context.Context, name string) (*App, error) {
 	)
 	registerJobs(worker, jobs, container)
 
-	admin := httpserver.New(workerAdmin(registry), container.Logger,
+	admin := httpserver.New(workerAdmin(registry, jobs, container.Logger, cfg.Server.QueueAdminToken), container.Logger,
 		httpserver.WithHost(cfg.Server.Host),
 		httpserver.WithPort(cfg.Server.WorkerPort),
 	)
@@ -171,12 +174,21 @@ func queueStats(jobs *queue.Client) func(ctx context.Context) ([]metrics.QueueSt
 	}
 }
 
-// workerAdmin serves what an orchestrator and a metrics scraper ask a worker.
-func workerAdmin(registry *prometheus.Registry) http.Handler {
+// queueAdminPath is where the worker serves the queue admin.
+const queueAdminPath = "/queue"
+
+// workerAdmin serves what an orchestrator and a metrics scraper ask a
+// worker, and with a token, what an operator asks of the queue.
+func workerAdmin(registry *prometheus.Registry, jobs *queue.Client, logger *slog.Logger, queueAdminToken string) http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("GET /metrics", promhttp.HandlerFor(registry, promhttp.HandlerOpts{}))
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	})
+	if queueAdminToken != "" {
+		// Without payloads: some of this app's jobs carry an email address.
+		admin := queueadmin.New(jobs, logger, queueAdminToken, queueadmin.WithoutPayloads())
+		mux.Handle(queueAdminPath+"/", http.StripPrefix(queueAdminPath, admin))
+	}
 	return mux
 }

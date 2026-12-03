@@ -6,9 +6,10 @@ import "time"
 const (
 	envAppEnv = "APP_ENV"
 
-	envHost       = "HOST"
-	envPort       = "PORT"
-	envWorkerPort = "WORKER_PORT"
+	envHost            = "HOST"
+	envPort            = "PORT"
+	envWorkerPort      = "WORKER_PORT"
+	envQueueAdminToken = "QUEUE_ADMIN_TOKEN"
 
 	envDatabaseURL = "DATABASE_URL"
 	envRedisURL    = "REDIS_URL"
