@@ -151,7 +151,9 @@ func registerJobs(worker *queue.Worker, jobs *queue.Client, c *Container) {
 	// a run that skips the steps an earlier attempt finished must not stand
 	// in for the job of another day.
 	account.KindPurgeSessions.Register(worker, account.PurgeSessions(c.Services.Account))
-	account.KindPurgeSessions.Schedule(worker, "17 3 * * *", struct{}{}, queue.CatchUp(6*time.Hour))
+	// At night where the deployment's users are (SCHEDULE_TIME_ZONE).
+	night := queue.TimeZone(c.Config.Runtime.ScheduleZone)
+	account.KindPurgeSessions.Schedule(worker, "17 3 * * *", struct{}{}, queue.CatchUp(6*time.Hour), night)
 
 	// Expired Idempotency-Key rows are already free keys; this gives their
 	// space back.
@@ -159,7 +161,7 @@ func registerJobs(worker *queue.Worker, jobs *queue.Client, c *Container) {
 		_, err := c.Idempotency.Purge(ctx)
 		return err
 	}, queue.Coalesce())
-	kindPurgeIdempotencyKeys.Schedule(worker, "47 3 * * *", struct{}{}, queue.CatchUp(6*time.Hour))
+	kindPurgeIdempotencyKeys.Schedule(worker, "47 3 * * *", struct{}{}, queue.CatchUp(6*time.Hour), night)
 }
 
 // queueStats adapts the queue's state to what the metrics package exports.
