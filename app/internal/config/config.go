@@ -165,6 +165,11 @@ type RuntimeConfig struct {
 	// the nightly purges run in the night of this place. UTC by default.
 	ScheduleZone *time.Location
 
+	// SocketBackplane is what the replicas share about their websockets
+	// when it is not Redis: SocketBackplanePostgres, or empty for Redis
+	// when it is configured and nothing otherwise.
+	SocketBackplane string
+
 	// ReadinessGrace is how long a dependency may fail its check before
 	// /ready answers 503. It keeps a blip of the database from taking every
 	// replica out of the load balancer at once. Zero takes the instance out
@@ -329,6 +334,7 @@ func Load() (*Config, error) {
 			ShutdownTimeout: l.Duration(envShutdownTimeout, defaultShutdownTimeout),
 			DrainDelay:      l.Duration(envDrainDelay, 0),
 			ScheduleZone:    scheduleZone,
+			SocketBackplane: l.String(envSocketBackplane, ""),
 			ReadinessGrace:  l.Duration(envReadinessGrace, defaultReadinessGrace),
 			RequestTimeout:  l.Duration(envRequestTimeout, defaultRequestTimeout),
 			MaxRequestBody:  int64(l.Int(envMaxRequestBody, defaultMaxRequestBody)),
@@ -422,6 +428,9 @@ func (c *Config) Validate() error {
 		if port == c.Server.Port {
 			errs = append(errs, fmt.Errorf("%s: %d is the port of the API (%s); the admin listener needs its own", envAdminPort, port, envPort))
 		}
+	}
+	if b := c.Runtime.SocketBackplane; b != "" && b != SocketBackplanePostgres {
+		errs = append(errs, fmt.Errorf("%s: %q is not a backplane, want %q or nothing", envSocketBackplane, b, SocketBackplanePostgres))
 	}
 	if c.Runtime.ReadinessGrace < 0 {
 		errs = append(errs, fmt.Errorf("%s: must not be negative, got %s", envReadinessGrace, c.Runtime.ReadinessGrace))
@@ -615,3 +624,7 @@ func (c StorageConfig) validate() error {
 
 	return errors.Join(errs...)
 }
+
+// SocketBackplanePostgres is the value of SOCKET_BACKPLANE that makes the
+// replicas share their websockets through Postgres.
+const SocketBackplanePostgres = "postgres"

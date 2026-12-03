@@ -43,6 +43,7 @@ Each is its own module, with its own dependencies and versions. Choosing one is 
 | `postgres/queue/queuetest`, `postgres/events/eventstest` | For tests: read what was enqueued or published, and run one job at a time in the test's goroutine | (same module) |
 | `postgres/events` | Events to several consumers through the queue: published in the writer's transaction, one retried delivery per subscriber | (same module) |
 | `postgres/flagstore` | Feature flags in a table, changed without a deploy | (same module) |
+| `postgres/backplane` | The backplane of the websocket hubs for a deployment without Redis: claims in a table, messages by `LISTEN/NOTIFY` | (same module) |
 | `postgres/idempotency` | Stored answers for requests sent with an `Idempotency-Key` | (same module) |
 | `postgres/queue` | A job queue: enqueued in the caller's transaction, claimed with leases, retried, periodic jobs once per cluster | (same module) |
 | `auth` | The caller as a `Principal` in the context: bearer tokens (`JWT[S]`, signed with a secret or with Ed25519 key pairs that rotate and are published as a JWKS), tokens of another issuer (`Verifier[S]`) and API keys per client tried in order, scopes with `Require`, the tenant per request with `Enrich` | golang-jwt v5 |
