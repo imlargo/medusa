@@ -29,7 +29,8 @@ const (
 		        lease_token = gen_random_uuid(),
 		        lease_owner = $3,
 		        lease_expires = now() + make_interval(secs => $4::double precision),
-		        started_at = now()
+		        started_at = now(),
+		        admitted = (concurrency_key IS NULL)
 		    WHERE id IN (
 		        SELECT id FROM medusa_jobs
 		        WHERE `
@@ -41,21 +42,157 @@ const (
 		    RETURNING *
 		)
 		SELECT id, queue, kind, payload, attempts, max_attempts, correlation_id, metadata, lease_token::text, enqueued_at,
-		       GREATEST(EXTRACT(EPOCH FROM now() - scheduled_for), 0)::double precision, COALESCE(unique_key, active_key, ''), steps
+		       GREATEST(EXTRACT(EPOCH FROM now() - scheduled_for), 0)::double precision, COALESCE(unique_key, active_key, ''), steps,
+		       COALESCE(concurrency_key, ''), COALESCE(concurrency_limit, 0)
 		FROM claimed
 		ORDER BY priority DESC, scheduled_for, id`
 
-	// claimDue chooses the due jobs of the queue $1.
-	claimDue = claimHead + `queue = $1 AND status = 'queued' AND scheduled_for <= now()` + claimTail
+	// claimDue chooses the due jobs of the queue $1, apart from those whose
+	// concurrency key is full. The count is of the statement's snapshot, so
+	// two workers can both read a place as free: admit decides.
+	claimDue = claimHead + `queue = $1 AND status = 'queued' AND scheduled_for <= now()
+		          AND (concurrency_key IS NULL OR concurrency_limit > (
+		              SELECT count(*) FROM medusa_jobs AS running
+		              WHERE running.concurrency_key = medusa_jobs.concurrency_key AND running.status = 'running'
+		          ))` + claimTail
 
 	// claimOfKind chooses the waiting jobs of the kind $1, due or not and
 	// whatever their queue.
 	claimOfKind = claimHead + `kind = $1 AND status = 'queued'` + claimTail
 )
 
-// claim takes up to limit due jobs of queue for owner.
-func (c *Client) claim(ctx context.Context, queue string, limit int, owner string, lease time.Duration) ([]*Job, error) {
-	return c.claimWith(ctx, claimDue, queue, limit, owner, lease)
+// claim takes up to limit due jobs of queue for owner, and returns the ones
+// to run. held is how many more it took and handed back, because their
+// concurrency key was full after all.
+func (c *Client) claim(ctx context.Context, queue string, limit int, owner string, lease time.Duration) (run []*Job, held int, err error) {
+	claimed, err := c.claimWith(ctx, claimDue, queue, limit, owner, lease)
+	if err != nil {
+		return nil, 0, err
+	}
+	return c.admit(ctx, claimed)
+}
+
+// concurrencyLocks is the first key of the advisory locks that admissions
+// take, one per concurrency key: the second is the hash of the key. The
+// locks with two keys are apart from the ones with a single 64-bit key,
+// which Install and the applications use.
+const concurrencyLocks = 0x6d6a6f62
+
+// admit decides which of the claimed jobs with a concurrency key run, and
+// hands the others back to the queue as if they had not been claimed.
+//
+// The claim leaves out a key that is full, but it counts in the snapshot of
+// its statement: two workers that claim at once both see the last place
+// free, and one claim can take more jobs of a key than it has places. So a
+// claimed job with a key is not run yet. Under a lock of its key, in a
+// statement that starts after the lock is held, the jobs of the key that
+// were admitted and still run are counted, and the job is admitted if there
+// is room. Whoever admitted before has committed by then, and whoever
+// admits next waits for this transaction: the count is exact.
+func (c *Client) admit(ctx context.Context, claimed []*Job) (run []*Job, held int, err error) {
+	var keys []string
+	for _, job := range claimed {
+		if job.concurrencyKey != "" {
+			keys = append(keys, job.concurrencyKey)
+		}
+	}
+	if len(keys) == 0 {
+		return claimed, 0, nil
+	}
+
+	admitted := make(map[int64]bool, len(keys))
+	err = postgres.Transact(ctx, c.conn, func(ctx context.Context) error {
+		conn := postgres.ConnFrom(ctx, c.conn)
+
+		// In the order of the hashes, so that two admissions with the same
+		// keys never wait for each other.
+		if _, err := conn.Exec(ctx, `
+			SELECT pg_advisory_xact_lock($1::integer, lock)
+			FROM (SELECT DISTINCT hashtext(key) AS lock FROM unnest($2::text[]) AS key ORDER BY 1) AS locks`,
+			concurrencyLocks, keys); err != nil {
+			return fmt.Errorf("lock the concurrency keys: %w", err)
+		}
+
+		for _, job := range claimed {
+			if job.concurrencyKey == "" {
+				continue
+			}
+			tag, err := conn.Exec(ctx, `
+				UPDATE medusa_jobs
+				SET admitted = true
+				WHERE id = $1 AND lease_token = $2::uuid AND status = 'running'
+				  AND $4 > (
+				      SELECT count(*) FROM medusa_jobs AS running
+				      WHERE running.concurrency_key = $3 AND running.status = 'running' AND running.admitted
+				  )`,
+				job.ID, job.LeaseToken, job.concurrencyKey, job.concurrencyLimit)
+			if err != nil {
+				return fmt.Errorf("job %d: admit: %w", job.ID, err)
+			}
+			if tag.RowsAffected() == 1 {
+				admitted[job.ID] = true
+				continue
+			}
+			if err := handBack(ctx, conn, job); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		// Nothing was admitted. The jobs with a key would hold their places
+		// until their leases expire, and pay an attempt for it: give them
+		// back, also when it is the worker that is stopping.
+		releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), writeTimeout)
+		defer cancel()
+		for _, job := range claimed {
+			if job.concurrencyKey == "" {
+				run = append(run, job)
+				continue
+			}
+			if _, releaseErr := c.release(releaseCtx, job, 0); releaseErr != nil {
+				err = errors.Join(err, releaseErr)
+			}
+		}
+		return run, 0, fmt.Errorf("admit the jobs with a concurrency key: %w", err)
+	}
+
+	for _, job := range claimed {
+		switch {
+		case job.concurrencyKey == "" || admitted[job.ID]:
+			run = append(run, job)
+		default:
+			held++
+		}
+	}
+	return run, held, nil
+}
+
+// handBack returns a claimed job to the queue with its place in it: the
+// attempt is not spent and it is due when it was. A job someone canceled in
+// the meantime is removed. A job this worker no longer holds is left alone.
+func handBack(ctx context.Context, conn postgres.Conn, job *Job) error {
+	var canceled bool
+	err := conn.QueryRow(ctx, `
+		UPDATE medusa_jobs
+		SET status = 'queued',
+		    attempts = GREATEST(attempts - 1, 0),
+		    lease_token = NULL, lease_owner = '', lease_expires = NULL
+		WHERE id = $1 AND lease_token = $2::uuid AND status = 'running'
+		RETURNING cancel_requested_at IS NOT NULL`,
+		job.ID, job.LeaseToken).Scan(&canceled)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("job %d: hand back: %w", job.ID, err)
+	}
+	if canceled {
+		if _, err := conn.Exec(ctx, "DELETE FROM medusa_jobs WHERE id = $1", job.ID); err != nil {
+			return fmt.Errorf("job %d: hand back: %w", job.ID, err)
+		}
+	}
+	return nil
 }
 
 // claimWith takes up to limit of the jobs query chooses for from, a queue or
@@ -74,7 +211,7 @@ func (c *Client) claimWith(ctx context.Context, query, from string, limit int, o
 			job    Job
 			waited float64
 		)
-		if err := rows.Scan(&job.ID, &job.Queue, &job.Kind, &job.Payload, &job.Attempt, &job.MaxAttempts, &job.CorrelationID, &job.Metadata, &job.LeaseToken, &job.EnqueuedAt, &waited, &job.Key, &job.steps); err != nil {
+		if err := rows.Scan(&job.ID, &job.Queue, &job.Kind, &job.Payload, &job.Attempt, &job.MaxAttempts, &job.CorrelationID, &job.Metadata, &job.LeaseToken, &job.EnqueuedAt, &waited, &job.Key, &job.steps, &job.concurrencyKey, &job.concurrencyLimit); err != nil {
 			return nil, fmt.Errorf("claim from %s: %w", from, err)
 		}
 		job.Waited = time.Duration(waited * float64(time.Second))

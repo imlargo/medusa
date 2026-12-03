@@ -130,11 +130,14 @@ const changeEmailPath = "/change-email"
 // job, the way registerRoutes installs every route.
 func registerJobs(worker *queue.Worker, jobs *queue.Client, c *Container) {
 	subscribers := events.NewSubscribers(jobs)
-	events.Subscribe(subscribers, account.EventRegistered, account.SubscriberWelcome, account.Welcome(user.NewRepository(c.DB), c.Mail, c.MailTemplates))
-	events.Subscribe(subscribers, account.EventRegistered, account.SubscriberVerifyEmail, account.VerifyNewAccount(c.Services.Account, c.Mail, c.MailTemplates, c.Config.Mail.FrontendURL+verifyEmailPath))
-	events.Subscribe(subscribers, account.EventPasswordChanged, account.SubscriberPasswordNotice, account.PasswordNotice(user.NewRepository(c.DB), c.Mail, c.MailTemplates))
-	events.Subscribe(subscribers, account.EventEmailChanged, account.SubscriberEmailNotice, account.EmailNotice(user.NewRepository(c.DB), c.Mail, c.MailTemplates))
-	events.Subscribe(subscribers, account.EventProviderLinked, account.SubscriberProviderNotice, account.ProviderNotice(c.Mail, c.MailTemplates))
+	// Every subscriber below sends a message: they share the mail server
+	// with the kinds of account/jobs.go, and its limit.
+	mail := events.WithEnqueue(queue.ConcurrencyKey(account.MailConcurrency.Key, account.MailConcurrency.Limit))
+	events.Subscribe(subscribers, account.EventRegistered, account.SubscriberWelcome, account.Welcome(user.NewRepository(c.DB), c.Mail, c.MailTemplates), mail)
+	events.Subscribe(subscribers, account.EventRegistered, account.SubscriberVerifyEmail, account.VerifyNewAccount(c.Services.Account, c.Mail, c.MailTemplates, c.Config.Mail.FrontendURL+verifyEmailPath), mail)
+	events.Subscribe(subscribers, account.EventPasswordChanged, account.SubscriberPasswordNotice, account.PasswordNotice(user.NewRepository(c.DB), c.Mail, c.MailTemplates), mail)
+	events.Subscribe(subscribers, account.EventEmailChanged, account.SubscriberEmailNotice, account.EmailNotice(user.NewRepository(c.DB), c.Mail, c.MailTemplates), mail)
+	events.Subscribe(subscribers, account.EventProviderLinked, account.SubscriberProviderNotice, account.ProviderNotice(c.Mail, c.MailTemplates), mail)
 	subscribers.Attach(worker)
 
 	account.KindEmailVerification.Register(worker, account.SendEmailVerification(c.Services.Account, c.Mail, c.MailTemplates, c.Config.Mail.FrontendURL+verifyEmailPath))

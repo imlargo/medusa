@@ -79,6 +79,11 @@ type Job struct {
 
 	// steps holds the value of each step that finished in an earlier run.
 	steps map[string]json.RawMessage
+
+	// concurrencyKey and concurrencyLimit are what ConcurrencyKey gave
+	// the job: the key is empty for a job without one.
+	concurrencyKey   string
+	concurrencyLimit int
 }
 
 // HandlerFunc runs a job. An error sends the job back to be retried; a
@@ -486,7 +491,7 @@ func (w *Worker) runQueue(loopCtx, jobsCtx context.Context, name string, concurr
 			free++
 		}
 
-		claimed, err := w.client.claim(loopCtx, name, free, w.owner, w.lease)
+		claimed, held, err := w.client.claim(loopCtx, name, free, w.owner, w.lease)
 		if err != nil && loopCtx.Err() == nil {
 			w.logger.ErrorContext(loopCtx, "queue claim failed", slog.String("queue", name), slog.Any("error", err))
 		}
@@ -501,8 +506,11 @@ func (w *Worker) runQueue(loopCtx, jobsCtx context.Context, name string, concurr
 		}
 
 		// A full batch means there is probably more: claim again as soon as a
-		// slot frees. Otherwise the queue is empty, or failing, and waits.
-		if len(claimed) == free && err == nil {
+		// slot frees. So does a job handed back for its concurrency key: it
+		// took the place of one that could have run, and the next claim
+		// leaves its key out. Otherwise the queue is empty, or failing, and
+		// waits.
+		if (len(claimed) == free || held > 0) && err == nil {
 			continue
 		}
 		select {

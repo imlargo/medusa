@@ -143,6 +143,7 @@ type enqueueOptions struct {
 	uniqueKey   *string
 	activeKey   *string
 	catchUp     time.Duration
+	concurrency *Concurrency
 }
 
 // EnqueueOption shapes one job.
@@ -197,6 +198,41 @@ func UniqueWhileActive(key string) EnqueueOption {
 	return func(o *enqueueOptions) { o.activeKey = &key }
 }
 
+// Concurrency is a limit on how many jobs run at once, among the jobs that
+// share Key in every queue. See [ConcurrencyKey].
+type Concurrency struct {
+	// Key names what the jobs share: "provider:stripe", "tenant:42".
+	Key string
+
+	// Limit is how many of them run at once, at least 1.
+	Limit int
+}
+
+// ConcurrencyKey lets at most n jobs with this key run at once, on however
+// many workers and in whatever queues they are. It is for work that shares
+// something with a quota of its own: a provider that accepts four calls at
+// a time, a tenant that must not take every worker.
+//
+// A job whose key is full waits in the queue as a job that is not due
+// does, and the jobs behind it run: it holds no worker. It starts when a
+// job of its key ends, in the order of the queue.
+//
+//   - Give every job of a key the same n. A job is held while n or more
+//     jobs of its key run, by its own n: with different values the smallest
+//     waits for the others.
+//   - A job that waits for its key counts as ready in [Client.Stats], and
+//     its age grows: an alert on the age of a queue reads a full key as a
+//     queue nobody serves.
+//   - A job whose worker died holds its place until its lease expires.
+//   - A claim reads past the jobs it holds back. Thousands of them at the
+//     head of a queue make every claim slower: give such a backlog a queue
+//     of its own.
+//
+// For every job of a kind, declare it once in [Kind.Concurrency].
+func ConcurrencyKey(key string, n int) EnqueueOption {
+	return func(o *enqueueOptions) { o.concurrency = &Concurrency{Key: key, Limit: n} }
+}
+
 // CatchUp is for [Worker.Schedule] only. When a worker starts, it enqueues
 // the schedule's most recent slot if that slot is at most window old and was
 // never enqueued: the run a deploy or an outage skipped. Only the latest
@@ -234,6 +270,17 @@ func (c *Client) EnqueueTx(ctx context.Context, tx postgres.Conn, kind string, p
 		return 0, false, fmt.Errorf("queue: enqueue %s: the queue must be named and the attempts at least 1 (queue %q, %d attempts)", kind, o.queue, o.maxAttempts)
 	}
 
+	var (
+		concurrencyKey   *string
+		concurrencyLimit *int
+	)
+	if limit := o.concurrency; limit != nil {
+		if limit.Key == "" || limit.Limit < 1 {
+			return 0, false, fmt.Errorf("queue: enqueue %s: a concurrency key must be named and allow at least 1 job (key %q, %d jobs)", kind, limit.Key, limit.Limit)
+		}
+		concurrencyKey, concurrencyLimit = &limit.Key, &limit.Limit
+	}
+
 	encoded, err := json.Marshal(payload)
 	if err != nil {
 		return 0, false, fmt.Errorf("queue: enqueue %s: encode payload: %w", kind, err)
@@ -250,11 +297,11 @@ func (c *Client) EnqueueTx(ctx context.Context, tx postgres.Conn, kind string, p
 
 	var id int64
 	err = tx.QueryRow(ctx, `
-		INSERT INTO medusa_jobs (queue, kind, payload, priority, max_attempts, scheduled_for, unique_key, active_key, correlation_id, metadata)
-		VALUES ($1, $2, $3, $4, $5, COALESCE($6::timestamptz, now() + make_interval(secs => $7::double precision)), $8, $9, $10, $11)
+		INSERT INTO medusa_jobs (queue, kind, payload, priority, max_attempts, scheduled_for, unique_key, active_key, correlation_id, metadata, concurrency_key, concurrency_limit)
+		VALUES ($1, $2, $3, $4, $5, COALESCE($6::timestamptz, now() + make_interval(secs => $7::double precision)), $8, $9, $10, $11, $12, $13)
 		ON CONFLICT DO NOTHING
 		RETURNING id`,
-		o.queue, kind, encoded, o.priority, o.maxAttempts, o.at, o.after.Seconds(), o.uniqueKey, o.activeKey, c.correlate(ctx), encodedMetadata,
+		o.queue, kind, encoded, o.priority, o.maxAttempts, o.at, o.after.Seconds(), o.uniqueKey, o.activeKey, c.correlate(ctx), encodedMetadata, concurrencyKey, concurrencyLimit,
 	).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, false, nil

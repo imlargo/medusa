@@ -61,6 +61,13 @@ type Kind[T any] struct {
 	// counts as a failed attempt. Zero means no timeout. The handler option
 	// Timeout overrides it.
 	Timeout time.Duration
+
+	// Concurrency limits how many jobs run at once among those that share
+	// its key, whatever their kind: several kinds that call one provider
+	// declare the same value. The zero value is no limit. The option
+	// [ConcurrencyKey] overrides it for one enqueue, which is how a kind
+	// is limited by a key from its payload, such as the tenant.
+	Concurrency Concurrency
 }
 
 // Enqueue adds a job of the kind outside a transaction. See [Kind.EnqueueTx].
@@ -118,12 +125,15 @@ func (k Kind[T]) Periodic(w *Worker, every time.Duration, payload T, opts ...Enq
 // withDeclared puts what the kind declares before opts, so that an option
 // of the same name overrides it.
 func (k Kind[T]) withDeclared(opts []EnqueueOption) []EnqueueOption {
-	declared := make([]EnqueueOption, 0, 2+len(opts))
+	declared := make([]EnqueueOption, 0, 3+len(opts))
 	if k.Queue != "" {
 		declared = append(declared, In(k.Queue))
 	}
 	if k.MaxAttempts != 0 {
 		declared = append(declared, MaxAttempts(k.MaxAttempts))
+	}
+	if k.Concurrency != (Concurrency{}) {
+		declared = append(declared, ConcurrencyKey(k.Concurrency.Key, k.Concurrency.Limit))
 	}
 	return append(declared, opts...)
 }
@@ -140,5 +150,7 @@ func (k Kind[T]) mustBeValid() {
 		panic("queue: the kind " + k.Name + " declares negative attempts")
 	case k.Timeout < 0:
 		panic("queue: the kind " + k.Name + " declares a negative timeout")
+	case k.Concurrency != (Concurrency{}) && (k.Concurrency.Key == "" || k.Concurrency.Limit < 1):
+		panic("queue: the kind " + k.Name + " declares a concurrency without a key, or that allows no job")
 	}
 }
