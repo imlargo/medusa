@@ -1,6 +1,6 @@
 # AGENTS.md
 
-How to work in this repository. Read it before changing anything. Product context and status live in [context.md](context.md), what comes next in [docs/roadmap.md](docs/roadmap.md), how the system behaves at runtime in [docs/architecture.md](docs/architecture.md), and the reasoning behind the layout in [docs/adr/](docs/adr/) (0001: Medusa apart from the app, 0002: batteries as optional modules, 0003: application errors and business rules, 0004: the job queue on Postgres, 0005: the caller as a Principal in the context, 0006: events as an outbox on the job queue, 0007: each feature owns its tables, 0008: the API contract on Huma, 0009: a job kind as a typed value, 0010: a single-use ticket opens a stream, 0011: key pairs sign the access tokens, 0012: sign-in at an identity provider ends with a code).
+How to work in this repository. Read it before changing anything. Product context and status live in [context.md](context.md), what comes next in [docs/roadmap.md](docs/roadmap.md), how the system behaves at runtime in [docs/architecture.md](docs/architecture.md), and the reasoning behind the layout in [docs/adr/](docs/adr/) (0001: Medusa apart from the app, 0002: batteries as optional modules, 0003: application errors and business rules, 0004: the job queue on Postgres, 0005: the caller as a Principal in the context, 0006: events as an outbox on the job queue, 0007: each feature owns its tables, 0008: the API contract on Huma, 0009: a job kind as a typed value, 0010: a single-use ticket opens a stream, 0011: key pairs sign the access tokens, 0012: sign-in at an identity provider ends with a code, 0013: a hub holds the websockets of its replica).
 
 ## The mental model
 
@@ -9,9 +9,9 @@ There are two things in this repo, Medusa and an app built on it, and the whole 
 | | Medusa core | Medusa batteries | The app |
 |---|---|---|---|
 | What | A toolkit for HTTP APIs on Gin | Ready-made pieces most APIs need, opt-in | One concrete API built on Medusa |
-| Where | Repository root (`/`) | `api/`, `auth/`, `auth/oidc/`, `env/`, `mail/`, `postgres/`, `redis/`, `storage/`, `tracing/` | `app/` |
+| Where | Repository root (`/`) | `api/`, `auth/`, `auth/oidc/`, `env/`, `mail/`, `postgres/`, `redis/`, `storage/`, `tracing/`, `ws/` | `app/` |
 | Module | `github.com/imlargo/medusa` | `github.com/imlargo/medusa/<battery>`, one each | `github.com/imlargo/medusa/app` |
-| Knows about | HTTP, errors, lifecycle, health, metrics | One integration each (Huma, golang-jwt, go-oidc, godotenv, go-mail, pgx + goose, go-redis, the AWS SDK, OpenTelemetry) | Users, its schema, Redis, config, routes |
+| Knows about | HTTP, errors, lifecycle, health, metrics | One integration each (Huma, golang-jwt, go-oidc, godotenv, go-mail, pgx + goose, go-redis, the AWS SDK, OpenTelemetry, coder/websocket) | Users, its schema, Redis, config, routes |
 | Imports | Never a battery or the app | The core at most, never the app | Medusa, through its public packages only |
 
 The direction is one way: **app -> batteries -> core**. If a change to Medusa needs an app type, the change belongs in the app.
@@ -31,6 +31,7 @@ The direction is one way: **app -> batteries -> core**. If a change to Medusa ne
 | Change registration, login or token expiry | `app/internal/account` |
 | Change how routes or middleware are wired | `app/cmd/api/bootstrap/routes.go` |
 | Change how routes are bound, validated or documented | Medusa: `api/` |
+| Change how websockets are held, drained or reached from another replica | Medusa: `ws/`; what the replicas share is `redis.Backplane` |
 | Add a dependency to the running app (a client, a pool) | `app/cmd/api/bootstrap/container.go` |
 | Change the error model or how errors are rendered | Medusa: `apperr/`, `httperr/`, `response.go` |
 | Change the pool, migrations runner or test databases | Medusa: `postgres/` |
@@ -77,8 +78,10 @@ Batteries:
 | `storage` | S3/R2 object storage: `NewFileStorage`, upload (sized, stream, presigned PUT), download, `Head`, `Copy`, `List`, bulk delete, key validation |
 | `api` | The API contract on Huma: `New`, `Group` (`Secured`, `Tags`), `Get`/`Post`/`Put`/`Patch`/`Delete` for `func(ctx, *In) (*Resource, error)`, `Errors`, `Status`, `Scopes`, `Empty`, `Optional[T]`, `Page`/`List[T]`/`NewList`, `Document`, `Request` |
 | `tracing` | OpenTelemetry: `Setup`, `Middleware` (requests), `Transport` (outbound calls), `QueryObserver` (statements), `Inject`/`StartJob`/`EndJob` (jobs), `LogHandler` (`trace_id` on log lines) |
-| `redis` | `Open(ctx, url)` (a go-redis client), `Check` (health), `NewCache[T]` (`Get`, `Set`, `Delete`, `Remember`), `Publish`/`Subscribe` between replicas, `NewOneTime` (`Put`, `Take`: a value read once, known to every replica) |
+| `redis` | `Open(ctx, url)` (a go-redis client), `Check` (health), `NewCache[T]` (`Get`, `Set`, `Delete`, `Remember`), `Publish`/`Subscribe` between replicas, `NewOneTime` (`Put`, `Take`: a value read once, known to every replica), `NewBackplane` (which replica holds each websocket, and a channel to each: the `ws.Backplane` of several replicas) |
 | `redis/redistest` | `New(t)`, `Prefix(t)`: a client and a key prefix per test on `TEST_REDIS_URL` |
+| `ws` | Websockets every replica can reach: `NewHub(logger, opts...)` (`WithBackplane`, `WithOrigins`, `WithPingInterval`, `WithReadLimit`, `WithRequestTimeout`); `Hub.Serve(w, r, key, handle)` upgrades and runs the reading loop, one connection per key (a newer one closes the older with `StatusReplaced`); `Hub.Send`, `Hub.Request` (the reply is what the loop passes to `Conn.Resolve(id, reply)`), `Hub.Connected`, `Hub.Len`; `Hub.Drain` closes with 1012 before the server stops; a `lifecycle.Server`; `Backplane`, the interface the `redis` battery implements; errors `ws.not_connected`, `ws.no_reply`, `ws.draining` |
+| `ws/wstest` | `NewBackplane()`: a backplane in memory, so several hubs in one test reach each other as replicas do |
 | `mail` | `Message`, `Sender`, `NewSMTP(url)` (`smtp://`, `smtps://`), `NewLog(logger)` for development, `IsPermanent(err)`; templates: `Template[T]{Name, Sample}` (`Render(set, data)` returns a `Message`), `LoadTemplates(fsys, declared)` (HTML and text with a layout, each rendered with its sample at load), `WithFuncs`, `Templates.Preview()` for development |
 | `mail/mailtest` | `Sender`: a `mail.Sender` for tests that keeps the messages (`Sent().To(addr).Subject(s)`), refuses what a real one refuses, and fails on demand (`FailWith`) |
 | `env` | `LoadDotEnv()`, `New()`: typed getters (`Required`, `Int`, `Duration`, `List`...) that collect every problem into `Err()` |
@@ -103,6 +106,7 @@ app/
   internal/throttle/            feature, owns login_attempts: Throttle (Attempt, Succeeded), the wait of an account after failed sign-ins
   internal/token/               feature, owns one_time_tokens: Repository, the auth.OneTimeTokenStore of the app
   internal/events/              feature: SSE stream and publish (Handler, errors)
+  internal/device/              feature: the websocket of a user's device, and commands sent to it from any replica (Handler, errors)
   internal/mails/               every message the app sends: its template (templates/*.txt, *.html), its data type and the layout. Imports no feature
   internal/store/               what features share about the database: WithTx, Enqueue, Publish. Imports no feature
   sqlc.yaml                     one block per feature that owns tables
@@ -158,6 +162,7 @@ The route is in the OpenAPI document as soon as it is registered: there is nothi
 | A stream or a websocket | A Gin handler on `g.public.Router()`, listed with `api.Document` |
 | A page a browser navigates to and that answers with a redirect | The same, with `api.Status(http.StatusFound)` in its `api.Document` (see `account/providers.go`) |
 | A stream or a websocket a browser opens | The same, authenticated with a ticket: the client gets one from a protected route (`tickets.Issue`) and connects with `?ticket=` (`tickets.Authenticate`). One `auth.Tickets` per kind of connection, on the route that opens it and no other. Never a token in the URL (see `events/handler.go`) |
+| A websocket the API writes to | `hub.Serve(c.Writer, c.Request, key, loop)` in that Gin handler, after the ticket is checked; `hub.Send` or `hub.Request` with the key from any replica, and `conn.Resolve(id, reply)` in the loop for the replies. `ws.ErrNotConnected` and `ws.ErrNoReply` in the `api.Errors` of the route that sends (see `device/handler.go`) |
 | A route only for accounts with a verified email | Register it on `g.verified` instead of `g.protected`, with `account.ErrEmailNotVerified` in its `api.Errors` |
 | A route left out of the document | `api.Hidden()` |
 | A write a client can retry without repeating it | `api.Idempotent()` on the route; the protected group already runs `middleware.Idempotency` |
@@ -416,8 +421,8 @@ Every module (the core and each battery) is versioned and released on its own, w
 
 | Where | Command | Does |
 |---|---|---|
-| root | `go test ./... ./api/... ./auth/... ./auth/oidc/... ./cmd/medusa/... ./env/... ./mail/... ./postgres/... ./redis/... ./storage/... ./tracing/... ./app/...` | Tests every module (`./...` alone is only the core) |
-| root | `go vet ./... ./api/... ./auth/... ./auth/oidc/... ./cmd/medusa/... ./env/... ./mail/... ./postgres/... ./redis/... ./storage/... ./tracing/... ./app/...` | Vets every module |
+| root | `go test ./... ./api/... ./auth/... ./auth/oidc/... ./cmd/medusa/... ./env/... ./mail/... ./postgres/... ./redis/... ./storage/... ./tracing/... ./ws/... ./app/...` | Tests every module (`./...` alone is only the core) |
+| root | `go vet ./... ./api/... ./auth/... ./auth/oidc/... ./cmd/medusa/... ./env/... ./mail/... ./postgres/... ./redis/... ./storage/... ./tracing/... ./ws/... ./app/...` | Vets every module |
 | `app/` | `TEST_DATABASE_URL=postgres://... go test ./...` | Also runs the database tests (skipped without the URL) |
 | `app/` | `TEST_REDIS_URL=redis://... go test ./...` | Also runs the tests that need Redis (skipped without the URL) |
 | `app/` | `make up` / `make down` | Starts / stops what the app runs against locally: Postgres, Redis, Mailpit and Jaeger (`compose.yaml`, matching `.env.example`) |
@@ -441,6 +446,7 @@ Every module (the core and each battery) is versioned and released on its own, w
 - A change that takes an account over (its password, its address) asks a signed-in caller for the current password again (`reauthenticate` in `account/service.go`), and answers a wrong one with a declared 400, never a 401. A link that confirms an address is bound to that address: the address is part of the token's purpose (`emailChanges`).
 - A sign-in at an identity provider is tied to the browser that started it: the `oidc.Flow` is kept on the server under a cookie of that browser, and read once. It ends with a single-use code in the fragment that the frontend trades with a POST, never with tokens in a URL, and the code is the starting page's own: the sign-in starts with the hash of a verifier that page keeps, and the code is traded only with the verifier and for the intent it was started with. Only an account with a verified address links a provider, and a password reset removes the links. A provider account is matched to an account by provider and subject; by email only once, when the provider verified it and the account's address is verified too.
 - A credential that lasts never travels in a URL: URLs end up in proxy logs, histories and `Referer` headers. A connection that cannot send a header (`EventSource`, `WebSocket`) is opened with a single-use ticket from `auth.Tickets`.
+- A websocket is served by the `ws.Hub` built in `container.go`, under a key that names who is at the other end, and authenticated before `Serve`. Code that writes to one calls `Send` or `Request` with the key and never keeps the `Conn`: the socket may be on another replica. Its reading loop keeps reading until `Read` fails. A message is written at most once: what must not be lost is a job that sends it again. The hub is given to `lifecycle.WithServer`, and `Hub.Drain` runs in a stop hook.
 - A service that only verifies tokens never holds a key that signs them: it uses `auth.NewVerifier` on the issuer's `/.well-known/jwks.json`, with the issuer and, for an identity provider, `auth.WithAudience`. Never share `JWT_SECRET` or a private key with it.
 - Who may call a route is decided at the route: `auth.Require(scope)` for a scope, `auth.Enrich` for what needs a lookup per request (the tenant, a role). Whether the caller may touch one resource is a business rule in the service, with its declared error.
 - Business code never imports `httperr` or chooses an HTTP status: it picks a `Kind`, and the edge maps it.

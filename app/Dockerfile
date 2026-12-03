@@ -30,6 +30,7 @@ COPY postgres/go.mod postgres/go.sum ./postgres/
 COPY redis/go.mod redis/go.sum ./redis/
 COPY storage/go.mod storage/go.sum ./storage/
 COPY tracing/go.mod tracing/go.sum ./tracing/
+COPY ws/go.mod ws/go.sum ./ws/
 COPY app/go.mod app/go.sum ./app/
 WORKDIR /src/app
 RUN --mount=type=cache,target=/go/pkg/mod \

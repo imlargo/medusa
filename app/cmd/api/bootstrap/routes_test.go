@@ -21,8 +21,10 @@ import (
 	"github.com/imlargo/medusa/health"
 	"github.com/imlargo/medusa/httperr"
 	"github.com/imlargo/medusa/metrics"
+	"github.com/imlargo/medusa/ws"
 
 	"github.com/imlargo/medusa/app/internal/config"
+	"github.com/imlargo/medusa/app/internal/device"
 	"github.com/imlargo/medusa/app/internal/events"
 	"github.com/imlargo/medusa/app/internal/mails"
 )
@@ -41,6 +43,7 @@ func newTestContainer(t *testing.T, mutate func(*Container)) *Container {
 		HealthService:   health.New(time.Second),
 		Events:          sse.NewBroker("events", sse.NewMemoryLog(sse.Retention{For: time.Minute})),
 		EventsLifecycle: sse.NewLifecycle(),
+		Sockets:         ws.NewHub(slog.New(slog.DiscardHandler)),
 	}
 	c.Config.Server.Host = "localhost"
 	c.Config.Server.Port = 8000
@@ -50,6 +53,7 @@ func newTestContainer(t *testing.T, mutate func(*Container)) *Container {
 	c.Handlers = &Handlers{
 		Health: health.NewHandler(c.HealthService),
 		Events: events.NewHandler(c.Events, c.EventsLifecycle, c.JWT, c.streamTickets(), time.Minute),
+		Device: device.NewHandler(c.Sockets, c.socketTickets()),
 		// The users of these tests are a number in a token, with no
 		// account behind it. The tests of the accounts set the real guard.
 		RequireVerifiedEmail: func(c *gin.Context) { c.Next() },

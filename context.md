@@ -101,12 +101,19 @@ Then phase 7 of the roadmap, the cheap foundations (#88 to #96), released on 202
 - Single-use tickets that open a stream or a websocket, in place of a token in the URL (ADR 0010): `auth.Tickets`, `redis.OneTime`.
 - In the repository and its CI, with no release: `make up` for local dependencies, the OpenAPI document compared with the base's on every PR (`api contract`), and squawk on new migrations (`migration lint`) with a recipe for changing a table in use.
 
-Every module is released; nothing waits on `main`. Open from before phase 7: websockets reachable from any replica (#77), now item 10.1.
+Then phase 8, auth v1 (#97 to #105), released on 2026-12-03 as `auth/v0.6.0`, `auth/oidc/v0.1.0`, `mail/v0.3.0`, `api/v0.2.0` and `cmd/medusa/v0.1.0`:
 
-Decided on 2026-12-03: EdDSA for asymmetric access tokens (D11), `html/template` for mail (D16), `queue.Step` written here (D14), and Redis as the websocket backplane with `LISTEN/NOTIFY` as the mode without it (D15).
+- Mail templates in HTML and text, checked when they are loaded.
+- Access tokens signed with key pairs that rotate, published as a JWKS, and a verifier for the tokens of another issuer (ADR 0011).
+- In the app: password reset, email verification, change of password and of address, the list of sessions, a wait per account after failed sign-ins, and sign-in at identity providers (ADR 0012).
+- `medusa gen auth`, which writes the app's auth storage into another application.
+
+Then the first item of phase 10, websockets reachable from any replica (#77, ADR 0013): the `ws` battery and `redis.Backplane`, on `main` and not released yet.
+
+Decided on 2026-12-03: EdDSA for asymmetric access tokens (D11), `html/template` for mail (D16), `queue.Step` written here (D14), Redis as the websocket backplane with `LISTEN/NOTIFY` as the mode without it (D15), tenants isolated in the app and also with Row Level Security on tables with customer data (D12), an insert-only audit log with no hash chain for now (D13), and the kit in its own module (D4).
 
 Decided on 2026-11-27: the queue is written in Medusa on `SKIP LOCKED` (D7), auth v1 ships password and OIDC logins with opaque, rotating refresh tokens (D1, D6), and the API contract is built on Huma (D3).
 
 ## What's next
 
-The phases, open items, pending decisions and how the work runs are in [docs/roadmap.md](docs/roadmap.md). Phases 0 and 7 are done. `main` only takes PRs whose `ci` check passed, and a module is released by its tag (see Release a module in AGENTS.md). Next is phase 8, auth v1: mail templates, asymmetric keys, password reset, email verification, sessions and OIDC login. Open decisions: D4, D12 and D13.
+The phases, open items, pending decisions and how the work runs are in [docs/roadmap.md](docs/roadmap.md). Phases 0, 7 and 8 are done. `main` only takes PRs whose `ci` check passed, and a module is released by its tag (see Release a module in AGENTS.md). Phase 10, operations and realtime, is in progress; then phases 9, 11, 12 and 13. No decision is open.

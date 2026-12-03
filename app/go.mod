@@ -5,6 +5,7 @@ go 1.27.0
 toolchain go1.27.4
 
 require (
+	github.com/coder/websocket v1.8.15
 	github.com/gin-gonic/gin v1.12.0
 	github.com/imlargo/medusa v0.3.0
 	github.com/imlargo/medusa/api v0.0.0
@@ -16,6 +17,7 @@ require (
 	github.com/imlargo/medusa/redis v0.0.0
 	github.com/imlargo/medusa/storage v0.0.0
 	github.com/imlargo/medusa/tracing v0.0.0
+	github.com/imlargo/medusa/ws v0.0.0
 	github.com/imlargo/ratelimit v0.1.1
 	github.com/imlargo/ratelimit/backends/redis v0.1.1
 	github.com/imlargo/ratelimit/metrics/prometheus v0.1.1
@@ -133,4 +135,5 @@ replace (
 	github.com/imlargo/medusa/redis => ../redis
 	github.com/imlargo/medusa/storage => ../storage
 	github.com/imlargo/medusa/tracing => ../tracing
+	github.com/imlargo/medusa/ws => ../ws
 )

@@ -203,7 +203,7 @@ The auth flow a SaaS needs before real users, and the rest of 2.3. D11 and D16 a
 
 ### Phase 9: Tenancy and data security
 
-Needs D12 and D13.
+D12 and D13 are decided.
 
 | ID | Item | Size | Priority | Depends on | Issue |
 |---|---|---|---|---|---|
@@ -222,7 +222,7 @@ D14 and D15 are decided.
 
 | ID | Item | Size | Priority | Depends on | Issue |
 |---|---|---|---|---|---|
-| 10.1 | **Websockets across replicas** (4.5) | L | P0 | D15, 7.4 | #77 |
+| 10.1 | **Websockets across replicas** (4.5). Done, unreleased (ADR 0013): the `ws` battery (`Hub`, `Serve`, `Send`, `Request`, `Drain`, `Backplane`) and `redis.Backplane`; the app's `device` feature is its caller. The Postgres backplane follows 10.5, which builds the listener it needs | L | P0 | D15, 7.4 | #77 |
 | 10.2 | **Queue admin** on `WORKER_PORT`: failed jobs, depth, retry, cancel | M | P1 | | #115 |
 | 10.3 | **Job steps**: a retried job skips the steps it already finished | M | P1 | D14 | #116 |
 | 10.4 | **Concurrency per key**, for providers with quotas | M | P2 | | #117 |
@@ -316,11 +316,11 @@ These are imlargo's to make. Each blocks the item next to it, and nothing else.
 | D1 | Refresh tokens: format, rotation, revocation, lifetime | Decided (2026-11-27): opaque, stored hashed, rotated on every use, the whole family revoked when an old one comes back | 1.1, 2.3 |
 | D2 | Password policy | Decided (2026-11-28): argon2id, at least 12 characters, at most 128, no composition rules; a breached-password list is a hook the application can connect | 1.2, 2.3 |
 | D3 | OpenAPI: Huma, oapi-codegen or swag v2 | Decided (2026-11-27): Huma through `humagin`, behind the `api` battery | 2.1, 5.3 |
-| D4 | Where the kit lives: the core module, or its own module (#80) | Its own module (`kit`), so the core stays a library | 3.1, 12.1 |
+| D4 | Where the kit lives: the core module, or its own module (#80) | Decided (2026-12-03): its own module (`kit`), so the core stays a library | 3.1, 12.1 |
 | D10 | How the web frontend authenticates: bearer tokens, cookies or a BFF (#81) | Decided (2026-12-01): JWT bearer tokens for every client, browser included. No cookie sessions, so no CSRF layer (8.10 and the cookie part of 1.8 are dropped) | 8.8, 8.10 |
 | D11 | Access token signing: EdDSA or ES256 (#82) | Decided (2026-12-03): EdDSA; ES256 only if an outside verifier lacks it. HS256 stays an option | 8.2 |
-| D12 | Tenant isolation: in the app only, or also Row Level Security (#83) | The app always, plus RLS on tables with customer data | 9.1, 9.5 |
-| D13 | A hash chain on the audit log (#84) | An insert-only table now; the chain when a customer or SOC 2 asks | 9.6 |
+| D12 | Tenant isolation: in the app only, or also Row Level Security (#83) | Decided (2026-12-03): the app always, plus RLS on tables with customer data | 9.1, 9.5 |
+| D13 | A hash chain on the audit log (#84) | Decided (2026-12-03): an insert-only table now; the chain when a customer or SOC 2 asks | 9.6 |
 | D14 | Job steps written here, or DBOS or Hatchet (#85) | Decided (2026-12-03): `queue.Step`, written here; DBOS is looked at again when a flow needs branches | 10.3 |
 | D15 | The websocket backplane: Redis or Postgres (#86) | Decided (2026-12-03): Redis, with `LISTEN/NOTIFY` as the mode without Redis | 10.1 |
 | D16 | The mail template engine (#87) | Decided (2026-12-03): `html/template` with a layout, no JavaScript toolchain | 8.1 |
