@@ -37,3 +37,11 @@ sql:
       go:
         <<: *go
         out: internal/token/internal/db
+
+  - engine: postgresql
+    schema: internal/throttle/migrations
+    queries: internal/throttle/queries
+    gen:
+      go:
+        <<: *go
+        out: internal/throttle/internal/db

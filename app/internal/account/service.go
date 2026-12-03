@@ -18,6 +18,7 @@ import (
 
 	"github.com/imlargo/medusa/app/internal/session"
 	"github.com/imlargo/medusa/app/internal/store"
+	"github.com/imlargo/medusa/app/internal/throttle"
 	"github.com/imlargo/medusa/app/internal/token"
 	"github.com/imlargo/medusa/app/internal/user"
 )
@@ -76,6 +77,10 @@ type Service struct {
 
 	// userCache holds the signed-in user Me answers with. nil without Redis.
 	userCache *redis.Cache[user.User]
+
+	// logins slows the sign-ins of an account after several failed. nil
+	// counts nothing.
+	logins *throttle.Throttle
 }
 
 // Option configures a Service.
@@ -86,6 +91,14 @@ type Option func(*Service)
 // does not serialize it.
 func WithUserCache(cache *redis.Cache[user.User]) Option {
 	return func(s *Service) { s.userCache = cache }
+}
+
+// WithLoginThrottle makes Login count the failed sign-ins of each account
+// and slow the next ones down, wherever they come from. The rate limiter
+// counts per client address, which passwords tried from many addresses stay
+// under.
+func WithLoginThrottle(logins *throttle.Throttle) Option {
+	return func(s *Service) { s.logins = logins }
 }
 
 // NewService signs access tokens with tokens, valid for accessTTL, and
@@ -148,7 +161,29 @@ func (s *Service) Register(ctx context.Context, email, plain string) (*Session, 
 
 // Login signs in the account with email and password, or answers
 // ErrInvalidCredentials.
+//
+// An account that failed several sign-ins in a row waits before the next
+// one, longer after each failure. A sign-in made during the wait gets the
+// same ErrInvalidCredentials, right password or not: the answer does not
+// say that the account is slowed, and no password is tried.
 func (s *Service) Login(ctx context.Context, email, plain string) (*Session, error) {
+	// Counted before the password is looked at, and under the email as it
+	// was typed whether it has an account or not.
+	counted := user.NormalizeEmail(email)
+	if s.logins != nil {
+		allowed, err := s.logins.Attempt(ctx, counted)
+		if err != nil {
+			return nil, err
+		}
+		if !allowed {
+			// The work of a comparison, as for an email with no account:
+			// the time the answer takes does not say that the account is
+			// waiting, or when the wait ends.
+			_, _, _ = s.passwords.Verify(plain, "")
+			return nil, ErrInvalidCredentials.WithCause(errSlowed)
+		}
+	}
+
 	found, err := s.users.GetByEmail(ctx, email)
 	if errors.Is(err, user.ErrNotFound) {
 		// Does the work of a comparison, so the time a sign-in takes does
@@ -206,8 +241,19 @@ func (s *Service) Login(ctx context.Context, email, plain string) (*Session, err
 	if err != nil {
 		return nil, err
 	}
+
+	if s.logins != nil {
+		// A count that is not forgotten slows the owner's next sign-in by
+		// mistake, and nothing else: it does not fail this one. The session
+		// exists by now, so a client that hung up does not stop it.
+		_ = s.logins.Succeeded(context.WithoutCancel(ctx), counted)
+	}
 	return signedIn, nil
 }
+
+// errSlowed is the cause, for the log, of a sign-in refused because its
+// account is waiting after too many failures.
+var errSlowed = errors.New("account: too many failed sign-ins, the account is waiting")
 
 // Refresh trades a refresh token for new tokens. The refresh token is
 // replaced and stops working. One that is unknown, expired or already used
@@ -298,6 +344,17 @@ func (s *Service) ResetPassword(ctx context.Context, resetToken, plain string) e
 		}
 		if err := s.sessions.RevokeUser(ctx, userID); err != nil {
 			return err
+		}
+		if s.logins != nil {
+			// The owner proved the address is theirs: the wait someone's
+			// guesses left on the account is not theirs to sit through.
+			owner, err := s.users.Get(ctx, userID)
+			if err != nil {
+				return err
+			}
+			if err := s.logins.Succeeded(ctx, owner.Email); err != nil {
+				return err
+			}
 		}
 		s.forgetUser(ctx, userID)
 		return s.store.Publish(ctx, EventPasswordChanged, PasswordChanged{UserID: userID})
@@ -439,13 +496,19 @@ func (s *Service) hash(ctx context.Context, plain string) (string, error) {
 }
 
 // PurgeExpiredSessions deletes the refresh tokens and the one-time tokens
-// whose time has passed. Both are already refused; this gives their space
-// back.
+// whose time has passed, and the counts of failed sign-ins nobody added to
+// for a day. All are already ignored; this gives their space back.
 func (s *Service) PurgeExpiredSessions(ctx context.Context) error {
 	if _, err := s.sessions.DeleteExpired(ctx); err != nil {
 		return err
 	}
-	_, err := s.oneTime.DeleteExpired(ctx)
+	if _, err := s.oneTime.DeleteExpired(ctx); err != nil {
+		return err
+	}
+	if s.logins == nil {
+		return nil
+	}
+	_, err := s.logins.DeleteStale(ctx)
 	return err
 }
 
