@@ -11,6 +11,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/gin-gonic/gin"
 	"github.com/imlargo/ratelimit"
 	ratelimitredis "github.com/imlargo/ratelimit/backends/redis"
 	ratelimitprom "github.com/imlargo/ratelimit/metrics/prometheus"
@@ -137,6 +138,10 @@ type Handlers struct {
 	Health  *health.Handler
 	Account *account.Handler
 	Events  *events.Handler
+
+	// RequireVerifiedEmail guards the routes that are only for accounts
+	// whose address is verified.
+	RequireVerifiedEmail gin.HandlerFunc
 }
 
 // Options selects which optional components to initialize. A component is only
@@ -486,6 +491,8 @@ func (c *Container) buildHandlers() *Handlers {
 		Health:  health.NewHandler(c.HealthService),
 		Account: account.NewHandler(c.Services.Account),
 		Events:  events.NewHandler(c.Events, c.EventsLifecycle, c.JWT, c.streamTickets(), c.Config.Auth.TokenExpiration),
+
+		RequireVerifiedEmail: requireVerifiedEmail(c.Services.Account),
 	}
 }
 

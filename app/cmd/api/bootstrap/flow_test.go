@@ -33,10 +33,13 @@ func TestAccountFlow(t *testing.T) {
 		t.Fatalf("install the job queue: %v", err)
 	}
 
+	var accounts *account.Service
 	router := newRouter(newTestContainer(t, func(c *Container) {
 		// No reuse grace: a second use of a refresh token is a stolen one.
 		service := account.NewService(store.New(pool), user.NewRepository(pool), session.NewRepository(pool), token.NewRepository(pool), c.JWT, time.Minute, time.Hour, 0)
 		c.Handlers.Account = account.NewHandler(service)
+		c.Handlers.RequireVerifiedEmail = requireVerifiedEmail(service)
+		accounts = service
 	}))
 
 	send := func(method, path, body, token string) (int, map[string]any) {
@@ -59,6 +62,14 @@ func TestAccountFlow(t *testing.T) {
 		t.Helper()
 		req := httptest.NewRequest(method, path, strings.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		return rec.Code
+	}
+	sendAs := func(method, path, token string) int {
+		t.Helper()
+		req := httptest.NewRequest(method, path, http.NoBody)
+		req.Header.Set("Authorization", "Bearer "+token)
 		rec := httptest.NewRecorder()
 		router.ServeHTTP(rec, req)
 		return rec.Code
@@ -103,6 +114,48 @@ func TestAccountFlow(t *testing.T) {
 	status, body = send(http.MethodGet, "/v1/auth/user", "", access)
 	if status != http.StatusOK || body["email"] != "ada@example.com" {
 		t.Errorf("me = %d %v, want 200 for ada@example.com", status, body)
+	}
+
+	// The address is not verified yet: the account reads, and does not write.
+	if body["email_verified_at"] != nil {
+		t.Errorf("me = %v, want no verification date on a new account", body)
+	}
+	userID, _ := body["id"].(float64)
+	const event = `{"event":"ping","data":{"n":1}}`
+	status, body = send(http.MethodPost, "/v1/events/publish", event, access)
+	if status != http.StatusForbidden || body["code"] != account.ErrEmailNotVerified.Code() {
+		t.Errorf("publish before the address is verified = %d %v, want 403 %s", status, body, account.ErrEmailNotVerified.Code())
+	}
+
+	// Asking for the link again is one job, however often it is asked.
+	for range 2 {
+		if status := sendAs(http.MethodPost, "/v1/auth/email/verification", access); status != http.StatusNoContent {
+			t.Errorf("send the verification again = %d, want 204", status)
+		}
+	}
+	if asked := queuetest.Enqueued[account.EmailVerificationJob](t, pool, account.KindEmailVerification.Name); len(asked) == 0 || len(asked) > 2 {
+		t.Errorf("enqueued %+v, want one verification job per interval", asked)
+	}
+
+	// The link's token, as the mail would carry it. It verifies the address
+	// with no session, once, and the same access token then writes.
+	_, verification, err := accounts.IssueEmailVerification(t.Context(), int64(userID))
+	if err != nil {
+		t.Fatalf("IssueEmailVerification() = %v", err)
+	}
+	if status := sendNoBody(http.MethodPost, "/v1/auth/email/verify", `{"token":"`+verification+`"}`); status != http.StatusNoContent {
+		t.Fatalf("verify the address = %d, want 204", status)
+	}
+	status, body = send(http.MethodPost, "/v1/auth/email/verify", `{"token":"`+verification+`"}`, "")
+	if status != http.StatusBadRequest || body["code"] != auth.ErrInvalidOneTimeToken.Code() {
+		t.Errorf("verify with a used link = %d %v, want 400 %s", status, body, auth.ErrInvalidOneTimeToken.Code())
+	}
+	status, body = send(http.MethodGet, "/v1/auth/user", "", access)
+	if status != http.StatusOK || body["email_verified_at"] == nil {
+		t.Errorf("me after the verification = %d %v, want a verification date", status, body)
+	}
+	if status, body = send(http.MethodPost, "/v1/events/publish", event, access); status != http.StatusCreated {
+		t.Errorf("publish with a verified address = %d %v, want 201", status, body)
 	}
 
 	// A refresh token is not an access token: it opens nothing by itself.

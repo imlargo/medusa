@@ -248,3 +248,77 @@ func TestNoResetLinkForAnAddressWithoutAnAccount(t *testing.T) {
 		t.Errorf("IssuePasswordReset() = %v, want user.ErrNotFound", err)
 	}
 }
+
+// Sending the verification again voids the link sent before, and an
+// account that is gone gets none.
+func TestANewVerificationLinkVoidsTheOneBefore(t *testing.T) {
+	t.Parallel()
+	svc, _ := newService(t)
+	ctx := t.Context()
+
+	registered, err := svc.Register(ctx, "ada@example.com", "correct horse")
+	if err != nil {
+		t.Fatalf("Register() = %v", err)
+	}
+	_, first, err := svc.IssueEmailVerification(ctx, registered.User.ID)
+	if err != nil {
+		t.Fatalf("IssueEmailVerification() = %v", err)
+	}
+	_, second, err := svc.IssueEmailVerification(ctx, registered.User.ID)
+	if err != nil {
+		t.Fatalf("second IssueEmailVerification() = %v", err)
+	}
+
+	if err := svc.VerifyEmail(ctx, first); !errors.Is(err, auth.ErrInvalidOneTimeToken) {
+		t.Errorf("VerifyEmail() with the older link = %v, want auth.ErrInvalidOneTimeToken", err)
+	}
+	if err := svc.VerifyEmail(ctx, second); err != nil {
+		t.Errorf("VerifyEmail() with the newer link = %v", err)
+	}
+
+	me, err := svc.Me(ctx, registered.User.ID)
+	if err != nil || !me.EmailVerified() {
+		t.Errorf("Me() = %+v, %v, want a verified address", me, err)
+	}
+	if _, _, err := svc.IssueEmailVerification(ctx, registered.User.ID); !errors.Is(err, account.ErrEmailAlreadyVerified) {
+		t.Errorf("IssueEmailVerification() for a verified address = %v, want ErrEmailAlreadyVerified", err)
+	}
+	if _, _, err := svc.IssueEmailVerification(ctx, registered.User.ID+1000); !errors.Is(err, user.ErrNotFound) {
+		t.Errorf("IssueEmailVerification() for nobody = %v, want user.ErrNotFound", err)
+	}
+}
+
+// The rule of the verified routes reads the signed-in user through the
+// cache. Verifying drops the cached copy, so the route opens at once, for
+// the access token the account already has.
+func TestVerifyingAnAddressForgetsTheCachedUser(t *testing.T) {
+	t.Parallel()
+	pool := pgtest.New(t, migrations.FS)
+	if err := queue.Install(t.Context(), pool); err != nil {
+		t.Fatalf("install the job queue: %v", err)
+	}
+	cache := redis.NewCache[user.User](redistest.New(t), slog.New(slog.DiscardHandler), redistest.Prefix(t), time.Minute)
+	svc := account.NewService(store.New(pool), user.NewRepository(pool), session.NewRepository(pool), token.NewRepository(pool), auth.MustNewJWT[int64](strings.Repeat("s", 32)), time.Minute, time.Hour, 0, account.WithUserCache(cache))
+	ctx := t.Context()
+
+	registered, err := svc.Register(ctx, "ada@example.com", "correct horse")
+	if err != nil {
+		t.Fatalf("Register() = %v", err)
+	}
+	userID := registered.User.ID
+
+	// Cached while it is not verified.
+	if err := svc.RequireVerifiedEmail(ctx, userID); !errors.Is(err, account.ErrEmailNotVerified) {
+		t.Fatalf("RequireVerifiedEmail() before the link is followed = %v, want ErrEmailNotVerified", err)
+	}
+	_, verification, err := svc.IssueEmailVerification(ctx, userID)
+	if err != nil {
+		t.Fatalf("IssueEmailVerification() = %v", err)
+	}
+	if err := svc.VerifyEmail(ctx, verification); err != nil {
+		t.Fatalf("VerifyEmail() = %v", err)
+	}
+	if err := svc.RequireVerifiedEmail(ctx, userID); err != nil {
+		t.Errorf("RequireVerifiedEmail() after the link is followed = %v, want nil: the cached copy was not dropped", err)
+	}
+}

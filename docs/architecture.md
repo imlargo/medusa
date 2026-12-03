@@ -198,6 +198,20 @@ The link works once, for 30 minutes. Known limits:
 
 The page at `FRONTEND_URL/reset-password` has to keep the token to itself: take it out of the address bar once read (`history.replaceState`), answer with `Referrer-Policy: no-referrer`, and load no third-party script. Turn click tracking off for this mail at the mail provider: a rewritten link hands the token to the provider.
 
+### A verified email address
+
+An account starts with an address nobody checked: `email_verified_at` is null in `GET /v1/auth/user`.
+
+1. The `account.verify_email` subscriber reacts to `account.registered` with a link to `FRONTEND_URL/verify-email#token=...`. The token is a one-time token like a reset's, with its own purpose (`email.verify`), so neither works as the other. It lasts 24 hours.
+2. The frontend's page sends the token to `POST /v1/auth/email/verify`. The route is public: the link is often opened on another device than the one that registered.
+3. `POST /v1/auth/email/verification` mails a new link to the signed-in account, at most one every five minutes, and nothing to an address that is already verified.
+
+A route that is only for verified accounts is registered on the `verified` group in `routes.go`, and answers 403 `account.email_not_verified` to the others. The address is looked up on each request, through the cache of the signed-in user when Redis is on, so a token signed before the verification works after it. `POST /v1/events/publish` is on that group.
+
+Accounts that existed before the column have no date: they verify through the resend route.
+
+Known limits: someone who registers an address that is not theirs can have the link mailed to it again every five minutes for as long as the account stays unverified, and the auth rate limit, which is per client address, does not stop that. A link opened a second time answers 400 although the address is verified: the frontend's page reads `email_verified_at` before it shows an error. Verifying an address does not sign out whoever registered it: sign-in with an identity provider (8.8) must not link to an account on the date alone.
+
 ## Tracing
 
 With `OTEL_EXPORTER_OTLP_ENDPOINT` set, each process exports OpenTelemetry traces to it; without it, nothing is traced. One trace follows a piece of work across processes:
@@ -250,7 +264,7 @@ flowchart LR
 
 **Events** (`postgres/events`, ADR 0006) ride on the same queue. Publishing enqueues one job in the writer's transaction; a worker turns it into one job per subscriber, each retried on its own.
 
-The example app publishes two events: `account.registered`, which the `account.welcome` subscriber reacts to with a welcome email, and `account.password_changed`, which `account.password_notice` reacts to with a notice to the owner. It enqueues one kind of job from a request, `account.password_reset`, and schedules one, `account.purge_sessions`.
+The example app publishes two events: `account.registered`, which the `account.welcome` subscriber reacts to with a welcome email and `account.verify_email` with the link that verifies the address, and `account.password_changed`, which `account.password_notice` reacts to with a notice to the owner. It enqueues two kinds of job from a request, `account.password_reset` and `account.email_verification`, and schedules one, `account.purge_sessions`.
 
 **Mail** (`mail`) is sent from those jobs. With `MAIL_URL` the sender is an SMTP server, over STARTTLS or TLS; without it each message is written to the log and nothing is sent. A send that fails is retried by the queue, unless the server refused the message for good (an SMTP 5xx reply), which fails the job at once. A message can be sent twice when a job runs twice. What a message says is a template in `app/internal/mails`: a text file with the subject and the plain body, an optional HTML file, and a layout around both. `mail.LoadTemplates` renders each one with the sample of its declaration when the process starts, so a broken template stops the start and fails a test instead of a send. In development `/dev/mail` shows each message with its sample.
 

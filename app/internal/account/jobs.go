@@ -25,6 +25,19 @@ type Registered struct {
 // EventRegistered.
 const SubscriberWelcome = "account.welcome"
 
+// SubscriberVerifyEmail is the name of the subscriber that reacts to
+// EventRegistered with the link that verifies the new account's address.
+const SubscriberVerifyEmail = "account.verify_email"
+
+// KindEmailVerification mails the verification link again, when the
+// account asks for it.
+var KindEmailVerification = queue.Kind[EmailVerificationJob]{Name: "account.email_verification", Timeout: time.Minute}
+
+// EmailVerificationJob is the payload of a KindEmailVerification job.
+type EmailVerificationJob struct {
+	UserID int64 `json:"user_id"`
+}
+
 // EventPasswordChanged is published when the password of an account is
 // replaced through a reset.
 const EventPasswordChanged = "account.password_changed"
@@ -107,6 +120,42 @@ func SendPasswordReset(service *Service, sender mail.Sender, templates *mail.Tem
 		// To the address the account has, not the one that was typed.
 		return send(ctx, sender, account.Email, msg, err)
 	}
+}
+
+// VerifyNewAccount reacts to a new account with the link that verifies its
+// address, to a page at verifyURL.
+func VerifyNewAccount(service *Service, sender mail.Sender, templates *mail.Templates, verifyURL string) func(ctx context.Context, event events.Event[Registered]) error {
+	return func(ctx context.Context, event events.Event[Registered]) error {
+		return sendEmailVerification(ctx, service, sender, templates, verifyURL, event.Data.UserID)
+	}
+}
+
+// SendEmailVerification handles KindEmailVerification jobs.
+func SendEmailVerification(service *Service, sender mail.Sender, templates *mail.Templates, verifyURL string) func(ctx context.Context, job EmailVerificationJob) error {
+	return func(ctx context.Context, job EmailVerificationJob) error {
+		return sendEmailVerification(ctx, service, sender, templates, verifyURL, job.UserID)
+	}
+}
+
+// sendEmailVerification mails a new verification link to the account, and
+// does nothing for one that is gone or already verified. A run that is
+// repeated mails a new link and voids the one before.
+func sendEmailVerification(ctx context.Context, service *Service, sender mail.Sender, templates *mail.Templates, verifyURL string, userID int64) error {
+	account, token, err := service.IssueEmailVerification(ctx, userID)
+	if errors.Is(err, user.ErrNotFound) || errors.Is(err, ErrEmailAlreadyVerified) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+
+	msg, err := mails.VerifyEmail.Render(templates, mails.VerifyEmailData{
+		Email: account.Email,
+		// In the fragment, like the link of a reset.
+		Link:  verifyURL + "#token=" + token,
+		Hours: int(EmailVerificationTTL.Hours()),
+	})
+	return send(ctx, sender, account.Email, msg, err)
 }
 
 // PasswordNotice reacts to a changed password with a mail to the owner of

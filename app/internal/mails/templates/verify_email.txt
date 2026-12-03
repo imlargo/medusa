@@ -1,0 +1,8 @@
+{{define "subject"}}Verify your email address{{end}}
+Open this link to confirm that {{.Email}} is your address:
+
+{{.Link}}
+
+The link works once, for {{.Hours}} hours.
+
+If you did not create an account, ignore this message.
