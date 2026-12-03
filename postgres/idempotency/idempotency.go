@@ -23,6 +23,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/imlargo/medusa/postgres"
+	"github.com/imlargo/medusa/postgres/internal/install"
 )
 
 //go:embed schema.sql
@@ -34,14 +35,7 @@ const installLock = "medusa_idempotency_install"
 // Install creates the keys table. Every statement is idempotent: run it on
 // every deploy, in the migration step.
 func Install(ctx context.Context, conn postgres.Conn) error {
-	err := pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", installLock); err != nil {
-			return err
-		}
-		_, err := tx.Exec(ctx, schema)
-		return err
-	})
-	if err != nil {
+	if err := install.Run(ctx, conn, installLock, schema, install.LockTimeout); err != nil {
 		return fmt.Errorf("idempotency: install schema: %w", err)
 	}
 	return nil

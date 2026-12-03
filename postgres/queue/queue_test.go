@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/imlargo/medusa/postgres"
+	"github.com/imlargo/medusa/postgres/internal/install"
 	"github.com/imlargo/medusa/postgres/pgtest"
 )
 
@@ -99,6 +100,81 @@ func TestInstallIsIdempotent(t *testing.T) {
 
 	if err := Install(t.Context(), pool); err != nil {
 		t.Errorf("second Install() = %v, want nil", err)
+	}
+}
+
+// Install changes the table under a lock every claim would wait behind. It
+// gives up, with nothing changed, when a transaction holds the table for
+// longer than its timeout.
+func TestInstallGivesUpBehindATransactionThatHoldsTheTable(t *testing.T) {
+	t.Parallel()
+	c, pool := newClient(t)
+	ctx := t.Context()
+
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	// A report that reads the table, and is still open.
+	if _, err := tx.Exec(ctx, "SELECT count(*) FROM medusa_jobs"); err != nil {
+		t.Fatal(err)
+	}
+
+	began := time.Now()
+	err = install.Run(ctx, pool, installLock, schema, 200*time.Millisecond)
+	if !errors.Is(err, install.ErrBusy) {
+		t.Fatalf("install behind an open transaction = %v, want ErrBusy", err)
+	}
+	if took := time.Since(began); took > 5*time.Second {
+		t.Errorf("the installation gave up after %s, want about its timeout", took)
+	}
+
+	// Meanwhile the queue was not held up for longer than that, and works.
+	if _, _, err := c.Enqueue(ctx, "report", struct{}{}); err != nil {
+		t.Errorf("Enqueue() after the installation gave up = %v", err)
+	}
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := Install(ctx, pool); err != nil {
+		t.Errorf("Install() once the transaction ended = %v", err)
+	}
+}
+
+// A worker of this version on a table Install did not bring up to date
+// refuses to start, once and with what to do, instead of failing every
+// claim.
+func TestAWorkerRefusesToStartOnATableThatIsOutdated(t *testing.T) {
+	t.Parallel()
+
+	for name, outdate := range map[string]string{
+		"a column is missing":  "ALTER TABLE medusa_jobs DROP COLUMN admitted",
+		"the table is missing": "DROP TABLE medusa_jobs",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			c, pool := newClient(t)
+			if _, err := pool.Exec(t.Context(), outdate); err != nil {
+				t.Fatal(err)
+			}
+
+			w := c.Worker(slog.New(slog.DiscardHandler), Queues{DefaultQueue: 1})
+			if err := w.Start(t.Context()); !errors.Is(err, ErrSchemaOutdated) {
+				t.Fatalf("Start() = %v, want ErrSchemaOutdated", err)
+			}
+			if err := w.Stop(t.Context()); err != nil {
+				t.Errorf("Stop() of a worker that did not start = %v", err)
+			}
+
+			// Install is what brings it up to date.
+			if err := Install(t.Context(), pool); err != nil {
+				t.Fatal(err)
+			}
+			if err := c.checkSchema(t.Context()); err != nil {
+				t.Errorf("the schema after Install = %v, want it current", err)
+			}
+		})
 	}
 }
 

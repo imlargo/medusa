@@ -441,7 +441,13 @@ func (w *Worker) Periodic(kind string, every time.Duration, payload any, opts ..
 
 // Start claims and runs jobs until Stop is called or ctx is canceled, and
 // returns once the running jobs have finished or been released.
+//
+// It returns [ErrSchemaOutdated] at once when the table of the jobs is
+// missing or older than this version: [Install] has to run first.
 func (w *Worker) Start(ctx context.Context) error {
+	if err := w.client.checkSchema(ctx); err != nil {
+		return err
+	}
 	if !w.started.CompareAndSwap(false, true) {
 		return errors.New("queue: the worker was already started")
 	}
