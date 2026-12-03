@@ -1,6 +1,6 @@
 // Package identity keeps which accounts at identity providers sign in to
 // which user. It owns the identities table and decides nothing about who
-// may link what: that is the account feature's.
+// may link what: that is a rule of whoever signs users in.
 package identity
 
 import "time"

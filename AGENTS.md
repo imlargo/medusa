@@ -408,6 +408,7 @@ Every module (the core and each battery) is versioned and released on its own, w
 2. To release, a PR renames `[Unreleased]` to the version with the date and adds a new empty `[Unreleased]` above it, then merges.
 3. Check that `main`'s head is that merge commit (a tag on the wrong commit is permanent: the Go proxy caches it, and the only fix is a `retract` and a new version). Then tag it with an annotated tag: `v0.2.0` for the core, `<battery>/v0.2.0` for a battery. Push the tags one at a time: GitHub starts no workflow for a push of more than three tags. `release.yml` creates the GitHub release from the changelog section and publishes the version to the Go proxy.
 4. The core goes first. A battery that requires the core (`auth`) then gets a PR raising its `require` to the new core version, and is tagged after that PR merges.
+5. The command, `cmd/medusa` (tag `cmd/medusa/v0.2.0`), goes last: it is tagged after the batteries its templates import, and the versions it tells an application to `go get` (`nextSteps` in `cmd/medusa/internal/authgen`) are ones that exist.
 
 `main` only takes merges from PRs whose `ci` check passed.
 

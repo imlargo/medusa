@@ -58,14 +58,14 @@ Each is its own module, with its own dependencies and versions. Choosing one is 
 
 ## The `medusa` command
 
-A battery never imports another, so `auth` defines the stores it needs and the application implements them on its database. `medusa gen auth` writes that code into an application: the tables, sqlc queries and repositories of refresh tokens, one-time tokens and sign-in provider identities, as three features under `internal/`.
+A battery never imports another, so `auth` defines the stores it needs and the application implements them on its database. `medusa gen auth` writes that code into an application: the tables, sqlc queries and repositories of refresh tokens, of one-time tokens (the tokens of a password reset or an email verification) and of sign-in provider identities, as three features under `internal/`. The users table and what the application does with the stores stay its own.
 
 ```sh
 go install github.com/imlargo/medusa/cmd/medusa@latest
 medusa gen auth          # in the application's module, or with -dir
 ```
 
-It only creates files. One the application already has is left as it is, so running it again is safe. It prints what is left to do by hand: the blocks of `sqlc.yaml`, the migration history and the wiring.
+It only creates files. One the application already has is left as it is, so running it again is safe. It prints what is left to do by hand: the modules to `go get` (`auth` v0.6.0 or later), the blocks of `sqlc.yaml`, the migration history, the wiring and the calls the application makes.
 
 ## Example
 
@@ -109,7 +109,7 @@ The repository holds several modules, tied together by a committed `go.work`:
 - `cmd/medusa/` is the `medusa` command, `github.com/imlargo/medusa/cmd/medusa`.
 - [`app/`](app/README.md) is an API built on them, `github.com/imlargo/medusa/app`. It is a working application and the starting point for new ones.
 
-From the root, `go test ./... ./api/... ./auth/... ./auth/oidc/... ./env/... ./mail/... ./postgres/... ./redis/... ./storage/... ./tracing/... ./app/...` checks every module against this checkout. `./...` alone stops at the nested modules.
+From the root, `go test ./... ./api/... ./auth/... ./auth/oidc/... ./cmd/medusa/... ./env/... ./mail/... ./postgres/... ./redis/... ./storage/... ./tracing/... ./app/...` checks every module against this checkout. `./...` alone stops at the nested modules.
 
 Where new code goes, step-by-step recipes and the repo rules are in [AGENTS.md](AGENTS.md). Project status is in [context.md](context.md).
 

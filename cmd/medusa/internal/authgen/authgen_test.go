@@ -3,6 +3,8 @@ package authgen
 import (
 	"bytes"
 	"flag"
+	"go/parser"
+	"go/token"
 	"io/fs"
 	"os"
 	"path"
@@ -166,6 +168,11 @@ func TestGenerateWritesTheAuthStorageIntoTheApplicationsModule(t *testing.T) {
 		if bytes.Contains(content, []byte(templatePackages)) {
 			t.Errorf("%s still imports the example app (%s)", name, templatePackages)
 		}
+		if strings.HasSuffix(name, ".go") {
+			if _, err := parser.ParseFile(token.NewFileSet(), name, content, parser.AllErrors); err != nil {
+				t.Errorf("%s does not parse: %v", name, err)
+			}
+		}
 		if strings.HasSuffix(name, templateSuffix) || strings.HasSuffix(name, "_test.go") {
 			t.Errorf("Generate() wrote %s, want neither a template nor a test", name)
 		}
@@ -299,5 +306,106 @@ func TestGenerateNeedsTheApplicationsModule(t *testing.T) {
 	}
 	if _, err := Generate(Options{Dir: dir, Now: generatedAt}); err == nil {
 		t.Error("Generate() with a go.mod that names no module = nil, want an error")
+	}
+}
+
+// goose refuses a migration older than one it applied. An application can
+// have one dated after now, written by hand or on a clock that was wrong:
+// the generated ones follow it.
+func TestGenerateStampsAfterTheApplicationsNewestMigration(t *testing.T) {
+	t.Parallel()
+	dir := newApp(t)
+	ahead := generatedAt.Add(6 * time.Hour)
+	existing := filepath.Join(dir, "internal", "user", "migrations")
+	if err := os.MkdirAll(existing, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"00001_create_users.sql", ahead.Format(versionLayout) + "_add_users_pending_email.sql"} {
+		if err := os.WriteFile(filepath.Join(existing, name), []byte("-- +goose Up\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A dependency's migrations are not the application's.
+	vendored := filepath.Join(dir, "vendor", "example.com", "lib", "migrations")
+	if err := os.MkdirAll(vendored, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(vendored, "20990101000000_far.sql"), []byte("-- +goose Up\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	result := generate(t, dir, generatedAt)
+	next := ahead.Add(time.Second)
+	count := 0
+	for _, name := range result.Written {
+		if path.Base(path.Dir(name)) != migrationsDir {
+			continue
+		}
+		count++
+		version, _, _ := strings.Cut(path.Base(name), "_")
+		if version != next.Format(versionLayout) {
+			t.Errorf("Generate() wrote the migration %s, want version %s: one second after the one before, starting after the application's newest", name, next.Format(versionLayout))
+		}
+		next = next.Add(time.Second)
+	}
+	if count == 0 {
+		t.Fatal("Generate() wrote no migration")
+	}
+}
+
+// The example app is an application too: generating into a module with its
+// path changes nothing in the files.
+func TestGenerateIntoTheExampleAppsModuleWritesItsFiles(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	module := strings.TrimSuffix(templatePackages, "/")
+	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module "+module+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	generate(t, dir, generatedAt)
+
+	const file = "internal/session/repository.go"
+	got, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(file)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := templates.ReadFile(path.Join(templateRoot, file+templateSuffix))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, want) {
+		t.Errorf("%s generated into %s differs from its template", file, module)
+	}
+}
+
+func TestModulePathReadsEveryFormOfTheDirective(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name, goMod, want string
+	}{
+		{"bare", "module example.com/shop\n\ngo 1.27.0\n", "example.com/shop"},
+		{"a comment after it", "module example.com/shop // the shop\n", "example.com/shop"},
+		{"comments before it", "// Deprecated: no\n\nmodule example.com/shop\n", "example.com/shop"},
+		{"quoted", "module \"example.com/shop\"\n", "example.com/shop"},
+		{"backquoted", "module `example.com/shop`\n", "example.com/shop"},
+		{"a major version", "module example.com/shop/v2\n", "example.com/shop/v2"},
+		{"a block", "module (\n\texample.com/shop\n)\n", "example.com/shop"},
+		{"replace lines that name modules", "go 1.27.0\n\nreplace example.com/other => ../other\n\nmodule example.com/shop\n", "example.com/shop"},
+		{"no module", "go 1.27.0\n", ""},
+		{"an empty block", "module (\n)\n", ""},
+		{"a quote that does not end", "module \"example.com/shop\n", ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			goMod := filepath.Join(t.TempDir(), "go.mod")
+			if err := os.WriteFile(goMod, []byte(tt.goMod), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			got, err := modulePath(goMod)
+			if got != tt.want || (err == nil) != (tt.want != "") {
+				t.Errorf("modulePath() = %q, %v, want %q", got, err, tt.want)
+			}
+		})
 	}
 }

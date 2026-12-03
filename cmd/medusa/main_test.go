@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -29,15 +30,35 @@ func TestGenAuthWritesIntoTheDirectoryItIsGiven(t *testing.T) {
 
 func TestRunRefusesWhatItDoesNotKnow(t *testing.T) {
 	t.Parallel()
-	for _, args := range [][]string{{"gen"}, {"gen", "users"}, {"new"}, {"gen", "auth", "extra"}} {
+	for _, args := range [][]string{{"gen"}, {"gen", "users"}, {"new"}, {"gen", "auth", "extra"}, {"gen", "auth", "-force"}} {
 		var out strings.Builder
-		if err := run(args, &out, time.Now()); err == nil {
-			t.Errorf("run(%q) = nil, want an error", args)
+		err := run(args, &out, time.Now())
+		var wrong usageError
+		if !errors.As(err, &wrong) {
+			t.Errorf("run(%q) = %v, want a usage error", args, err)
+		}
+		if out.Len() != 0 {
+			t.Errorf("run(%q) wrote %q, want the error returned and nothing printed", args, out.String())
 		}
 	}
 
 	var out strings.Builder
 	if err := run(nil, &out, time.Now()); err != nil || !strings.Contains(out.String(), "medusa gen auth") {
 		t.Errorf("run() with no command = %v, %q, want the usage", err, out.String())
+	}
+}
+
+func TestGenAuthPrintsItsFlagsWhenAsked(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	var out strings.Builder
+	if err := run([]string{"gen", "auth", "-h", "-dir", dir}, &out, time.Now()); err != nil {
+		t.Fatalf("run(gen auth -h) = %v, want nil: the help was asked for", err)
+	}
+	if !strings.Contains(out.String(), "-dir path") {
+		t.Errorf("gen auth -h printed %q, want its flags", out.String())
+	}
+	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
+		t.Errorf("gen auth -h wrote %v, %v, want nothing", entries, err)
 	}
 }

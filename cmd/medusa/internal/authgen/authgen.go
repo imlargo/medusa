@@ -9,7 +9,6 @@
 package authgen
 
 import (
-	"bufio"
 	"bytes"
 	"cmp"
 	"embed"
@@ -54,9 +53,10 @@ type Options struct {
 	// Dir is the application's module: the directory of its go.mod.
 	Dir string
 
-	// Now stamps the migrations that are created. They sort after every
-	// migration the application already has, which is what lets an
-	// application that is already deployed apply them.
+	// Now stamps the migrations that are created, unless the application
+	// has a migration dated later: then they follow that one. Either way
+	// they sort after every migration the application already has, which
+	// is what lets an application that is already deployed apply them.
 	Now time.Time
 }
 
@@ -91,7 +91,16 @@ func Generate(opts Options) (Result, error) {
 		return Result{}, err
 	}
 
-	stamp := opts.Now.UTC()
+	stamp := opts.Now.UTC().Truncate(time.Second)
+	latest, err := latestMigration(opts.Dir)
+	if err != nil {
+		return Result{}, err
+	}
+	if !latest.Before(stamp) {
+		// A migration dated in the future, by hand or by a clock that was
+		// wrong: goose refuses a migration older than one it applied.
+		stamp = latest.Add(time.Second)
+	}
 	for _, file := range files {
 		content, err := templates.ReadFile(path.Join(templateRoot, file.template))
 		if err != nil {
@@ -187,6 +196,37 @@ func templateFiles() ([]templateFile, error) {
 	return files, nil
 }
 
+// latestMigration returns the time of the newest migration under root that
+// is named by a timestamp, in any directory called migrations. The zero
+// time when there is none.
+func latestMigration(root string) (time.Time, error) {
+	var latest time.Time
+	err := filepath.WalkDir(root, func(name string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if entry.IsDir() {
+			// Not the application's own: dependencies and version control.
+			if base := entry.Name(); name != root && (strings.HasPrefix(base, ".") || base == "vendor" || base == "node_modules") {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if filepath.Base(filepath.Dir(name)) != migrationsDir || filepath.Ext(name) != ".sql" {
+			return nil
+		}
+		version, _, _ := strings.Cut(entry.Name(), "_")
+		if written, err := time.Parse(versionLayout, version); err == nil && written.After(latest) {
+			latest = written
+		}
+		return nil
+	})
+	if err != nil {
+		return time.Time{}, fmt.Errorf("look for the application's migrations: %w", err)
+	}
+	return latest, nil
+}
+
 // findMigration returns the migration called name in dir, whatever its
 // version: an application has it under the time it was generated at. Empty
 // when there is none.
@@ -217,7 +257,7 @@ const (
 // writeNew creates the file with content, or says what was already there.
 // It never writes over a file.
 func writeNew(name string, content []byte) (outcome, error) {
-	if err := os.MkdirAll(filepath.Dir(name), 0o750); err != nil {
+	if err := os.MkdirAll(filepath.Dir(name), 0o755); err != nil { //nolint:gosec // G301: source directories, readable like the rest of the repository
 		return 0, fmt.Errorf("create the directory of %s: %w", name, err)
 	}
 
@@ -225,11 +265,10 @@ func writeNew(name string, content []byte) (outcome, error) {
 	// written over either.
 	file, err := os.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644) //nolint:gosec // G302, G304: a source file, readable like the rest of the repository, at a path built from the templates
 	if errors.Is(err, fs.ErrExist) {
+		// Something is there. Whatever it is, a directory or a link to
+		// nowhere included, it is the application's and stays.
 		existing, readErr := os.ReadFile(name) //nolint:gosec // G304: the same path
-		if readErr != nil {
-			return 0, fmt.Errorf("read %s: %w", name, readErr)
-		}
-		if bytes.Equal(existing, content) {
+		if readErr == nil && bytes.Equal(existing, content) {
 			return unchanged, nil
 		}
 		return kept, nil
@@ -238,11 +277,14 @@ func writeNew(name string, content []byte) (outcome, error) {
 		return 0, fmt.Errorf("create %s: %w", name, err)
 	}
 
-	if _, err := file.Write(content); err != nil {
-		_ = file.Close()
-		return 0, fmt.Errorf("write %s: %w", name, err)
+	_, err = file.Write(content)
+	if closeErr := file.Close(); err == nil {
+		err = closeErr
 	}
-	if err := file.Close(); err != nil {
+	if err != nil {
+		// Not left half written: the next run would take it for a file
+		// the application changed, and keep it.
+		_ = os.Remove(name)
 		return 0, fmt.Errorf("write %s: %w", name, err)
 	}
 	return written, nil
@@ -250,28 +292,50 @@ func writeNew(name string, content []byte) (outcome, error) {
 
 // modulePath reads the module path of a go.mod.
 func modulePath(goMod string) (string, error) {
-	file, err := os.Open(goMod) //nolint:gosec // G304: the go.mod of the directory the user named
+	content, err := os.ReadFile(goMod) //nolint:gosec // G304: the go.mod of the directory the user named
 	if errors.Is(err, fs.ErrNotExist) {
 		return "", fmt.Errorf("%s does not exist: run this in the application's module, or name it with -dir", goMod)
 	}
 	if err != nil {
 		return "", fmt.Errorf("read the application's go.mod: %w", err)
 	}
-	defer func() { _ = file.Close() }()
 
-	lines := bufio.NewScanner(file)
-	for lines.Scan() {
-		fields := strings.Fields(lines.Text())
-		if len(fields) >= 2 && fields[0] == "module" {
-			if module := strings.Trim(fields[1], `"`); module != "" {
-				return module, nil
-			}
+	// The directive is "module path", or "module (" with the path on a
+	// line of its own. The path may be quoted.
+	inBlock := false
+	for line := range strings.Lines(string(content)) {
+		line, _, _ = strings.Cut(line, "//")
+		fields := strings.Fields(line)
+		switch {
+		case len(fields) == 0:
+			continue
+		case inBlock:
+			return unquoteModule(goMod, fields[0])
+		case fields[0] != "module":
+			continue
+		case len(fields) >= 2 && fields[1] == "(":
+			inBlock = true
+		case len(fields) >= 2:
+			return unquoteModule(goMod, fields[1])
 		}
 	}
-	if err := lines.Err(); err != nil {
-		return "", fmt.Errorf("read the application's go.mod: %w", err)
-	}
 	return "", fmt.Errorf("%s names no module", goMod)
+}
+
+// unquoteModule returns a module path as go.mod writes it, bare or quoted.
+func unquoteModule(goMod, written string) (string, error) {
+	module := written
+	if strings.HasPrefix(written, `"`) || strings.HasPrefix(written, "`") {
+		unquoted, err := strconv.Unquote(written)
+		if err != nil {
+			return "", fmt.Errorf("%s names its module as %s, which is not a path", goMod, written)
+		}
+		module = unquoted
+	}
+	if module == "" || strings.ContainsAny(module, "()\"` \t") {
+		return "", fmt.Errorf("%s names its module as %s, which is not a path", goMod, written)
+	}
+	return module, nil
 }
 
 // Report writes what the run did, and what is left for a person to do.
@@ -296,16 +360,30 @@ func (r Result) Report(out io.Writer) error {
 // nextSteps is what the generator leaves to the application: the files
 // that belong to it alone.
 const nextSteps = `
-The stores need a users table with a bigint id, owned by the feature in
-internal/user. What is left to do by hand:
+What is left to do by hand:
 
-1. Add the features to the migration history, where the application merges
-   its migrations:
+1. The modules the files import, if the application does not have them:
+
+       go get github.com/imlargo/medusa/auth@v0.6.0 github.com/imlargo/medusa/postgres@v0.8.0
+
+   or later ones. The queries are for sqlc 1.30 with pgx v5.
+
+2. The tables reference users(id), a bigint, owned by the feature in
+   internal/user. Email verification also needs a column of that table
+   for when the address was verified: the generator writes the tokens,
+   not the users.
+
+3. Add the features to the migration history, where the application
+   merges its migrations (postgres.MustMergeMigrations):
 
        session.Migrations, token.Migrations, identity.Migrations,
 
-2. Add a block per feature to sqlc.yaml, each with the users' migrations
-   in its schema, since its table references them:
+   If the application lints new migrations with squawk, the two oldest of
+   session are from before it did, and need an ignore.
+
+4. Add a block per feature under "sql:" in sqlc.yaml (version: "2"), each
+   with the users' migrations in its schema, since its table references
+   them:
 
        - engine: postgresql
          schema:
@@ -320,17 +398,26 @@ internal/user. What is left to do by hand:
 
    and the same for internal/token and internal/identity.
 
-3. Generate the queries (sqlc generate) and apply the migrations.
+5. Generate the queries (sqlc generate) and apply the migrations.
 
-4. Build the stores on the pool and hand them to the auth battery:
+6. Build the stores on the pool and hand them to the auth battery:
 
        session.NewRepository(pool)   // auth.RefreshStore, for auth.NewRefresher
        token.NewRepository(pool)     // auth.OneTimeTokenStore, for auth.NewOneTimeTokens
        identity.NewRepository(pool)  // who a provider account signs in to
 
-   Where a password is reset, also call identity.Repository.DeleteOfUser in
-   the same transaction: whoever knew the old password may have linked a
-   provider account of their own.
+7. Call from the application what the stores only offer:
+
+   - session.WithUserAgent on the context of a sign-in, for the list of
+     a user's sessions to say which device each is.
+   - session.Repository.DeleteExpired and token.Repository.DeleteExpired
+     from a daily job: nothing else removes what expired.
+   - Where a password is reset, session.Repository.RevokeUser and
+     identity.Repository.DeleteOfUser in the same transaction: whoever
+     knew the old password may hold a session or have linked a provider
+     account of their own.
+
+The example application does all of it: github.com/imlargo/medusa, in app/.
 
 The files are the application's from here: change them as it needs. Running
 this again creates only what is missing and never writes over a file.
