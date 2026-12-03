@@ -340,7 +340,7 @@ func TestGenerateStampsAfterTheApplicationsNewestMigration(t *testing.T) {
 	if err := os.Mkdir(locked, 0o000); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = os.Chmod(locked, 0o700) }) //nolint:gosec // G302: a directory, made removable again
+	t.Cleanup(func() { _ = os.Chmod(locked, 0o700) })
 
 	result := generate(t, dir, generatedAt)
 	next := ahead.Add(time.Second)
