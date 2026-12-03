@@ -35,11 +35,6 @@ services:
     ports:
       - "127.0.0.1:1025:1025" # SMTP
       - "127.0.0.1:8025:8025" # web
-    healthcheck:
-      test: ["CMD", "/mailpit", "readyz"]
-      interval: 2s
-      timeout: 3s
-      retries: 30
 
   # Receives traces over OTLP/HTTP. Read them at http://localhost:16686.
   jaeger:
