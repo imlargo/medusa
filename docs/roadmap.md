@@ -178,7 +178,7 @@ Small items that unblock the rest or close a risk in the code today.
 | 7.2 | **Test fakes**: `mailtest`, `queuetest` (`Enqueued`, `RunNext`) and a fake transport for `httpclient`. Done, unreleased, with `eventstest` (`Published`, `Dispatch`) added: the app's own test SQL was for events | M | P0 | #89 |
 | 7.3 | **Defaults per job kind**: attempts and timeout declared once, used by every enqueue. Done (ADR 0009), unreleased: a kind is a `queue.Kind[T]`, which also carries its queue and checks the payload's type | S | P0 | #90 |
 | 7.4 | **Stream tickets**: a single-use ticket for SSE and websockets instead of `access_token` in the URL | S | P0 | #91 |
-| 7.5 | **SSRF guard** in `httpclient`, checked in the dialer after DNS resolution | S | P1 | #92 |
+| 7.5 | **SSRF guard** in `httpclient`, checked in the dialer after DNS resolution. Done, unreleased: `WithSSRFGuard`, `AllowNetworks`, `DenyNetworks`, `GuardedTransport`, `ErrAddressNotAllowed` | S | P1 | #92 |
 | 7.6 | **OpenAPI diff in CI**: a breaking change to the contract fails the PR unless it is accepted | S | P0 | #93 |
 | 7.7 | **Migration lint** (squawk) and an expand and contract recipe | S | P1 | #94 |
 | 7.8 | **Compose for development**: Postgres, Redis, Mailpit and Jaeger with `make up` | S | P0 | #95 |

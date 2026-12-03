@@ -52,7 +52,7 @@ Core:
 | `metrics` | `NewHTTP(registry)`: Prometheus request metrics; `NewJobs(registry, stats)`: job wait, duration, outcomes and queue depth |
 | `flags` | Feature flags: `New(loader)`, `Enabled(ctx, name, key)`, on for everyone, a stable percentage or a list of keys; refreshed in the background, last values kept if the loader fails |
 | `webhook` | Standard Webhooks: `NewSigner` (`Headers`, `NewRequest`), `NewVerifier` (`Verify`, secrets for rotation, tolerance); `HMAC` for a provider's own header scheme |
-| `httpclient` | `New(opts...)`, `Do`, `JSON`: outbound calls with a timeout, a body cap, safe retries, the request ID sent along; `StatusError`, `ErrUnavailable` |
+| `httpclient` | `New(opts...)`, `Do`, `JSON`: outbound calls with a timeout, a body cap, safe retries, the request ID sent along; `StatusError`, `ErrUnavailable`; `WithSSRFGuard(AllowNetworks(...), DenyNetworks(...))` and `GuardedTransport` for URLs someone else chose (`ErrAddressNotAllowed`) |
 | `httpclient/httpclienttest` | `New(t)`: a transport for tests that answers by method and path (`Respond`) and keeps the requests (`Requests`); a call nothing was set for fails the test |
 
 Batteries:
@@ -267,7 +267,7 @@ A flag that is not defined is off, and so is every flag when the store has never
 
 The route is public and outside `auth.Middleware`: the signature is the credential. Never process a webhook inline in its handler: the provider times out and redelivers, and a failure loses the event.
 
-To send one: `signer.NewRequest(ctx, url, id, body)` and an `httpclient.Client`, from a job, with the same `id` on every retry.
+To send one: `signer.NewRequest(ctx, url, id, body)` and an `httpclient.Client` built with `WithSSRFGuard()` and `WithNoRedirects()` (the URL is the receiver's choice), from a job, with the same `id` on every retry. A URL the guard refuses (`httpclient.ErrAddressNotAllowed`) is returned wrapped in `queue.Permanent`.
 
 ### Cache a value, or tell every replica something
 
@@ -350,7 +350,7 @@ Every module (the core and each battery) is versioned and released on its own, w
 - Only a table's owner writes it. A feature never imports another feature's `internal/db`, which the compiler refuses, and never writes its tables in its own queries, which CI refuses.
 - Never send `err.Error()` to a client. Declare an error for the case, or let it become `server.internal`.
 - Features depend on each other in one direction (`account` imports `user`). When two features need each other, the shared part is a third feature, or one publishes an event the other subscribes to. Writes across features share a `store.WithTx`.
-- Calls to other services go through `httpclient`, one client per service, never `http.DefaultClient`: it has no timeout. A client that sends requests to URLs someone else chose (a presigned upload, a callback) is built with `httpclient.WithNoRedirects()`. A dependency's rejection (`*httpclient.StatusError`) is handled where it is made or it becomes a 500; never forward a dependency's status or body to a client. In tests the client gets an `httpclienttest.New(t)` as its transport (`httpclient.WithTransport`): no test calls a real service.
+- Calls to other services go through `httpclient`, one client per service, never `http.DefaultClient`: it has no timeout. A client that sends requests to URLs someone else chose (a presigned upload, a callback, a webhook endpoint) is built with `httpclient.WithSSRFGuard()`, and with `httpclient.WithNoRedirects()` unless it has to follow them (a file to fetch). The guard refuses any address that is not public, checked after the name is resolved; list an internal service or a local object store with `httpclient.AllowNetworks`, and the deployment's own public ranges with `httpclient.DenyNetworks`. Its `httpclient.ErrAddressNotAllowed` is handled where the request is made or becomes a 500; in a job, return it wrapped in `queue.Permanent`: no retry changes it. A dependency's rejection (`*httpclient.StatusError`) is handled where it is made or it becomes a 500; never forward a dependency's status or body to a client. In tests the client gets an `httpclienttest.New(t)` as its transport (`httpclient.WithTransport`), in place of the guard: no test calls a real service.
 - Every goroutine has an owner that stops and waits for it: a `job`, a `lifecycle.Server`, or a function that waits before returning.
 - A job is enqueued, and an event published, in the transaction of the write that causes it (`store.Enqueue` and `store.Publish` with the `ctx` of `store.WithTx`), never after the commit: a crash in between would lose it. Handlers and subscribers are safe to run twice.
 - Split a package by feature before it reaches about 50 files.
