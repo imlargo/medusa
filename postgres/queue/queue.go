@@ -19,6 +19,11 @@
 //	queue.Register(worker, "orders.send_receipt", receipts.Send)
 //	// run it with lifecycle, next to or instead of the HTTP server
 //
+// A [Kind] declares a kind once, with the type of its payload, its attempts,
+// its queue and its timeout, and is what an application enqueues and
+// registers through. The functions that take the kind as a string are the
+// layer under it.
+//
 // # What a job is promised
 //
 // At least once. A claim is a lease with a token: the worker renews it while
@@ -42,13 +47,11 @@
 package queue
 
 import (
-	"cmp"
 	"context"
 	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"reflect"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -141,9 +144,8 @@ type enqueueOptions struct {
 // EnqueueOption shapes one job.
 type EnqueueOption func(*enqueueOptions)
 
-// In sends the job to a queue other than its kind's (see [Defaulter]), which
-// is [DefaultQueue] unless declared. Queues separate work that must not wait
-// behind other work, each with its own concurrency.
+// In sends the job to a queue other than [DefaultQueue]. Queues separate
+// work that must not wait behind other work, each with its own concurrency.
 func In(queue string) EnqueueOption {
 	return func(o *enqueueOptions) { o.queue = queue }
 }
@@ -158,9 +160,9 @@ func Priority(priority int) EnqueueOption {
 // for work that must never repeat: it then fails, instead of running again,
 // even when the worker dies in the middle of it.
 //
-// A kind that must never repeat should not depend on every enqueue saying
-// so: declare it once on the payload type (see [Defaulter]) and keep this
-// option for the enqueue that differs.
+// A kind that must never repeat cannot depend on every enqueue saying so:
+// declare it as a [Kind], once, and keep this option for the enqueue that
+// differs.
 func MaxAttempts(n int) EnqueueOption {
 	return func(o *enqueueOptions) { o.maxAttempts = n }
 }
@@ -210,10 +212,6 @@ func (c *Client) Enqueue(ctx context.Context, kind string, payload any, opts ...
 // EnqueueTx adds a job of kind with payload, encoded as JSON, through tx: the
 // job is visible to workers when tx commits, and never if it rolls back.
 //
-// The job's queue and attempts are, in this order: what opts say, what the
-// payload's type declares (see [Defaulter]), [DefaultQueue] and
-// [DefaultMaxAttempts].
-//
 // It returns the job's ID and true. When [Unique] or [UniqueWhileActive]
 // finds its key taken, nothing is added and it returns 0 and false, which is
 // not an error.
@@ -222,11 +220,7 @@ func (c *Client) EnqueueTx(ctx context.Context, tx postgres.Conn, kind string, p
 		return 0, false, errors.New("queue: enqueue: kind is empty")
 	}
 
-	declared := defaultsOf(reflect.TypeOf(payload))
-	o := enqueueOptions{
-		queue:       cmp.Or(declared.Queue, DefaultQueue),
-		maxAttempts: cmp.Or(declared.MaxAttempts, DefaultMaxAttempts),
-	}
+	o := enqueueOptions{queue: DefaultQueue, maxAttempts: DefaultMaxAttempts}
 	for _, opt := range opts {
 		opt(&o)
 	}

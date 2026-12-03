@@ -6,8 +6,8 @@ All notable changes to `github.com/imlargo/medusa/postgres`. The format follows 
 
 ### Added
 
-- `queue.Defaults` and `queue.Defaulter`: a payload type declares its kind's attempts, queue and timeout once, with a method `JobDefaults() queue.Defaults`. Every enqueue of that payload uses the attempts and the queue, also from a process that registers no handlers and from `Schedule` and `Periodic`, and `queue.Register` runs the handler under the timeout. `queue.MaxAttempts`, `queue.In` and `queue.Timeout` still override them. Nothing changes for a payload type without the method.
 - `AfterCommit(ctx, fn)`: `fn` runs once the transaction `ctx` carries has committed, and never after a rollback. Inside nested `Transact` calls it waits for the outermost commit and is dropped with its savepoint; with no transaction it runs at once. `fn` gets a context with the caller's values and without its cancellation. An error or a panic of `fn` is logged through `slog.Default()` and does not change what `Transact` returns. It is for work that can be lost, such as dropping a cache entry: work that cannot is still a job or an event enqueued inside the transaction.
+- `queue.Kind[T]`: one kind of job declared once, as a value, with the type of its payload, its queue, its attempts and its timeout. `Enqueue` and `EnqueueTx` add a job in that queue with those attempts, also from a process that registers no handlers, and refuse at compile time a payload of another type. `Register` runs the handler under the timeout, and `Schedule` and `Periodic` put the kind on the clock. `queue.MaxAttempts`, `queue.In` and `queue.Timeout` still override what is declared. The functions that take a kind as a string are unchanged.
 
 ## [0.7.0] - 2026-11-30
 

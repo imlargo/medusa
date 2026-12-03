@@ -28,6 +28,13 @@ func setup(t *testing.T) (*store.Store, *user.Repository, *session.Repository, *
 	return store.New(pool), user.NewRepository(pool), session.NewRepository(pool), pool
 }
 
+// welcome is a job of these tests: the store knows no feature's kinds.
+type welcome struct {
+	UserID int64 `json:"user_id"`
+}
+
+var kindWelcome = queue.Kind[welcome]{Name: "account.welcome"}
+
 func countJobs(t *testing.T, pool *pgxpool.Pool) (n int) {
 	t.Helper()
 	if err := pool.QueryRow(t.Context(), "SELECT count(*) FROM medusa_jobs").Scan(&n); err != nil {
@@ -52,7 +59,7 @@ func TestWithTxSpansFeaturesAndJobs(t *testing.T) {
 		if err := sessions.Create(ctx, token); err != nil {
 			return err
 		}
-		return s.Enqueue(ctx, "account.welcome", map[string]int64{"user_id": created.ID})
+		return s.Enqueue(ctx, kindWelcome, welcome{UserID: created.ID})
 	}
 
 	boom := errors.New("boom")
