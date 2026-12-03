@@ -62,6 +62,9 @@ func TestAOneTimeTokenIsRedeemedOnceByTheSubjectItWasIssuedTo(t *testing.T) {
 	}
 
 	// The store holds the hash of the token and never its value.
+	if len(store.tokens) != 1 {
+		t.Fatalf("the store holds %d tokens, want the one issued", len(store.tokens))
+	}
 	for hash, stored := range store.tokens {
 		if hash == token || stored.Hash == token {
 			t.Error("the store holds the token itself, want only its hash")

@@ -138,3 +138,41 @@ func TestReplaceRefusesASubjectThatIsNotAUser(t *testing.T) {
 		t.Error("Replace() with a subject that is not a user ID = nil, want an error")
 	}
 }
+
+// Single use rests on this: of the requests that present one token at the
+// same moment, one gets it.
+func TestOfTwoTakesAtOnceOneGetsTheToken(t *testing.T) {
+	t.Parallel()
+	repo, _, subject := newRepository(t)
+	ctx := t.Context()
+
+	stored := auth.OneTimeToken{Hash: "h1", Purpose: "password.reset", Subject: subject, ExpiresAt: time.Now().Add(time.Hour)}
+	if err := repo.Replace(ctx, stored); err != nil {
+		t.Fatalf("Replace() = %v", err)
+	}
+
+	const takers = 8
+	results := make(chan error, takers)
+	start := make(chan struct{})
+	for range takers {
+		go func() {
+			<-start
+			_, err := repo.Take(ctx, "h1")
+			results <- err
+		}()
+	}
+	close(start)
+
+	taken := 0
+	for range takers {
+		switch err := <-results; {
+		case err == nil:
+			taken++
+		case !errors.Is(err, auth.ErrOneTimeTokenNotFound):
+			t.Errorf("Take() = %v, want the token or ErrOneTimeTokenNotFound", err)
+		}
+	}
+	if taken != 1 {
+		t.Errorf("%d of %d takes got the token, want 1", taken, takers)
+	}
+}

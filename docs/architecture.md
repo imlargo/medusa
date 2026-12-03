@@ -181,12 +181,19 @@ Signing in returns two tokens with different jobs.
 
 ### A forgotten password
 
-1. `POST /v1/auth/password/forgot` takes an email and answers 204, whoever it belongs to. It only enqueues a job, so the answer and the time it takes are the same for an account and for nobody. An address gets one job a minute; the route is also under the auth rate limit, per client address.
+1. `POST /v1/auth/password/forgot` takes an email and answers 204, whoever it belongs to. It only enqueues a job, so the answer and the time it takes are the same for an account and for nobody. An address gets one job every five minutes; the route is also under the auth rate limit, per client address. The jobs have a queue of their own (`public`), so a flood of requests does not delay the others.
 2. The job (`account.password_reset`) looks the account up. For an address with none it ends there. Otherwise it stores a one-time token (`auth.OneTimeTokens`, in the `one_time_tokens` table, by its hash) in place of the one the account had, and mails a link to `FRONTEND_URL/reset-password#token=...`. The token is in the fragment, which a browser sends to no server.
 3. The frontend's page reads the token and sends it with the new password to `POST /v1/auth/password/reset`. In one transaction the token is used up, the password replaced, every refresh token of the account deleted and `account.password_changed` published. A password the policy refuses leaves the link usable.
 4. The `account.password_notice` subscriber mails the owner that the password changed.
 
-The link works once, for 30 minutes. Access tokens issued before the reset work until they expire. The address of a request is in the job's payload for as long as the queue keeps finished jobs (7 days by default), also when it has no account.
+The link works once, for 30 minutes. Known limits:
+
+- Access tokens issued before the reset work until they expire.
+- A session created while the reset commits can survive it: a sign-in that verified the old password, or a refresh in flight, a few milliseconds before. Closing it needs a per-user counter that a new session is checked against (#154).
+- The address of a request is in the job's payload for as long as the queue keeps the job: 7 days by default for one that finished, and until someone removes it for one that failed. That is also true of an address with no account.
+- `POST /v1/auth/register` still says when an email is taken, so the reset not saying it only protects an API whose registration does not.
+
+The page at `FRONTEND_URL/reset-password` has to keep the token to itself: take it out of the address bar once read (`history.replaceState`), answer with `Referrer-Policy: no-referrer`, and load no third-party script. Turn click tracking off for this mail at the mail provider: a rewritten link hands the token to the provider.
 
 ## Tracing
 
@@ -270,7 +277,7 @@ All configuration comes from environment variables, optionally loaded from a `.e
   - Gin release mode
   - docs off by default
   - a JWT secret of at least 32 characters
-  - `MAIL_URL` required, because without it mail is written to the log
+  - `MAIL_URL` required, in staging too, because without it mail is written to the log, reset links included
   - `FRONTEND_URL` required as an https URL, in staging too: the links in a mail carry tokens
   - no statement logging
 

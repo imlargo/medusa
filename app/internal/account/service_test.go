@@ -220,11 +220,11 @@ func TestANewResetLinkVoidsTheOneBefore(t *testing.T) {
 	if _, err := svc.Register(ctx, "ada@example.com", "correct horse"); err != nil {
 		t.Fatalf("Register() = %v", err)
 	}
-	first, err := svc.IssuePasswordReset(ctx, "ada@example.com")
+	_, first, err := svc.IssuePasswordReset(ctx, "ada@example.com")
 	if err != nil {
 		t.Fatalf("IssuePasswordReset() = %v", err)
 	}
-	second, err := svc.IssuePasswordReset(ctx, "Ada@Example.com")
+	_, second, err := svc.IssuePasswordReset(ctx, "Ada@Example.com")
 	if err != nil {
 		t.Fatalf("second IssuePasswordReset() = %v", err)
 	}
@@ -244,7 +244,7 @@ func TestNoResetLinkForAnAddressWithoutAnAccount(t *testing.T) {
 	t.Parallel()
 	svc, _ := newService(t)
 
-	if _, err := svc.IssuePasswordReset(t.Context(), "nobody@example.com"); !errors.Is(err, user.ErrNotFound) {
+	if _, _, err := svc.IssuePasswordReset(t.Context(), "nobody@example.com"); !errors.Is(err, user.ErrNotFound) {
 		t.Errorf("IssuePasswordReset() = %v, want user.ErrNotFound", err)
 	}
 }

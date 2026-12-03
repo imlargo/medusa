@@ -77,7 +77,8 @@ type OneTimeTokenStore interface {
 // It is not a [Tickets]. A ticket carries a signed-in principal for the
 // seconds it takes to open a connection, in a store that can lose it. A
 // one-time token waits minutes or hours for a person to read a mail, so it
-// lives in the database.
+// lives in the database: the redis battery's OneTime is a store for
+// tickets, and does not fit here.
 type OneTimeTokens struct {
 	store   OneTimeTokenStore
 	purpose string
@@ -100,9 +101,6 @@ func NewOneTimeTokens(store OneTimeTokenStore, purpose string, ttl time.Duration
 	}
 	return &OneTimeTokens{store: store, purpose: purpose, ttl: ttl}
 }
-
-// TTL is how long a token works.
-func (t *OneTimeTokens) TTL() time.Duration { return t.ttl }
 
 // hash is what a token is stored under: its purpose and its value, so the
 // store never sees the token and a OneTimeTokens of another purpose never
@@ -150,15 +148,18 @@ func (t *OneTimeTokens) Redeem(ctx context.Context, token string) (string, error
 
 	stored, err := t.store.Take(ctx, t.hash(token))
 	if errors.Is(err, ErrOneTimeTokenNotFound) {
-		return "", ErrInvalidOneTimeToken
+		return "", ErrInvalidOneTimeToken.WithCause(errors.New("one-time token unknown, used or replaced"))
 	}
 	if err != nil {
 		return "", fmt.Errorf("auth: take one-time token: %w", err)
 	}
 	// The purpose is part of the hash, so this only fails for a store that
 	// returned a row it was not asked for.
-	if stored.Purpose != t.purpose || !time.Now().Before(stored.ExpiresAt) {
-		return "", ErrInvalidOneTimeToken
+	if stored.Purpose != t.purpose {
+		return "", ErrInvalidOneTimeToken.WithCause(errors.New("one-time token of another purpose"))
+	}
+	if !time.Now().Before(stored.ExpiresAt) {
+		return "", ErrInvalidOneTimeToken.WithCause(errors.New("one-time token expired"))
 	}
 	return stored.Subject, nil
 }

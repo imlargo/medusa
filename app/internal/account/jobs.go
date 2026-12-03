@@ -41,7 +41,13 @@ const SubscriberPasswordNotice = "account.password_notice"
 // KindPasswordReset mails a reset link to an address, if it has an account.
 // The lookup is here and not in the request, so the request takes the same
 // time for every address.
-var KindPasswordReset = queue.Kind[PasswordResetJob]{Name: "account.password_reset", Timeout: time.Minute}
+//
+// It has a queue of its own: anyone can cause these without signing in, and
+// a flood of them must not delay the jobs of the default queue.
+var KindPasswordReset = queue.Kind[PasswordResetJob]{Name: "account.password_reset", Queue: QueuePublic, Timeout: time.Minute}
+
+// QueuePublic holds the jobs a request without credentials can cause.
+const QueuePublic = "public"
 
 // PasswordResetJob is the payload of a KindPasswordReset job.
 type PasswordResetJob struct {
@@ -50,9 +56,10 @@ type PasswordResetJob struct {
 	Email string `json:"email"`
 }
 
-// KindPurgeSessions runs daily and deletes expired refresh tokens. A run
-// that takes this long is stuck, behind a lock or on a table that outgrew
-// one statement: it gives its place in the worker back and is tried again.
+// KindPurgeSessions runs daily and deletes expired refresh tokens and
+// one-time tokens. A run that takes this long is stuck, behind a lock or on
+// a table that outgrew one statement: it gives its place in the worker back
+// and is tried again.
 var KindPurgeSessions = queue.Kind[struct{}]{Name: "account.purge_sessions", Timeout: 5 * time.Minute}
 
 // Welcome reacts to a new account with a welcome email. A delivery that runs
@@ -81,7 +88,7 @@ func Welcome(users *user.Repository, sender mail.Sender, templates *mail.Templat
 // and voids the one before.
 func SendPasswordReset(service *Service, sender mail.Sender, templates *mail.Templates, resetURL string) func(ctx context.Context, job PasswordResetJob) error {
 	return func(ctx context.Context, job PasswordResetJob) error {
-		token, err := service.IssuePasswordReset(ctx, job.Email)
+		account, token, err := service.IssuePasswordReset(ctx, job.Email)
 		if errors.Is(err, user.ErrNotFound) {
 			// Nobody to write to, and nobody to tell: the request already
 			// answered as it does for every address.
@@ -97,7 +104,8 @@ func SendPasswordReset(service *Service, sender mail.Sender, templates *mail.Tem
 			Link:    resetURL + "#token=" + token,
 			Minutes: int(PasswordResetTTL.Minutes()),
 		})
-		return send(ctx, sender, job.Email, msg, err)
+		// To the address the account has, not the one that was typed.
+		return send(ctx, sender, account.Email, msg, err)
 	}
 }
 

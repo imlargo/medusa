@@ -203,10 +203,10 @@ func registerAccountRoutes(g apiGroups, c *Container) {
 	)
 	// Public: whoever forgot the password cannot sign in. Both are under the
 	// auth rate limit, per client address; a reset is also mailed at most
-	// once a minute per address it is asked for.
+	// once every five minutes per address it is asked for.
 	api.Post(g.public, "/auth/password/forgot", h.ForgotPassword,
 		api.Summary("Ask for a password reset"),
-		api.Description("Mails a link that resets the password, if the email is the one of an account. The answer is the same whether it is or not. A new link voids the one before, and an address is mailed at most one a minute."),
+		api.Description("Mails a link that resets the password, if the email is the one of an account. The answer is the same whether it is or not. A new link voids the one before, and an address is mailed at most one every five minutes."),
 	)
 	api.Post(g.public, "/auth/password/reset", h.ResetPassword,
 		api.Summary("Reset the password"),

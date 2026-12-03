@@ -187,9 +187,19 @@ func TestLoadErrors(t *testing.T) {
 			wantErr: envFrontendURL + ": must be an http or https URL",
 		},
 		{
+			name:    "staging without a mail server",
+			env:     map[string]string{envAppEnv: "staging", envMailURL: ""},
+			wantErr: envMailURL + ": required in staging",
+		},
+		{
+			name:    "a frontend with an empty query",
+			env:     map[string]string{envFrontendURL: "https://app.example.com?"},
+			wantErr: envFrontendURL + ": must have no credentials, no query",
+		},
+		{
 			name:    "a frontend with a query",
 			env:     map[string]string{envFrontendURL: "https://app.example.com/?next=x"},
-			wantErr: envFrontendURL + ": must have no query",
+			wantErr: envFrontendURL + ": must have no credentials, no query",
 		},
 		{
 			name:    "a frontend over plain http in production",

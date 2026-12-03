@@ -2,6 +2,7 @@ package account_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -102,5 +103,38 @@ func TestWelcomeRetriesOnlyWhatARetryCanFix(t *testing.T) {
 				t.Errorf("queue.IsPermanent(%v) = %v, want %v", err, got, tt.permanent)
 			}
 		})
+	}
+}
+
+// The reset mail follows the same rule as every mail: a server that is
+// down is tried again, with a new link, and an address the server refuses
+// is not.
+func TestSendPasswordResetRetriesOnlyWhatARetryCanFix(t *testing.T) {
+	t.Parallel()
+	svc, _ := newService(t)
+	ctx := t.Context()
+	if _, err := svc.Register(ctx, "ada@example.com", "correct horse"); err != nil {
+		t.Fatalf("Register() = %v", err)
+	}
+
+	outbox := &mailtest.Sender{}
+	handle := account.SendPasswordReset(svc, outbox, templates(t), "https://app.example.com/reset-password")
+	job := account.PasswordResetJob{Email: "ada@example.com"}
+
+	outbox.FailWith(errors.New("connection refused"))
+	if err := handle(ctx, job); err == nil || queue.IsPermanent(err) {
+		t.Errorf("SendPasswordReset() with the server down = %v, want an error worth a retry", err)
+	}
+	outbox.FailWith(fmt.Errorf("%w: no such mailbox", mail.ErrInvalidMessage))
+	if err := handle(ctx, job); !queue.IsPermanent(err) {
+		t.Errorf("SendPasswordReset() with a refused message = %v, want a permanent error", err)
+	}
+
+	outbox.FailWith(nil)
+	if err := handle(ctx, job); err != nil {
+		t.Fatalf("SendPasswordReset() = %v", err)
+	}
+	if sent := outbox.Sent().To("ada@example.com").Subject("Reset your password"); len(sent) != 1 {
+		t.Errorf("sent %+v, want one reset link", outbox.Sent())
 	}
 }

@@ -114,7 +114,7 @@ func TestAForgottenPasswordIsResetByMail(t *testing.T) {
 	}
 
 	// Asked three times in a row, in any letter case: the address is mailed
-	// once a minute. Three calls span two minutes at most.
+	// once per interval. Three calls in a row span two of them at most.
 	for range 3 {
 		if err := service.RequestPasswordReset(ctx, " ADA@example.com"); err != nil {
 			t.Fatalf("RequestPasswordReset() = %v", err)
@@ -122,7 +122,7 @@ func TestAForgottenPasswordIsResetByMail(t *testing.T) {
 	}
 	asked := queuetest.Enqueued[account.PasswordResetJob](t, pool, account.KindPasswordReset.Name)
 	if len(asked) == 0 || len(asked) > 2 || asked[0].Email != "ada@example.com" {
-		t.Fatalf("enqueued %+v, want one job a minute for ada@example.com", asked)
+		t.Fatalf("enqueued %+v, want one job per interval for ada@example.com", asked)
 	}
 	if sent := outbox.Sent().Subject("Reset your password"); len(sent) != 0 {
 		t.Fatalf("sent %+v inside the request, want the mail to wait for the worker", sent)

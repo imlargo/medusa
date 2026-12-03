@@ -28,8 +28,9 @@ const (
 
 	// passwordResetInterval is how often one address can be sent a reset.
 	// Asking again inside it sends nothing, so the endpoint cannot be used
-	// to fill someone's inbox.
-	passwordResetInterval = time.Minute
+	// to fill someone's inbox, or to keep voiding the link its owner was
+	// just sent.
+	passwordResetInterval = 5 * time.Minute
 
 	// purposePasswordReset is what a reset token is for. A token of another
 	// purpose in the same table resets no password.
@@ -200,7 +201,8 @@ func (s *Service) Logout(ctx context.Context, refreshToken string) error {
 // work, so neither the answer nor the time it takes says which addresses
 // have accounts: the lookup happens in the job, away from the request.
 //
-// An address is sent one link per minute; asking again sooner does nothing.
+// An address is sent one link every five minutes; asking again sooner does
+// nothing.
 func (s *Service) RequestPasswordReset(ctx context.Context, email string) error {
 	email = user.NormalizeEmail(email)
 	slot := time.Now().Truncate(passwordResetInterval).Unix()
@@ -208,15 +210,19 @@ func (s *Service) RequestPasswordReset(ctx context.Context, email string) error 
 	return s.store.Enqueue(ctx, KindPasswordReset, PasswordResetJob{Email: email}, queue.Unique(key))
 }
 
-// IssuePasswordReset returns the token of a new reset link for the account
-// with email, and voids the link it was sent before. An address with no
-// account is user.ErrNotFound.
-func (s *Service) IssuePasswordReset(ctx context.Context, email string) (string, error) {
+// IssuePasswordReset returns the account with email and the token of a new
+// reset link for it, and voids the link it was sent before. An address with
+// no account is user.ErrNotFound.
+func (s *Service) IssuePasswordReset(ctx context.Context, email string) (*user.User, string, error) {
 	found, err := s.users.GetByEmail(ctx, email)
 	if err != nil {
-		return "", err
+		return nil, "", err
 	}
-	return s.resets.Issue(ctx, strconv.FormatInt(found.ID, 10))
+	resetToken, err := s.resets.Issue(ctx, strconv.FormatInt(found.ID, 10))
+	if err != nil {
+		return nil, "", err
+	}
+	return found, resetToken, nil
 }
 
 // ResetPassword sets the password of the account a reset link was mailed
