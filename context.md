@@ -101,7 +101,7 @@ Then phase 7 of the roadmap, the cheap foundations (#88 to #96), released on 202
 - Single-use tickets that open a stream or a websocket, in place of a token in the URL (ADR 0010): `auth.Tickets`, `redis.OneTime`.
 - In the repository and its CI, with no release: `make up` for local dependencies, the OpenAPI document compared with the base's on every PR (`api contract`), and squawk on new migrations (`migration lint`) with a recipe for changing a table in use.
 
-Every module is released; nothing waits on `main`.
+Every module is released; nothing waits on `main`. Open from before phase 7: websockets reachable from any replica (#77), now item 10.1.
 
 Decided on 2026-12-03: EdDSA for asymmetric access tokens (D11), `html/template` for mail (D16), `queue.Step` written here (D14), and Redis as the websocket backplane with `LISTEN/NOTIFY` as the mode without it (D15).
 

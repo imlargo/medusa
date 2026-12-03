@@ -4,9 +4,9 @@ Where Medusa is going and how the work is run. Status and context live in [conte
 
 The goal: a batteries-included Go framework on Gin whose batteries are opt-in (ADR 0002), so that the code most APIs need is written once, here, and never again in each app. Its model is FastAPI: types are the single source of truth for validation, documentation and errors, and the short way to write something is also the safe one.
 
-## Where it stands (2026-11-30)
+## Where it stands (2026-12-03)
 
-On `main` and released: the core `v0.7.0`, `api/v0.1.0`, `auth/v0.4.0`, `env/v0.1.0`, `mail/v0.1.0`, `postgres/v0.7.0`, `redis/v0.1.0`, `storage/v0.2.0`, `tracing/v0.1.0`.
+On `main` and released: the core `v0.8.0`, `api/v0.1.0`, `auth/v0.5.0`, `env/v0.1.0`, `mail/v0.2.0`, `postgres/v0.8.0`, `redis/v0.2.0`, `storage/v0.2.0`, `tracing/v0.1.0`.
 
 - Medusa separated from the app (ADR 0001); pgx + sqlc + goose instead of GORM.
 - Core: `medusa`, `apperr`, `httperr`, `middleware`, `health`, `httpserver`, `lifecycle`, `job`, `metrics`. The core no longer pulls the AWS SDK or godotenv.
@@ -76,7 +76,7 @@ Each item has an ID for its issue, a size (S: under a day, M: days, L: a week or
 
 | ID | Item | Size | Depends on | Status |
 |---|---|---|---|---|
-| 1.1 | **Access and refresh tokens told apart**: refresh tokens are opaque values in the app's store, rotated by `auth.Refresher`, with `POST /v1/auth/refresh` and `/v1/auth/logout` (D1). | M | 0.6 | Done, unreleased |
+| 1.1 | **Access and refresh tokens told apart**: refresh tokens are opaque values in the app's store, rotated by `auth.Refresher`, with `POST /v1/auth/refresh` and `/v1/auth/logout` (D1). | M | 0.6 | Done (`auth/v0.2.0`) |
 | 1.2 | **Password policy** at registration, as a rule with its declared error. | S | | Done: `auth/password` (argon2id, 12 to 128 characters, bcrypt hashes upgraded at sign-in) |
 | 1.3 | **Server timeouts**: read, write and idle defaults in `httpserver`; long routes extend their own deadline | M | | Done |
 | 1.4 | **Error code catalog**: a test that finds every declared `apperr` error, fails on duplicate codes, and generates `app/api/errors.md`. It later feeds the error responses in the OpenAPI spec (2.1). | M | | Done (`apperr.Declared`, `TestErrorCatalog`) |
