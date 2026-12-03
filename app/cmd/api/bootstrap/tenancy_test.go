@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/imlargo/medusa/postgres/pgtest"
+	"github.com/imlargo/medusa/postgres/queue"
 
 	"github.com/imlargo/medusa/app/internal/database/migrations"
 	"github.com/imlargo/medusa/app/internal/org"
@@ -23,6 +24,10 @@ import (
 // exist, and nothing changes.
 func TestAResourceOfAnotherOrganizationIsNotFound(t *testing.T) {
 	pool := pgtest.New(t, migrations.FS)
+	// An invitation enqueues its mail.
+	if err := queue.Install(t.Context(), pool); err != nil {
+		t.Fatalf("install the job queue: %v", err)
+	}
 	orgs := org.NewService(store.New(pool), org.NewRepository(pool))
 	container := newTestContainer(t, func(c *Container) {
 		c.Handlers.Org = org.NewHandler(orgs)
@@ -88,6 +93,18 @@ func TestAResourceOfAnotherOrganizationIsNotFound(t *testing.T) {
 		if status, code := send(request.method, request.path, request.body, ada); status != http.StatusNotFound || code != org.ErrNotFound.Code() {
 			t.Errorf("%s %s as the owner of another organization = %d %s, want 404 %s", request.method, request.path, status, code, org.ErrNotFound.Code())
 		}
+	}
+
+	// An invitation of Grace's organization, named under Ada's.
+	invited, err := orgs.Invite(t.Context(), graces, graceID, "someone@example.com", org.RoleMember)
+	if err != nil {
+		t.Fatalf("Invite() = %v", err)
+	}
+	if status, code := send(http.MethodDelete, fmt.Sprintf("/v1/organizations/%d/invitations/%d", adas, invited.ID), "", ada); status != http.StatusNotFound || code != org.ErrInvitationNotFound.Code() {
+		t.Errorf("revoke an invitation of another organization = %d %s, want 404 %s", status, code, org.ErrInvitationNotFound.Code())
+	}
+	if waiting, err := orgs.Invitations(t.Context(), graces, 0, 10); err != nil || len(waiting) != 1 {
+		t.Errorf("Invitations() of the other organization, after that = %+v, %v, want the one it had", waiting, err)
 	}
 
 	if role, err := orgs.RoleOf(t.Context(), graces, graceID); err != nil || role != org.RoleOwner {

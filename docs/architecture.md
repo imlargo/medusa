@@ -259,7 +259,18 @@ Nothing on the server remembers which organization a user is "in". A client list
 
 Two rules are the service's, since they need the roles as stored. Nobody gives or takes away a role above their own: an admin manages members and admins, and only an owner makes or changes an owner (`org.role_not_allowed`). An organization always has an owner: the only one cannot leave, be removed or be demoted (`org.last_owner`). Every change to the members of an organization locks its row first, so two changes take turns and each decides on the roles the other left.
 
-Known limits: the creator is the only member until invitations exist (roadmap 9.2); `org.Repository.AddMember` is the Go API they will call. Deleting an organization removes its memberships and nothing else, since no other feature has tenant data yet.
+### Invitations
+
+A member joins by invitation ([ADR 0021](adr/0021-an-invitation-is-answered-with-its-link.md)). An owner or an admin invites an address with a role, never one above their own. The address needs no account yet.
+
+1. `POST /v1/organizations/{organization_id}/invitations` writes a row of `invitations` and enqueues `org.invitation` in the same transaction. An address has one invitation per organization: inviting it again replaces it.
+2. The job issues a single-use token, stored by its hash in the invitation's row, and mails `FRONTEND_URL/invitation#token=...`. A job that runs twice mails a new link and voids the first.
+3. `POST /v1/invitations/accept`, signed in, redeems the token in the transaction that creates the membership and publishes `org.invitation_accepted`. The account has the invited address, or the answer is 403 `org.invitation_for_another_address` and the link keeps working.
+4. `POST /v1/invitations/decline` needs only the token.
+
+An invitation waits seven days. It is deleted when it is answered or revoked (`DELETE .../invitations/{invitation_id}`), and `org.purge_invitations` deletes the expired ones nightly. An organization has at most 100 waiting.
+
+Known limits: accepting does not verify the address of the account. The page of the link cannot show the organization before the answer: the mail does. Deleting an organization removes its memberships and invitations and nothing else, since no other feature has tenant data yet.
 
 ## Tracing
 

@@ -42,12 +42,15 @@ Every error the API answers with, as the `code` of its RFC 9457 problem. Generat
 | `oidc.sign_in_failed` | 401 | unauthenticated | the provider did not confirm the sign-in |
 | `oidc.sign_in_refused` | 403 | permission_denied | the sign-in was not completed at the provider |
 | `org.already_member` | 409 | conflict | this user is already a member of the organization |
+| `org.invitation_for_another_address` | 403 | permission_denied | this invitation was sent to another email address: sign in with the account of that address |
+| `org.invitation_not_found` | 404 | not_found | this invitation does not exist, or was already answered |
 | `org.last_owner` | 422 | failed_precondition | the organization needs an owner: make another member an owner first, or delete the organization |
 | `org.member_not_found` | 404 | not_found | this user is not a member of the organization |
 | `org.name_required` | 400 | invalid | the organization needs a name |
 | `org.name_too_long` | 400 | invalid | the name of the organization is too long: 80 characters at most |
 | `org.not_found` | 404 | not_found | the organization does not exist, or you are not a member of it |
 | `org.role_not_allowed` | 403 | permission_denied | your role in the organization does not allow this change |
+| `org.too_many_invitations` | 429 | resource_exhausted | the organization has too many invitations waiting: revoke some, or wait for them to be answered |
 | `password.breached` | 400 | invalid | this password has appeared in a data breach: choose another one |
 | `password.too_long` | 400 | invalid | the password must be at most 128 characters long |
 | `password.too_short` | 400 | invalid | the password must be at least 12 characters long |

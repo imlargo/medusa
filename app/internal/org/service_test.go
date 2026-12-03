@@ -6,7 +6,9 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/imlargo/medusa/postgres"
 	"github.com/imlargo/medusa/postgres/pgtest"
+	"github.com/imlargo/medusa/postgres/queue"
 
 	"github.com/imlargo/medusa/app/internal/database/migrations"
 	"github.com/imlargo/medusa/app/internal/org"
@@ -16,6 +18,7 @@ import (
 
 // world is a database with the org feature on it and a way to make users.
 type world struct {
+	pool    postgres.Conn
 	service *org.Service
 	orgs    *org.Repository
 	users   *user.Repository
@@ -24,8 +27,12 @@ type world struct {
 func newWorld(t *testing.T) world {
 	t.Helper()
 	pool := pgtest.New(t, migrations.FS)
+	// An invitation enqueues its mail, and an answer publishes an event.
+	if err := queue.Install(t.Context(), pool); err != nil {
+		t.Fatalf("install the job queue: %v", err)
+	}
 	orgs := org.NewRepository(pool)
-	return world{service: org.NewService(store.New(pool), orgs), orgs: orgs, users: user.NewRepository(pool)}
+	return world{pool: pool, service: org.NewService(store.New(pool), orgs), orgs: orgs, users: user.NewRepository(pool)}
 }
 
 // user creates a user and returns its ID.
