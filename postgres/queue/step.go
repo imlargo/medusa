@@ -77,8 +77,10 @@ func withSteps(ctx context.Context, client *Client, job *Job) context.Context {
 // ctx, and the record is committed with what fn wrote, or not at all. Such
 // a step holds the job's row from before fn until the commit, and the
 // renewals of the lease wait behind it, so it is for one short write: one
-// step in the transaction, nothing slow in fn or after it. A transaction
-// that lasts a third of the lease costs the run its job.
+// step in the transaction, called before any other write of it, and
+// nothing slow in fn or after it. A transaction that lasts a third of the
+// lease costs the run its job. Until it commits the step is not done: a
+// second call with its name in the same transaction runs fn again.
 //
 // name is unique in the handler, and stable: it is how the next run finds
 // the step. Renaming a step in a deploy runs it again for the jobs that

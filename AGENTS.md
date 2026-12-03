@@ -317,7 +317,7 @@ A step that returned nil is recorded on the job, under its lease, and a later ru
 - A step can still run twice, when the worker dies between its end and its record: it stays safe to repeat.
 - Its name is stable. A rename runs the step again for the jobs already in the queue, and so does a value that changed shape.
 - A handler has tens of steps, not thousands: they are read with the job at every claim.
-- A step that is one short write to the database can be recorded with it: `Step` inside `store.WithTx`, with its `ctx`. One step per transaction and nothing slow in it, since it holds the job's row and the lease is renewed behind it.
+- A step that is one short write to the database can be recorded with it: `Step` inside `store.WithTx`, with its `ctx`. One step per transaction, before any other write of it, and nothing slow in it, since it holds the job's row and the lease is renewed behind it.
 - Steps say what one job did. A handler registered with `queue.Coalesce()` stands in for other jobs, so it does not run in steps.
 - `jobs.Retry(id)` keeps the steps of a failed job; `jobs.RetryFromStart(id)` forgets them, for a step whose result turned out wrong.
 

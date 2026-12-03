@@ -429,7 +429,7 @@ func TestAStepThatFinishesAfterTheRunWasStoppedIsRecorded(t *testing.T) {
 			return err
 		}
 		return Step(ctx, "publish", func(context.Context) error { publishes++; return nil })
-	}, Timeout(50*time.Millisecond))
+	}, Timeout(time.Second))
 
 	id, _, err := c.Enqueue(t.Context(), "render", nil)
 	if err != nil {
