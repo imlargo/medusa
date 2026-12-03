@@ -194,7 +194,7 @@ The auth flow a SaaS needs before real users, and the rest of 2.3. D11 and D16 a
 | 8.2 | **Asymmetric keys, `kid` and JWKS** (`auth/token` of 2.3); HS256 stays an option. Done (ADR 0011), unreleased: `auth.NewJWTWithKeys`, `SigningKey`, `ParseKeys`, `JWT.JWKS`, `auth.Verifier`, and `JWT_PRIVATE_KEYS` in the app | M | P1 | D11 | #98 |
 | 8.3 | **Password reset**: hashed single-use token, every session revoked on use, the same answer whether the email exists or not. Done, unreleased: `auth.OneTimeTokens`, and the app's `POST /v1/auth/password/forgot` and `/reset` | M | P0 | 8.1 | #99 |
 | 8.4 | **Email verification**, and routes that can require it. Done: `users.email_verified_at`, `POST /v1/auth/email/verify` and `/verification`, and the `verified` route group | M | P0 | 8.1 | #100 |
-| 8.5 | **Change password or email** with re-authentication (ASVS 7.5.1) | S | P1 | 8.4 | #101 |
+| 8.5 | **Change password or email** with re-authentication (ASVS 7.5.1). Done: `POST /v1/auth/password/change`, `/email/change` and `/email/change/confirm`, `users.pending_email`, `auth.OneTimeTokens.Revoke` | S | P1 | 8.4 | #101 |
 | 8.6 | **Sessions**: list them, sign out one, sign out all others. Done, unreleased: `auth.Refresher.Start`/`Renew`, `auth.WithSession`, `Principal.Session`, and the app's `/v1/auth/sessions` | S | P1 | | #102 |
 | 8.7 | **Login limited per account**, not only per IP. Done: `app/internal/throttle`, a wait that doubles after 5 failed sign-ins of an email, up to 15 minutes | S | P1 | | #103 |
 | 8.8 | **OIDC login** (`auth/oidc` of 2.3): PKCE, state and nonce; links only verified emails; the callback hands the frontend a single-use code it exchanges for tokens | L | P0 | | #104 |
