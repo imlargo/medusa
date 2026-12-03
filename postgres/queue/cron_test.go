@@ -161,8 +161,9 @@ func TestATimeTheClocksSkipIsDueAfterTheGap(t *testing.T) {
 		{"0 3 * * *", []string{"27 02:00", "28 01:00", "29 01:00"}},
 		// Two times in the gap are one run after it.
 		{"0,30 2 * * *", []string{"27 01:00", "27 01:30", "28 01:00", "29 00:00", "29 00:30"}},
-		// 01:59 is the last minute before the gap, and is not moved.
-		{"59 1 * * *", []string{"27 00:59", "28 00:59", "28 23:59"}},
+		// 01:59 is the last minute before the gap, and is not moved. From
+		// the 29th on it is an hour earlier in UTC.
+		{"59 1 * * *", []string{"27 00:59", "28 00:59", "28 23:59", "29 23:59"}},
 		{"30 3 * * *", []string{"27 02:30", "28 01:30", "29 01:30"}},
 	}
 	for _, tt := range tests {
