@@ -4,6 +4,10 @@ All notable changes to `github.com/imlargo/medusa/postgres`. The format follows 
 
 ## [Unreleased]
 
+### Added
+
+- `queue.Defaults` and `queue.Defaulter`: a payload type declares its kind's attempts, queue and timeout once, with a method `JobDefaults() queue.Defaults`. Every enqueue of that payload uses the attempts and the queue, also from a process that registers no handlers and from `Schedule` and `Periodic`, and `queue.Register` runs the handler under the timeout. `queue.MaxAttempts`, `queue.In` and `queue.Timeout` still override them. Nothing changes for a payload type without the method.
+
 ## [0.7.0] - 2026-11-30
 
 ### Added

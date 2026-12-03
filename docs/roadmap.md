@@ -176,7 +176,7 @@ Small items that unblock the rest or close a risk in the code today.
 |---|---|---|---|---|
 | 7.1 | **`postgres.AfterCommit`**: work that runs only after the outermost transaction commits, such as clearing a cache | S | P0 | #88 |
 | 7.2 | **Test fakes**: `mailtest`, `queuetest` (`Enqueued`, `RunNext`) and a fake transport for `httpclient` | M | P0 | #89 |
-| 7.3 | **Defaults per job kind**: attempts and timeout declared once, used by every enqueue | S | P0 | #90 |
+| 7.3 | **Defaults per job kind**: attempts and timeout declared once, used by every enqueue. Done (ADR 0009), unreleased: the payload type declares them, and the queue too | S | P0 | #90 |
 | 7.4 | **Stream tickets**: a single-use ticket for SSE and websockets instead of `access_token` in the URL | S | P0 | #91 |
 | 7.5 | **SSRF guard** in `httpclient`, checked in the dialer after DNS resolution | S | P1 | #92 |
 | 7.6 | **OpenAPI diff in CI**: a breaking change to the contract fails the PR unless it is accepted | S | P0 | #93 |

@@ -1,6 +1,6 @@
 # AGENTS.md
 
-How to work in this repository. Read it before changing anything. Product context and status live in [context.md](context.md), what comes next in [docs/roadmap.md](docs/roadmap.md), how the system behaves at runtime in [docs/architecture.md](docs/architecture.md), and the reasoning behind the layout in [docs/adr/](docs/adr/) (0001: Medusa apart from the app, 0002: batteries as optional modules, 0003: application errors and business rules, 0004: the job queue on Postgres, 0005: the caller as a Principal in the context, 0006: events as an outbox on the job queue, 0007: each feature owns its tables, 0008: the API contract on Huma).
+How to work in this repository. Read it before changing anything. Product context and status live in [context.md](context.md), what comes next in [docs/roadmap.md](docs/roadmap.md), how the system behaves at runtime in [docs/architecture.md](docs/architecture.md), and the reasoning behind the layout in [docs/adr/](docs/adr/) (0001: Medusa apart from the app, 0002: batteries as optional modules, 0003: application errors and business rules, 0004: the job queue on Postgres, 0005: the caller as a Principal in the context, 0006: events as an outbox on the job queue, 0007: each feature owns its tables, 0008: the API contract on Huma, 0009: a job kind's defaults on its payload type).
 
 ## The mental model
 
@@ -63,7 +63,7 @@ Batteries:
 | `postgres/events` | A fact to several consumers, on the queue: `PublishTx`, `NewSubscribers`, `Subscribe` (one job per subscriber, retried on its own), `Attach(worker)` |
 | `postgres/flagstore` | Feature flags in a table: `Install`, `New(conn)`, `Load`, `Set`, `Delete`. The loader of the core's `flags` |
 | `postgres/idempotency` | The store of `middleware.Idempotency`: `Install`, `New(pool)`, `Purge` |
-| `postgres/queue` | Jobs on Postgres: `Install`, `New(conn)`, `Enqueue`/`EnqueueTx`, `Cancel`, `Worker(logger, queues)`, `Register`, `Schedule` (cron), `Periodic`, `WithOnGiveUp`, `HoldsLease`, `Status`, `Stats`, `Failed`, `Retry` |
+| `postgres/queue` | Jobs on Postgres: `Install`, `New(conn)`, `Enqueue`/`EnqueueTx`, `Cancel`, `Worker(logger, queues)`, `Register`, `Defaults` declared by a payload type (`JobDefaults`), `Schedule` (cron), `Periodic`, `WithOnGiveUp`, `HoldsLease`, `Status`, `Stats`, `Failed`, `Retry` |
 | `auth` | `Principal` in the context: `Middleware(authenticators...)`, `Enrich`, `Require(scopes...)`, `PrincipalFrom(ctx)`, `SubjectFrom[S](ctx)`; authenticators `NewJWT[S]` (`Sign`, `Parse`, `WithScopes`, `WithTenant`) and `APIKeys(lookup)` (`X-API-Key`, and a bearer token with `AsBearer(prefix)`); `NewRefresher(store, ttl)` for opaque refresh tokens that rotate (`Issue`, `Rotate`, `Revoke`) over a `RefreshStore` the app implements |
 | `auth/password` | `New()`: `Hash` (argon2id, refuses what the policy rejects), `Verify` (also bcrypt, reports when to rehash), `Check`; errors `password.too_short`, `password.too_long`, `password.breached` |
 | `storage` | S3/R2 object storage: `NewFileStorage`, upload (sized, stream, presigned PUT), download, `Head`, `Copy`, `List`, bulk delete, key validation |
@@ -199,14 +199,23 @@ A call made with any other context, the outer `ctx` or `context.Background()`, r
 Work caused by a request (send the receipt, process the upload) or by the clock (every hour) is a job on the queue. It survives a crash, is retried, and runs on one worker however many replicas there are (ADR 0004).
 
 1. In the feature, a file `jobs.go`: the kind as a constant (`const KindWelcome = "account.welcome"`, `<feature>.<job>`), its payload as a struct, and the handler `func(ctx context.Context, payload T) error`. The handler has to be safe to run again: a job can run more than once.
+
+   What holds for every job of the kind is declared there once, on the payload type, and not at each enqueue:
+   ```go
+   // An export bills the customer: it runs once, and fails rather than repeat.
+   func (ExportJob) JobDefaults() queue.Defaults {
+       return queue.Defaults{MaxAttempts: 1, Timeout: 10 * time.Minute, Queue: "exports"}
+   }
+   ```
+   Every enqueue of that payload uses the attempts and the queue, from the API as from the worker, and `queue.Register` runs the handler under the timeout. A field left out keeps the queue's default: 3 attempts, the `default` queue, no timeout.
 2. Enqueue it where the cause is written, inside the same transaction:
    ```go
-   err := s.store.WithTx(ctx, func(tx *store.Store) error {
+   err := s.store.WithTx(ctx, func(ctx context.Context) error {
        // ...the write...
-       return tx.Enqueue(ctx, KindWelcome, WelcomeJob{UserID: id})
+       return s.store.Enqueue(ctx, KindWelcome, WelcomeJob{UserID: id})
    })
    ```
-   Options: `queue.In("mail")` for another queue, `queue.After(time.Hour)`, `queue.MaxAttempts(1)` for work that must never repeat, `queue.Unique(key)` to enqueue an event once.
+   Options, for the enqueue that differs from its kind: `queue.After(time.Hour)`, `queue.Unique(key)` to enqueue an event once, and `queue.In("mail")` or `queue.MaxAttempts(n)` to override what the payload declares.
 3. Register the handler in `registerJobs` in `bootstrap/worker.go`: `queue.Register(worker, account.KindWelcome, ...)`. For the clock, also `worker.Schedule(kind, "35 6 * * *", payload)` (cron, UTC) or `worker.Periodic(kind, time.Hour, payload)`: either runs once per cluster. Give a schedule with few slots a day `queue.CatchUp(2*time.Hour)`, or a deploy that lands on its minute costs the run.
 4. A test that runs the write and finds the job in `medusa_jobs`, after `queue.Install(ctx, pool)` on the test database (see `flow_test.go`).
 

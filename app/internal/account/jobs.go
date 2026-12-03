@@ -3,6 +3,7 @@ package account
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/imlargo/medusa/mail"
 	"github.com/imlargo/medusa/postgres/events"
@@ -55,9 +56,19 @@ func Welcome(users *user.Repository, sender mail.Sender) func(ctx context.Contex
 	}
 }
 
+// PurgeSessionsJob is the payload of a KindPurgeSessions job. It carries
+// nothing: a purge deletes whatever has expired when it runs.
+type PurgeSessionsJob struct{}
+
+// JobDefaults bounds a purge: one stuck behind a lock gives its place in the
+// worker back, and is tried again.
+func (PurgeSessionsJob) JobDefaults() queue.Defaults {
+	return queue.Defaults{Timeout: time.Minute}
+}
+
 // PurgeSessions handles KindPurgeSessions jobs.
-func PurgeSessions(service *Service) func(ctx context.Context, _ struct{}) error {
-	return func(ctx context.Context, _ struct{}) error {
+func PurgeSessions(service *Service) func(ctx context.Context, _ PurgeSessionsJob) error {
+	return func(ctx context.Context, _ PurgeSessionsJob) error {
 		return service.PurgeExpiredSessions(ctx)
 	}
 }

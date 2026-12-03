@@ -9,6 +9,7 @@ import (
 	"maps"
 	"math/rand/v2"
 	"os"
+	"reflect"
 	"runtime/debug"
 	"slices"
 	"sync"
@@ -136,7 +137,8 @@ func Coalesce() HandlerOption {
 }
 
 // Timeout cancels the handler's context after d. The run then counts as a
-// failed attempt.
+// failed attempt. It overrides the timeout the payload type declares (see
+// [Defaulter]); zero means no timeout.
 func Timeout(d time.Duration) HandlerOption {
 	return func(h *handler) { h.timeout = d }
 }
@@ -331,7 +333,13 @@ func (w *Worker) Handle(kind string, fn HandlerFunc, opts ...HandlerOption) {
 
 // Register is Handle for a handler that takes the decoded payload. A payload
 // that does not decode into T fails the job permanently.
+//
+// When T declares a timeout (see [Defaulter]) the handler runs under it,
+// unless opts set another.
 func Register[T any](w *Worker, kind string, fn func(ctx context.Context, payload T) error, opts ...HandlerOption) {
+	if declared := defaultsOf(reflect.TypeFor[T]()); declared.Timeout > 0 {
+		opts = append([]HandlerOption{Timeout(declared.Timeout)}, opts...)
+	}
 	w.Handle(kind, func(ctx context.Context, job *Job) error {
 		var payload T
 		if err := json.Unmarshal(job.Payload, &payload); err != nil {

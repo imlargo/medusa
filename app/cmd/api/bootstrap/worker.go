@@ -114,7 +114,7 @@ func registerJobs(worker *queue.Worker, jobs *queue.Client, c *Container) {
 	// Daily, at a quiet hour. With CatchUp a deploy at that minute delays the
 	// run instead of skipping it; Coalesce keeps a backlog from repeating it.
 	queue.Register(worker, account.KindPurgeSessions, account.PurgeSessions(c.Services.Account), queue.Coalesce())
-	worker.Schedule(account.KindPurgeSessions, "17 3 * * *", nil, queue.CatchUp(6*time.Hour))
+	worker.Schedule(account.KindPurgeSessions, "17 3 * * *", account.PurgeSessionsJob{}, queue.CatchUp(6*time.Hour))
 
 	// Expired Idempotency-Key rows are already free keys; this gives their
 	// space back.
