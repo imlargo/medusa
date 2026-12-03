@@ -28,7 +28,7 @@ Requires Go 1.27. Each module has its own `CHANGELOG.md` and releases (`v0.1.0` 
 | `metrics` | HTTP request counters and histograms in Prometheus | no |
 | `flags` | Feature flags by a stable percentage or a list of keys, read from a loader and kept in memory | no |
 | `webhook` | Signs and verifies webhooks and service callbacks (Standard Webhooks), and plain HMAC header schemes | no |
-| `httpclient` | Calls to other services: timeout, capped bodies, retries only for idempotent requests, the request ID sent along, failures as application errors | no |
+| `httpclient` | Calls to other services: timeout, capped bodies, retries only for idempotent requests, a circuit breaker, the request ID sent along, failures as application errors | no |
 | `httpclient/httpclienttest` | A transport for tests: answers by method and path, keeps the requests, fails the test on a call nothing was set for | no |
 
 ## Batteries
