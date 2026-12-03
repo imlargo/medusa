@@ -87,6 +87,8 @@ What to change for your application:
 
 `MedusaQueueAgeHigh` needs a worker that reports. If the workers of one queue are down and others run, it fires for that queue; if all are down, `MedusaWorkerDown` does.
 
+It also fires for jobs that wait for their concurrency key (`queue.ConcurrencyKey`): they are due, and the queue counts them as ready. A provider that takes four calls at a time and gets more work than that for five minutes pages like a queue nobody serves. The queue admin tells the two apart: its depth per kind shows a backlog in the kinds that share the key only, while "Runs by outcome" shows the workers running.
+
 Not covered by these rules, because it depends on how you deploy: an API replica that is down, restarts, memory, and the database itself.
 
 ## Check the rules after changing them
