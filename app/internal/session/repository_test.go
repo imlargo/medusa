@@ -132,3 +132,40 @@ func TestConsumeRetiresTheTokensSiblings(t *testing.T) {
 		}
 	}
 }
+
+// A changed credential ends every session of its user, and nobody else's.
+func TestRevokeUserRemovesEveryTokenOfTheUserOnly(t *testing.T) {
+	t.Parallel()
+	pool := pgtest.New(t, migrations.FS)
+	users := user.NewRepository(pool)
+	repo := session.NewRepository(pool)
+	ctx := t.Context()
+
+	ada, err := users.Create(ctx, "ada@example.com", "hash")
+	if err != nil {
+		t.Fatal(err)
+	}
+	grace, err := users.Create(ctx, "grace@example.com", "hash")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for hash, owner := range map[string]int64{"phone": ada.ID, "laptop": ada.ID, "other": grace.ID} {
+		token := auth.RefreshToken{Hash: hash, Family: hash, Subject: strconv.FormatInt(owner, 10), ExpiresAt: time.Now().Add(time.Hour)}
+		if err := repo.Create(ctx, token); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if err := repo.RevokeUser(ctx, ada.ID); err != nil {
+		t.Fatalf("RevokeUser() = %v", err)
+	}
+
+	for _, hash := range []string{"phone", "laptop"} {
+		if _, err := repo.Consume(ctx, hash); !errors.Is(err, auth.ErrRefreshTokenNotFound) {
+			t.Errorf("Consume(%s) after RevokeUser = %v, want ErrRefreshTokenNotFound", hash, err)
+		}
+	}
+	if _, err := repo.Consume(ctx, "other"); err != nil {
+		t.Errorf("Consume() of another user's token = %v, want it untouched", err)
+	}
+}

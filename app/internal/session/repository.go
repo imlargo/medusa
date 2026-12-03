@@ -88,6 +88,16 @@ func (r *Repository) RevokeFamily(ctx context.Context, family string) error {
 	return nil
 }
 
+// RevokeUser removes every token of the user: every session, on every
+// device, ends at its next refresh. It is for when the account's credential
+// changed and whoever held the old one must not stay signed in.
+func (r *Repository) RevokeUser(ctx context.Context, userID int64) error {
+	if err := r.queries(ctx).DeleteRefreshTokensOfUser(ctx, userID); err != nil {
+		return fmt.Errorf("revoke the refresh tokens of user %d: %w", userID, err)
+	}
+	return nil
+}
+
 // DeleteExpired removes the tokens whose time has passed and returns how
 // many there were. Expired tokens are already refused; this keeps the table
 // from growing forever.
