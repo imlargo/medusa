@@ -43,6 +43,7 @@ import (
 	"github.com/imlargo/medusa/app/internal/events"
 	"github.com/imlargo/medusa/app/internal/identity"
 	"github.com/imlargo/medusa/app/internal/mails"
+	"github.com/imlargo/medusa/app/internal/org"
 	"github.com/imlargo/medusa/app/internal/session"
 	"github.com/imlargo/medusa/app/internal/store"
 	"github.com/imlargo/medusa/app/internal/throttle"
@@ -169,6 +170,7 @@ type Container struct {
 // Services holds the application services, one per feature that has one.
 type Services struct {
 	Account *account.Service
+	Org     *org.Service
 }
 
 // Handlers holds the HTTP handlers, one per feature.
@@ -177,6 +179,7 @@ type Handlers struct {
 	Account *account.Handler
 	Events  *events.Handler
 	Device  *device.Handler
+	Org     *org.Handler
 
 	// Providers serves the sign-in at identity providers.
 	Providers *account.ProviderHandler
@@ -536,6 +539,7 @@ func (c *Container) buildServices() *Services {
 
 	return &Services{
 		Account: account.NewService(c.Store, user.NewRepository(c.DB), session.NewRepository(c.DB), token.NewRepository(c.DB), identity.NewRepository(c.DB), c.JWT, c.Config.Auth.TokenExpiration, c.Config.Auth.RefreshExpiration, c.Config.Auth.RefreshReuseGrace, accountOpts...),
+		Org:     org.NewService(c.Store, org.NewRepository(c.DB)),
 	}
 }
 
@@ -545,6 +549,7 @@ func (c *Container) buildHandlers() *Handlers {
 		Account: account.NewHandler(c.Services.Account),
 		Events:  events.NewHandler(c.Events, c.EventsLifecycle, c.JWT, c.streamTickets(), c.Config.Auth.TokenExpiration),
 		Device:  device.NewHandler(c.Sockets, c.socketTickets(), c.Config.Auth.TokenExpiration),
+		Org:     org.NewHandler(c.Services.Org),
 
 		Providers: account.NewProviderHandler(c.Services.Account, c.Providers, c.signInStore(), c.Logger,
 			c.Config.Mail.FrontendURL+signInLandingPath,

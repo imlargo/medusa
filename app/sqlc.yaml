@@ -55,3 +55,13 @@ sql:
       go:
         <<: *go
         out: internal/identity/internal/db
+
+  - engine: postgresql
+    schema:
+      - internal/org/migrations
+      - internal/user/migrations # memberships.user_id references users, and a member is listed with the email
+    queries: internal/org/queries
+    gen:
+      go:
+        <<: *go
+        out: internal/org/internal/db

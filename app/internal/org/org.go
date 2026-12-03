@@ -1,0 +1,114 @@
+// Package org holds the organizations of the app: the tenants its users
+// work in. A user belongs to an organization through a membership, which
+// gives them a role in it.
+//
+// A request acts in the organization its path names, and only once the
+// caller's membership is read: Handler.Enter puts the organization in the
+// caller's auth.Principal as its tenant, and what the role allows as its
+// scopes.
+package org
+
+import (
+	"strings"
+	"time"
+)
+
+// Role is what a member is in an organization.
+type Role string
+
+// The roles, from the one that may do everything down.
+const (
+	// RoleOwner may do everything, including deleting the organization and
+	// making other owners. An organization always has one.
+	RoleOwner Role = "owner"
+
+	// RoleAdmin manages the organization and its members, except its
+	// owners.
+	RoleAdmin Role = "admin"
+
+	// RoleMember works in the organization and manages nothing of it.
+	RoleMember Role = "member"
+)
+
+// What a role allows on the organization itself, as scopes of the caller's
+// principal for the request.
+const (
+	// ScopeManage: change the organization.
+	ScopeManage = "organization:manage"
+
+	// ScopeDelete: delete the organization.
+	ScopeDelete = "organization:delete"
+
+	// ScopeManageMembers: change the role of a member, or remove one.
+	ScopeManageMembers = "members:manage"
+)
+
+// rank orders the roles: a higher one may do what a lower one may. Zero is
+// not a role.
+func (r Role) rank() int {
+	switch r {
+	case RoleOwner:
+		return 3
+	case RoleAdmin:
+		return 2
+	case RoleMember:
+		return 1
+	}
+	return 0
+}
+
+// Valid reports whether r is one of the roles.
+func (r Role) Valid() bool {
+	return r.rank() > 0
+}
+
+// Scopes are the scopes a member with the role has in its organization.
+func (r Role) Scopes() []string {
+	switch r {
+	case RoleOwner:
+		return []string{ScopeManage, ScopeManageMembers, ScopeDelete}
+	case RoleAdmin:
+		return []string{ScopeManage, ScopeManageMembers}
+	}
+	return nil
+}
+
+// mayChange reports whether a member with the role may turn a member who is
+// from into to, or remove them (to is then from). Members are managed from
+// admin up, and nobody gives or takes away a role above their own: only an
+// owner makes an owner, or stops one from being it.
+func (r Role) mayChange(from, to Role) bool {
+	return to.Valid() && r.rank() >= RoleAdmin.rank() && from.rank() <= r.rank() && to.rank() <= r.rank()
+}
+
+// Organization is a tenant, as one of its members sees it.
+type Organization struct {
+	ID        int64     `json:"id"`
+	Name      string    `json:"name"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
+
+	// Role is what the caller is in it.
+	Role Role `json:"role" enum:"owner,admin,member"`
+}
+
+// Member is a user in an organization.
+type Member struct {
+	UserID   int64     `json:"user_id"`
+	Email    string    `json:"email"`
+	Role     Role      `json:"role" enum:"owner,admin,member"`
+	JoinedAt time.Time `json:"joined_at"`
+}
+
+// MaxNameLength is the longest name of an organization, in bytes.
+const MaxNameLength = 80
+
+// NormalizeName is the name as it is stored: without the space around it.
+// A name that is then empty is ErrNameRequired.
+func NormalizeName(name string) (string, error) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return "", ErrNameRequired
+	}
+	return name, nil
+}
