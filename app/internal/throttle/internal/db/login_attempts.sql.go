@@ -23,11 +23,24 @@ func (q *Queries) DeleteLoginAttempts(ctx context.Context, key string) error {
 
 const deleteStaleLoginAttempts = `-- name: DeleteStaleLoginAttempts :execrows
 DELETE FROM login_attempts
-WHERE last_failed_at < $1
+WHERE key IN (
+    SELECT stale.key
+    FROM login_attempts stale
+    WHERE stale.last_failed_at < $1
+    LIMIT $2
+)
+AND last_failed_at < $1
 `
 
-func (q *Queries) DeleteStaleLoginAttempts(ctx context.Context, lastFailedAt pgtype.Timestamptz) (int64, error) {
-	result, err := q.db.Exec(ctx, deleteStaleLoginAttempts, lastFailedAt)
+type DeleteStaleLoginAttemptsParams struct {
+	LastFailedAt pgtype.Timestamptz
+	Limit        int32
+}
+
+// Again, on the row as it is once its lock is had: an attempt that
+// committed meanwhile made the count current.
+func (q *Queries) DeleteStaleLoginAttempts(ctx context.Context, arg DeleteStaleLoginAttemptsParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteStaleLoginAttempts, arg.LastFailedAt, arg.Limit)
 	if err != nil {
 		return 0, err
 	}
