@@ -701,3 +701,31 @@ func TestTheScheduleTimeZone(t *testing.T) {
 		t.Errorf("Load() with an unknown zone = %v, want an error that names %s", err, envScheduleZone)
 	}
 }
+
+// The websockets are shared through Postgres only when the deployment asks
+// for it, and a name that is not a backplane stops the process.
+func TestTheSocketBackplane(t *testing.T) {
+	validEnv(t)
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load() = %v", err)
+	}
+	if cfg.Runtime.SocketBackplane != "" {
+		t.Errorf("the socket backplane is %q by default, want none", cfg.Runtime.SocketBackplane)
+	}
+
+	t.Setenv(envSocketBackplane, SocketBackplanePostgres)
+	cfg, err = Load()
+	if err != nil {
+		t.Fatalf("Load() with postgres = %v", err)
+	}
+	if cfg.Runtime.SocketBackplane != SocketBackplanePostgres {
+		t.Errorf("the socket backplane is %q, want %q", cfg.Runtime.SocketBackplane, SocketBackplanePostgres)
+	}
+
+	t.Setenv(envSocketBackplane, "kafka")
+	if _, err := Load(); err == nil || !strings.Contains(err.Error(), envSocketBackplane) {
+		t.Errorf("Load() with an unknown backplane = %v, want an error that names %s", err, envSocketBackplane)
+	}
+}

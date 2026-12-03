@@ -3,6 +3,7 @@ package bootstrap
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strings"
@@ -13,10 +14,13 @@ import (
 
 	"github.com/imlargo/medusa"
 	"github.com/imlargo/medusa/auth"
+	"github.com/imlargo/medusa/postgres/backplane"
+	"github.com/imlargo/medusa/postgres/pgtest"
 	"github.com/imlargo/medusa/redis"
 	"github.com/imlargo/medusa/redis/redistest"
 	"github.com/imlargo/medusa/ws"
 
+	"github.com/imlargo/medusa/app/internal/database/migrations"
 	"github.com/imlargo/medusa/app/internal/device"
 )
 
@@ -242,15 +246,13 @@ func TestAShutdownClosesTheDeviceSocketWithAReasonToReconnect(t *testing.T) {
 	}
 }
 
-// A command sent to one replica reaches a device whose socket is open on
-// another: the two share nothing but Redis.
-func TestACommandSentToOneReplicaReachesADeviceOnAnother(t *testing.T) {
-	redisClient := redistest.New(t)
-	prefix := redistest.Prefix(t)
-
+// twoReplicas builds two containers whose hubs share plane and nothing
+// else, and starts both hubs.
+func twoReplicas(t *testing.T, plane func() ws.Backplane) (holder, other *Container) {
+	t.Helper()
 	replica := func() *Container {
 		c := newTestContainer(t, func(c *Container) {
-			c.Sockets = ws.NewHub(c.Logger, ws.WithBackplane(redis.NewBackplane(redisClient, prefix)))
+			c.Sockets = ws.NewHub(c.Logger, ws.WithBackplane(plane()))
 			c.Handlers.Device = device.NewHandler(c.Sockets, c.socketTickets(), time.Minute)
 		})
 
@@ -274,8 +276,13 @@ func TestACommandSentToOneReplicaReachesADeviceOnAnother(t *testing.T) {
 		}
 		return c
 	}
-	holder, other := replica(), replica()
+	return replica(), replica()
+}
 
+// commandReachesTheOtherReplica opens a device's socket on holder and sends
+// it a command through other.
+func commandReachesTheOtherReplica(t *testing.T, holder, other *Container) {
+	t.Helper()
 	phone := newStreamClient(t, holder)
 	echo(phone.connectDevice(holder.Sockets))
 
@@ -292,4 +299,27 @@ func TestACommandSentToOneReplicaReachesADeviceOnAnother(t *testing.T) {
 	if holder.Sockets.Len() != 1 || other.Sockets.Len() != 0 {
 		t.Errorf("sockets: holder %d, other %d, want 1 and 0", holder.Sockets.Len(), other.Sockets.Len())
 	}
+}
+
+// A command sent to one replica reaches a device whose socket is open on
+// another: the two share nothing but Redis.
+func TestACommandSentToOneReplicaReachesADeviceOnAnother(t *testing.T) {
+	redisClient := redistest.New(t)
+	prefix := redistest.Prefix(t)
+
+	holder, other := twoReplicas(t, func() ws.Backplane { return redis.NewBackplane(redisClient, prefix) })
+	commandReachesTheOtherReplica(t, holder, other)
+}
+
+// Without Redis the replicas share it through Postgres.
+func TestACommandSentToOneReplicaReachesADeviceOnAnotherThroughPostgres(t *testing.T) {
+	pool := pgtest.New(t, migrations.FS)
+	if err := backplane.Install(t.Context(), pool); err != nil {
+		t.Fatalf("Install() = %v", err)
+	}
+
+	holder, other := twoReplicas(t, func() ws.Backplane {
+		return backplane.New(pool, slog.New(slog.DiscardHandler), socketBackplane)
+	})
+	commandReachesTheOtherReplica(t, holder, other)
 }
