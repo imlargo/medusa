@@ -83,6 +83,8 @@ Batteries:
 | `mail/mailtest` | `Sender`: a `mail.Sender` for tests that keeps the messages (`Sent().To(addr).Subject(s)`), refuses what a real one refuses, and fails on demand (`FailWith`) |
 | `env` | `LoadDotEnv()`, `New()`: typed getters (`Required`, `Int`, `Duration`, `List`...) that collect every problem into `Err()` |
 
+The command, `cmd/medusa` (`github.com/imlargo/medusa/cmd/medusa`, standard library only): `medusa gen auth [-dir path]` writes the app's `session`, `token` and `identity` features into another application, with its module path and migrations stamped with the current time. It only creates files. See "Change the auth storage".
+
 ### App map
 
 ```

@@ -53,6 +53,17 @@ Each is its own module, with its own dependencies and versions. Choosing one is 
 | `mail/mailtest` | A `Sender` for tests that keeps the messages and refuses what a real one refuses | (same module) |
 | `env` | Typed environment variables with a `.env` fallback, reporting every problem at once | godotenv |
 
+## The `medusa` command
+
+A battery never imports another, so `auth` defines the stores it needs and the application implements them on its database. `medusa gen auth` writes that code into an application: the tables, sqlc queries and repositories of refresh tokens, one-time tokens and sign-in provider identities, as three features under `internal/`.
+
+```sh
+go install github.com/imlargo/medusa/cmd/medusa@latest
+medusa gen auth          # in the application's module, or with -dir
+```
+
+It only creates files. One the application already has is left as it is, so running it again is safe. It prints what is left to do by hand: the blocks of `sqlc.yaml`, the migration history and the wiring.
+
 ## Example
 
 ```go
@@ -92,6 +103,7 @@ The repository holds several modules, tied together by a committed `go.work`:
 
 - `/` is the core, `github.com/imlargo/medusa`.
 - `postgres/` and `auth/` are the batteries, `github.com/imlargo/medusa/postgres` and `github.com/imlargo/medusa/auth`.
+- `cmd/medusa/` is the `medusa` command, `github.com/imlargo/medusa/cmd/medusa`.
 - [`app/`](app/README.md) is an API built on them, `github.com/imlargo/medusa/app`. It is a working application and the starting point for new ones.
 
 From the root, `go test ./... ./api/... ./auth/... ./env/... ./mail/... ./postgres/... ./redis/... ./storage/... ./tracing/... ./app/...` checks every module against this checkout. `./...` alone stops at the nested modules.

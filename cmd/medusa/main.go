@@ -35,12 +35,13 @@ Run "medusa gen auth -h" for the flags of a command.
 `
 
 func main() {
-	if err := run(os.Args[1:], os.Stdout, time.Now()); err != nil {
-		if !errors.Is(err, flag.ErrHelp) {
-			fmt.Fprintln(os.Stderr, "medusa:", err)
-		}
-		os.Exit(1)
+	err := run(os.Args[1:], os.Stdout, time.Now())
+	if err == nil || errors.Is(err, flag.ErrHelp) {
+		// The flags of a command were asked for, and printed.
+		return
 	}
+	fmt.Fprintln(os.Stderr, "medusa:", err)
+	os.Exit(1)
 }
 
 // run executes the command args name and writes what it did to out. now
