@@ -229,7 +229,7 @@ D14 and D15 are decided.
 | 10.5 | **`LISTEN/NOTIFY`** to wake workers, polling as fallback | M | P2 | | #118 |
 | 10.6 | **Dashboards and alerts** for HTTP and jobs. Done: `ops/` and [operations.md](operations.md) | S | P1 | | #119 |
 | 10.7 | **Readiness that tolerates a blip** (4.4) and an **admin listener** (3.4). Done, unreleased: `health.WithGrace`, the `admin` package, `ADMIN_PORT` | M | P2 | | #120 |
-| 10.8 | **Cron names and time zones** | S | P2 | | #121 |
+| 10.8 | **Cron names and time zones**. Done, unreleased: `@daily` and its like, `mon-fri`, `queue.TimeZone` | S | P2 | | #121 |
 
 ### Phase 11: A mature API contract
 

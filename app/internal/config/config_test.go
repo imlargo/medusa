@@ -673,3 +673,31 @@ func TestTheAdminPortAndTheReadinessGrace(t *testing.T) {
 		}
 	}
 }
+
+// The clock jobs read their times in UTC unless the deployment names a
+// place, and a name nobody knows stops the process at startup.
+func TestTheScheduleTimeZone(t *testing.T) {
+	validEnv(t)
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load() = %v", err)
+	}
+	if cfg.Runtime.ScheduleZone != time.UTC {
+		t.Errorf("the schedule zone is %s by default, want UTC", cfg.Runtime.ScheduleZone)
+	}
+
+	t.Setenv(envScheduleZone, "Europe/Madrid")
+	cfg, err = Load()
+	if err != nil {
+		t.Fatalf("Load() = %v", err)
+	}
+	if cfg.Runtime.ScheduleZone.String() != "Europe/Madrid" {
+		t.Errorf("the schedule zone is %s, want Europe/Madrid", cfg.Runtime.ScheduleZone)
+	}
+
+	t.Setenv(envScheduleZone, "Mars/Olympus_Mons")
+	if _, err := Load(); err == nil || !strings.Contains(err.Error(), envScheduleZone) {
+		t.Errorf("Load() with an unknown zone = %v, want an error that names %s", err, envScheduleZone)
+	}
+}
