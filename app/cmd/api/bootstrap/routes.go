@@ -18,6 +18,7 @@ import (
 	"github.com/imlargo/medusa/app/internal/account"
 	"github.com/imlargo/medusa/app/internal/events"
 	"github.com/imlargo/medusa/app/internal/hosturl"
+	"github.com/imlargo/medusa/app/internal/session"
 	"github.com/imlargo/medusa/app/internal/user"
 )
 
@@ -255,6 +256,22 @@ func registerAccountRoutes(g apiGroups, c *Container) {
 		api.Description("Sets a new password with the token of the link that was mailed, and signs the account out on every device. The token works once."),
 		api.Errors(auth.ErrInvalidOneTimeToken, password.ErrTooShort, password.ErrTooLong),
 	)
+	api.Get(g.protected, "/auth/sessions", h.Sessions,
+		api.Summary("The signed-in user's sessions"),
+		api.Description("Every sign-in that can still get new tokens, the most recently used first. The one this request comes from is marked."),
+		api.Errors(auth.ErrInvalidToken),
+	)
+	api.Delete(g.protected, "/auth/sessions/{id}", h.EndSession,
+		api.Summary("Sign one session out"),
+		api.Description("The session gets no new tokens. Its access token works until it expires."),
+		api.Errors(auth.ErrInvalidToken, session.ErrNotFound),
+	)
+	api.Delete(g.protected, "/auth/sessions", h.EndOtherSessions,
+		api.Summary("Sign every other session out"),
+		api.Description("Ends every session of the user but the one this request comes from."),
+		api.Errors(auth.ErrInvalidToken, account.ErrCurrentSessionUnknown),
+	)
+
 	// Public: the link is often opened on another device than the one that
 	// registered. The token is the credential.
 	api.Post(g.public, "/auth/email/verify", h.VerifyEmail,

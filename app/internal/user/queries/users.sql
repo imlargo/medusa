@@ -20,6 +20,19 @@ UPDATE users
 SET password = $2, updated_at = now()
 WHERE id = $1;
 
+-- name: ReplaceUserPassword :execrows
+-- Only while the stored hash is still the one the caller proved to know.
+UPDATE users
+SET password = sqlc.arg(new_password), updated_at = now()
+WHERE id = sqlc.arg(id) AND password = sqlc.arg(old_password);
+
+-- name: LockUserPassword :one
+-- The stored hash, read behind any write of it that is in progress: the
+-- lock waits for a transaction that is replacing the password.
+SELECT password FROM users
+WHERE id = $1
+FOR SHARE;
+
 -- name: MarkUserEmailVerified :exec
 UPDATE users
 SET email_verified_at = now(), updated_at = now()

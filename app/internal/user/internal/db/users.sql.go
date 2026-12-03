@@ -82,6 +82,21 @@ func (q *Queries) GetUserByEmail(ctx context.Context, email string) (User, error
 	return i, err
 }
 
+const lockUserPassword = `-- name: LockUserPassword :one
+SELECT password FROM users
+WHERE id = $1
+FOR SHARE
+`
+
+// The stored hash, read behind any write of it that is in progress: the
+// lock waits for a transaction that is replacing the password.
+func (q *Queries) LockUserPassword(ctx context.Context, id int64) (string, error) {
+	row := q.db.QueryRow(ctx, lockUserPassword, id)
+	var password string
+	err := row.Scan(&password)
+	return password, err
+}
+
 const markUserEmailVerified = `-- name: MarkUserEmailVerified :exec
 UPDATE users
 SET email_verified_at = now(), updated_at = now()
@@ -91,6 +106,27 @@ WHERE id = $1 AND email_verified_at IS NULL
 func (q *Queries) MarkUserEmailVerified(ctx context.Context, id int64) error {
 	_, err := q.db.Exec(ctx, markUserEmailVerified, id)
 	return err
+}
+
+const replaceUserPassword = `-- name: ReplaceUserPassword :execrows
+UPDATE users
+SET password = $1, updated_at = now()
+WHERE id = $2 AND password = $3
+`
+
+type ReplaceUserPasswordParams struct {
+	NewPassword string
+	ID          int64
+	OldPassword string
+}
+
+// Only while the stored hash is still the one the caller proved to know.
+func (q *Queries) ReplaceUserPassword(ctx context.Context, arg ReplaceUserPasswordParams) (int64, error) {
+	result, err := q.db.Exec(ctx, replaceUserPassword, arg.NewPassword, arg.ID, arg.OldPassword)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const updateUserPassword = `-- name: UpdateUserPassword :exec

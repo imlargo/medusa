@@ -61,6 +61,29 @@ func (r *Repository) SetPassword(ctx context.Context, id int64, passwordHash str
 	return nil
 }
 
+// ReplacePassword sets the hash of the account's password to newHash if it
+// is still oldHash, and reports whether it was: a caller who proved to know
+// a password replaces that one, not whichever is stored by now.
+func (r *Repository) ReplacePassword(ctx context.Context, id int64, oldHash, newHash string) (bool, error) {
+	replaced, err := r.queries(ctx).ReplaceUserPassword(ctx, db.ReplaceUserPasswordParams{ID: id, OldPassword: oldHash, NewPassword: newHash})
+	if err != nil {
+		return false, classify("replace user password", err)
+	}
+	return replaced == 1, nil
+}
+
+// PasswordIs reports whether passwordHash is still the stored hash of the
+// account. It waits for a transaction that is replacing the password, so
+// the answer is about the password that stays. A session created for a
+// caller who proved the old password is checked with it.
+func (r *Repository) PasswordIs(ctx context.Context, id int64, passwordHash string) (bool, error) {
+	stored, err := r.queries(ctx).LockUserPassword(ctx, id)
+	if err != nil {
+		return false, classify("read user password", err)
+	}
+	return stored == passwordHash, nil
+}
+
 // MarkEmailVerified records that the owner of the account proved its
 // address is theirs. An account already verified keeps its first date.
 func (r *Repository) MarkEmailVerified(ctx context.Context, id int64) error {

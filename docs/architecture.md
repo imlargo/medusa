@@ -181,6 +181,8 @@ Signing in returns two tokens with different jobs.
 - **Bursts can be allowed.** With `JWT_REFRESH_REUSE_GRACE` (off by default), a token presented again within that window is the client's own burst: each request gets a token, and when one of them is rotated the others are retired. Without it, two refreshes racing with the same token count as a reuse. The window trades detection for convenience: a thief replaying inside it is not told apart.
 - **Logout** deletes the session's tokens. The access token already issued works until it expires, which is why it is short-lived.
 - **Cleanup.** The worker deletes expired refresh tokens and one-time tokens daily (`account.purge_sessions`).
+- **Sessions.** A sign-in and every token rotated from it are one session. Its ID is the `sid` claim of its access tokens, so a request says which session it comes from. `GET /v1/auth/sessions` lists the user's sessions with when each started, when it last got new tokens and the `User-Agent` of the client that last used it, and marks the caller's. `DELETE /v1/auth/sessions/{id}` ends one, `DELETE /v1/auth/sessions` every other one. An access token signed before sessions had IDs names none: it is listed with no session marked, and ending the others answers 422 `account.current_session_unknown` until it is refreshed.
+- **A revocation is final.** A refresh consumes its token and then stores the next one, as two statements, and a revocation deletes the tokens it can see. So the two take turns on the user's row: storing the next token locks it `FOR SHARE` in the transaction of the insert, and every revocation (sign-out, a reused token, ending a session, a reset) locks it `FOR NO KEY UPDATE` before its delete. Whichever comes first, the refresh finds its token gone and stores nothing, or the revocation waits and deletes the new token too. A sign-in reads the password again under the same lock, in the transaction that creates its session: one that proved the old password while a reset was committing gets no session, and a reset that starts later ends the one it got. Refreshes do not wait for each other. The price is a row lock on the user per refresh, and a client that ends its other sessions in the instant between the two statements of its own refresh gets 422 `account.current_session_unknown` once.
 
 ### A forgotten password
 
@@ -192,7 +194,6 @@ Signing in returns two tokens with different jobs.
 The link works once, for 30 minutes. Known limits:
 
 - Access tokens issued before the reset work until they expire.
-- A session created while the reset commits can survive it: a sign-in that verified the old password, or a refresh in flight, a few milliseconds before. Closing it needs a per-user counter that a new session is checked against (#154).
 - The address of a request is in the job's payload for as long as the queue keeps the job: 7 days by default for one that finished, and until someone removes it for one that failed. That is also true of an address with no account.
 - `POST /v1/auth/register` still says when an email is taken, so the reset not saying it only protects an API whose registration does not.
 

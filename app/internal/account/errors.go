@@ -17,6 +17,11 @@ var (
 	// endpoint cannot be used to find out which emails have accounts.
 	ErrInvalidCredentials = apperr.Unauthenticated("account.invalid_credentials", "invalid email or password")
 
+	// ErrCurrentSessionUnknown: the access token does not say which session
+	// it belongs to, as the ones signed before sessions were listed do not.
+	// The client refreshes it and asks again.
+	ErrCurrentSessionUnknown = apperr.FailedPrecondition("account.current_session_unknown", "refresh the access token and try again")
+
 	// ErrEmailNotVerified: the route is for accounts whose owner proved the
 	// address is theirs. The client offers to send the verification again.
 	ErrEmailNotVerified = apperr.PermissionDenied("account.email_not_verified", "verify your email address to do this")

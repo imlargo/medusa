@@ -45,6 +45,13 @@ type RefreshToken struct {
 // database: this battery imports none.
 type RefreshStore interface {
 	// Create stores token.
+	//
+	// A store may refuse a token whose Parent it no longer holds, with
+	// [ErrRefreshTokenNotFound]: the session was revoked between the use of
+	// the parent and this call, and the rotation then fails as it would
+	// have a moment later. Checking it in the statement that inserts, with
+	// the parent's row locked, is what keeps a refresh that is in flight
+	// from outliving a revocation.
 	Create(ctx context.Context, token RefreshToken) error
 
 	// Consume marks the token with hash as used and returns it, saying
@@ -120,41 +127,80 @@ func NewRefresher(store RefreshStore, ttl time.Duration, opts ...RefresherOption
 	return r
 }
 
-// Issue starts a session for subject and returns its first refresh token.
-func (r *Refresher) Issue(ctx context.Context, subject string) (string, error) {
-	return r.create(ctx, subject, rand.Text(), "")
+// Grant is a refresh token and the session it belongs to.
+type Grant struct {
+	// Subject is who the session is of.
+	Subject string
+
+	// Session identifies the session: every refresh token rotated from one
+	// sign-in has the same. It is the Family of the stored tokens. Sign the
+	// access token [WithSession] it, and the principal of a request says
+	// which session it comes from. It is not a credential.
+	Session string
+
+	// RefreshToken is the token to hand to the client. It is not stored and
+	// cannot be read back.
+	RefreshToken string
 }
 
-// Rotate trades token for the next one of its session. It returns the
-// subject, to sign a new access token for, and the new refresh token; the
-// old one stops working. Any token that cannot be traded is
+// Start begins a session for subject and returns its first refresh token.
+func (r *Refresher) Start(ctx context.Context, subject string) (Grant, error) {
+	session := rand.Text()
+	token, err := r.create(ctx, subject, session, "")
+	if err != nil {
+		return Grant{}, err
+	}
+	return Grant{Subject: subject, Session: session, RefreshToken: token}, nil
+}
+
+// Renew trades token for the next one of its session: the old one stops
+// working. The grant says whose session it is and which, to sign a new
+// access token for. Any token that cannot be traded is
 // [ErrInvalidRefreshToken], with the reason as its cause.
-func (r *Refresher) Rotate(ctx context.Context, token string) (subject, next string, err error) {
+func (r *Refresher) Renew(ctx context.Context, token string) (Grant, error) {
 	stored, err := r.store.Consume(ctx, HashToken(token))
 	if errors.Is(err, ErrRefreshTokenNotFound) {
-		return "", "", ErrInvalidRefreshToken.WithCause(err)
+		return Grant{}, ErrInvalidRefreshToken.WithCause(err)
 	}
 	if err != nil {
-		return "", "", fmt.Errorf("consume refresh token: %w", err)
+		return Grant{}, fmt.Errorf("consume refresh token: %w", err)
 	}
 
 	// Inside the grace a second use is the client's own burst: it is served
 	// like the first, with a sibling of the token the first one got.
 	if stored.Reused && stored.UsedAgo > r.grace {
 		if err := r.store.RevokeFamily(ctx, stored.Family); err != nil {
-			return "", "", fmt.Errorf("revoke a reused refresh token's session: %w", err)
+			return Grant{}, fmt.Errorf("revoke a reused refresh token's session: %w", err)
 		}
-		return "", "", ErrInvalidRefreshToken.WithCause(errors.New("refresh token reused: its session was revoked"))
+		return Grant{}, ErrInvalidRefreshToken.WithCause(errors.New("refresh token reused: its session was revoked"))
 	}
 	if time.Now().After(stored.ExpiresAt) {
-		return "", "", ErrInvalidRefreshToken.WithCause(errors.New("refresh token expired"))
+		return Grant{}, ErrInvalidRefreshToken.WithCause(errors.New("refresh token expired"))
 	}
 
-	next, err = r.create(ctx, stored.Subject, stored.Family, stored.Hash)
-	if err != nil {
-		return "", "", err
+	next, err := r.create(ctx, stored.Subject, stored.Family, stored.Hash)
+	if errors.Is(err, ErrRefreshTokenNotFound) {
+		// The session was revoked after the token was consumed.
+		return Grant{}, ErrInvalidRefreshToken.WithCause(errors.New("refresh token's session was revoked"))
 	}
-	return stored.Subject, next, nil
+	if err != nil {
+		return Grant{}, err
+	}
+	return Grant{Subject: stored.Subject, Session: stored.Family, RefreshToken: next}, nil
+}
+
+// Issue is [Refresher.Start] for a caller that does not need the session:
+// it returns the first refresh token alone.
+func (r *Refresher) Issue(ctx context.Context, subject string) (string, error) {
+	grant, err := r.Start(ctx, subject)
+	return grant.RefreshToken, err
+}
+
+// Rotate is [Refresher.Renew] for a caller that does not need the session:
+// it returns the subject and the new refresh token.
+func (r *Refresher) Rotate(ctx context.Context, token string) (subject, next string, err error) {
+	grant, err := r.Renew(ctx, token)
+	return grant.Subject, grant.RefreshToken, err
 }
 
 // Revoke ends the session token belongs to: signing out. A token that is

@@ -168,18 +168,45 @@ func (s *Service) Login(ctx context.Context, email, plain string) (*Session, err
 		return nil, ErrInvalidCredentials
 	}
 
+	// proven is the hash the caller proved to know the password of.
+	proven := found.Password
 	if rehash {
 		// The stored hash is from an older scheme or weaker parameters, and
 		// this is the one moment the plain password is known. Failing to
 		// upgrade it must not fail the sign-in: it is tried again next time.
+		// It replaces the hash that was verified and no other: hashing takes
+		// long, and a reset that finished meanwhile is not written over.
 		if upgraded, hashErr := s.passwords.Hash(ctx, plain); hashErr == nil {
-			if s.users.SetPassword(ctx, found.ID, upgraded) == nil {
+			if replaced, err := s.users.ReplacePassword(ctx, found.ID, found.Password, upgraded); err == nil && replaced {
 				s.forgetUser(ctx, found.ID)
+				proven = upgraded
 			}
 		}
 	}
 
-	return s.sessionFor(ctx, found)
+	// The password may have been replaced since it was read above, by a
+	// reset that signs every session out. So the hash is read again, behind
+	// any reset in progress, and the session is created in the transaction
+	// that holds that read's lock: a reset that starts now waits for the
+	// session to be committed, and then ends it with the others.
+	var signedIn *Session
+	err = s.store.WithTx(ctx, func(ctx context.Context) error {
+		current, err := s.users.PasswordIs(ctx, found.ID, proven)
+		if errors.Is(err, user.ErrNotFound) || (err == nil && !current) {
+			// The account was deleted, or the caller proved a password that
+			// is no longer the account's.
+			return ErrInvalidCredentials
+		}
+		if err != nil {
+			return err
+		}
+		signedIn, err = s.sessionFor(ctx, found)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return signedIn, nil
 }
 
 // Refresh trades a refresh token for new tokens. The refresh token is
@@ -187,21 +214,21 @@ func (s *Service) Login(ctx context.Context, email, plain string) (*Session, err
 // is auth.ErrInvalidRefreshToken, and a used one also ends its session
 // everywhere: it was copied.
 func (s *Service) Refresh(ctx context.Context, refreshToken string) (*Tokens, error) {
-	subject, next, err := s.refresher.Rotate(ctx, refreshToken)
+	grant, err := s.refresher.Renew(ctx, refreshToken)
 	if err != nil {
 		return nil, err
 	}
 
-	userID, err := strconv.ParseInt(subject, 10, 64)
+	userID, err := strconv.ParseInt(grant.Subject, 10, 64)
 	if err != nil {
 		return nil, ErrTokenIssueFailed.WithCause(err)
 	}
-	access, err := s.tokens.Sign(userID, time.Now().Add(s.accessTTL))
+	access, err := s.tokens.Sign(userID, time.Now().Add(s.accessTTL), auth.WithSession(grant.Session))
 	if err != nil {
 		return nil, ErrTokenIssueFailed.WithCause(err)
 	}
 
-	return &Tokens{AccessToken: access, RefreshToken: next}, nil
+	return &Tokens{AccessToken: access, RefreshToken: grant.RefreshToken}, nil
 }
 
 // Logout ends the session refreshToken belongs to. Its access token keeps
@@ -275,6 +302,60 @@ func (s *Service) ResetPassword(ctx context.Context, resetToken, plain string) e
 		s.forgetUser(ctx, userID)
 		return s.store.Publish(ctx, EventPasswordChanged, PasswordChanged{UserID: userID})
 	})
+}
+
+// ActiveSession is one of the user's sessions, as the user sees it.
+type ActiveSession struct {
+	ID         string    `json:"id" doc:"Identifies the session, to end it"`
+	StartedAt  time.Time `json:"started_at" doc:"When the user signed in"`
+	LastUsedAt time.Time `json:"last_used_at" doc:"When the session last got new tokens"`
+	UserAgent  string    `json:"user_agent" doc:"What the client that last used the session called itself. Empty when it did not say"`
+	Current    bool      `json:"current" doc:"Whether it is the session this request comes from"`
+}
+
+// Sessions lists the sessions of the user that can still get new tokens,
+// the most recently used first. current is the session of the request,
+// which is marked; empty marks none.
+func (s *Service) Sessions(ctx context.Context, userID int64, current string) ([]ActiveSession, error) {
+	sessions, err := s.sessions.List(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+
+	active := make([]ActiveSession, len(sessions))
+	for i, one := range sessions {
+		active[i] = ActiveSession{
+			ID:         one.ID,
+			StartedAt:  one.StartedAt,
+			LastUsedAt: one.LastUsedAt,
+			UserAgent:  one.UserAgent,
+			Current:    one.ID == current,
+		}
+	}
+	return active, nil
+}
+
+// EndSession signs one session of the user out: it gets no new tokens. One
+// the user does not have is session.ErrNotFound. Its access token works
+// until it expires.
+func (s *Service) EndSession(ctx context.Context, userID int64, id string) error {
+	return s.sessions.Revoke(ctx, userID, id)
+}
+
+// EndOtherSessions signs the user out everywhere but in the session of the
+// request. A request whose token names no session is
+// ErrCurrentSessionUnknown: without it there would be nothing to keep.
+func (s *Service) EndOtherSessions(ctx context.Context, userID int64, current string) error {
+	if current == "" {
+		return ErrCurrentSessionUnknown
+	}
+	err := s.sessions.RevokeOthers(ctx, userID, current)
+	if errors.Is(err, session.ErrNotFound) {
+		// The session of the token ended since it was signed. Ending "the
+		// others" would end every one.
+		return ErrCurrentSessionUnknown.WithCause(err)
+	}
+	return err
 }
 
 // RequestEmailVerification has the verification link mailed again to the
@@ -412,18 +493,20 @@ func (s *Service) forgetUser(ctx context.Context, userID int64) {
 }
 
 func (s *Service) sessionFor(ctx context.Context, u *user.User) (*Session, error) {
-	access, err := s.tokens.Sign(u.ID, time.Now().Add(s.accessTTL))
+	grant, err := s.refresher.Start(ctx, strconv.FormatInt(u.ID, 10))
 	if err != nil {
 		return nil, ErrTokenIssueFailed.WithCause(err)
 	}
 
-	refresh, err := s.refresher.Issue(ctx, strconv.FormatInt(u.ID, 10))
+	// The access token names its session, so a request says which of the
+	// user's sessions it comes from.
+	access, err := s.tokens.Sign(u.ID, time.Now().Add(s.accessTTL), auth.WithSession(grant.Session))
 	if err != nil {
 		return nil, ErrTokenIssueFailed.WithCause(err)
 	}
 
 	return &Session{
 		User:   *u,
-		Tokens: Tokens{AccessToken: access, RefreshToken: refresh},
+		Tokens: Tokens{AccessToken: access, RefreshToken: grant.RefreshToken},
 	}, nil
 }

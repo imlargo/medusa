@@ -51,9 +51,12 @@ type Subject interface {
 
 // Claims are the validated contents of a token.
 type Claims[S Subject] struct {
-	Subject   S
-	Scopes    []string
-	Tenant    string
+	Subject S
+	Scopes  []string
+	Tenant  string
+	// Session is the session the token belongs to, when it was signed
+	// [WithSession]. Empty otherwise.
+	Session   string
 	IssuedAt  time.Time
 	ExpiresAt time.Time
 }
@@ -64,6 +67,8 @@ type tokenClaims struct {
 	jwt.RegisteredClaims
 	Scope  string `json:"scope,omitempty"`
 	Tenant string `json:"tenant,omitempty"`
+	// Session is the "sid" claim of OpenID Connect.
+	Session string `json:"sid,omitempty"`
 }
 
 // SignOption adds to one token.
@@ -82,6 +87,15 @@ func WithScopes(scopes ...string) SignOption {
 // replayed to another.
 func ForAudience(audiences ...string) SignOption {
 	return func(c *tokenClaims) { c.Audience = audiences }
+}
+
+// WithSession names the session the token belongs to, in its "sid" claim:
+// the [Grant.Session] of the refresh token it was issued with. The
+// principal of a request then says which of the user's sessions is asking
+// ([Principal.Session]), which is what "sign out every other device" needs.
+// It is an identifier, not a credential.
+func WithSession(id string) SignOption {
+	return func(c *tokenClaims) { c.Session = id }
 }
 
 // WithTenant binds the token to one tenant.
@@ -298,6 +312,7 @@ func claimsOf[S Subject](registered tokenClaims) (*Claims[S], error) {
 		Subject:   subject,
 		Scopes:    strings.Fields(registered.Scope),
 		Tenant:    registered.Tenant,
+		Session:   registered.Session,
 		ExpiresAt: registered.ExpiresAt.Time,
 	}
 	if registered.IssuedAt != nil {
@@ -347,6 +362,7 @@ func (c *Claims[S]) principal() Principal {
 		Subject: formatSubject(c.Subject),
 		Tenant:  c.Tenant,
 		Scopes:  c.Scopes,
+		Session: c.Session,
 		Method:  MethodJWT,
 	}
 }

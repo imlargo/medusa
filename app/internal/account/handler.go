@@ -7,6 +7,7 @@ import (
 	"github.com/imlargo/medusa/api"
 	"github.com/imlargo/medusa/auth"
 
+	"github.com/imlargo/medusa/app/internal/session"
 	"github.com/imlargo/medusa/app/internal/user"
 )
 
@@ -70,17 +71,17 @@ func NewHandler(service *Service) *Handler {
 
 // Login exchanges credentials for a session.
 func (h *Handler) Login(ctx context.Context, in *LoginInput) (*Session, error) {
-	return h.service.Login(ctx, in.Body.Email, in.Body.Password)
+	return h.service.Login(fromClient(ctx), in.Body.Email, in.Body.Password)
 }
 
 // Register creates an account and signs it in.
 func (h *Handler) Register(ctx context.Context, in *RegisterInput) (*Session, error) {
-	return h.service.Register(ctx, in.Body.Email, in.Body.Password)
+	return h.service.Register(fromClient(ctx), in.Body.Email, in.Body.Password)
 }
 
 // Refresh trades a refresh token for new tokens.
 func (h *Handler) Refresh(ctx context.Context, in *RefreshInput) (*Tokens, error) {
-	return h.service.Refresh(ctx, in.Body.RefreshToken)
+	return h.service.Refresh(fromClient(ctx), in.Body.RefreshToken)
 }
 
 // Logout ends the session a refresh token belongs to.
@@ -97,6 +98,65 @@ func (h *Handler) ForgotPassword(ctx context.Context, in *ForgotPasswordInput) (
 // ResetPassword sets a new password with the token of a mailed link.
 func (h *Handler) ResetPassword(ctx context.Context, in *ResetPasswordInput) (*api.Empty, error) {
 	return nil, h.service.ResetPassword(ctx, in.Body.Token, in.Body.Password)
+}
+
+// fromClient says what client the request comes from, for the session it
+// starts or continues to be recognized by.
+func fromClient(ctx context.Context) context.Context {
+	if r := api.Request(ctx); r != nil {
+		return session.WithUserAgent(ctx, r.UserAgent())
+	}
+	return ctx
+}
+
+// EndSessionInput names the session to end.
+type EndSessionInput struct {
+	ID string `path:"id" minLength:"1" maxLength:"64" doc:"The id of the session, from the list"`
+}
+
+// Sessions lists the signed-in user's sessions, the one of this request
+// marked.
+func (h *Handler) Sessions(ctx context.Context, _ *struct{}) (*api.List[ActiveSession], error) {
+	caller, userID, err := signedIn(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	sessions, err := h.service.Sessions(ctx, userID, caller.Session)
+	if err != nil {
+		return nil, err
+	}
+	// All of them: a user has a handful.
+	return api.NewList(sessions, 0, nil), nil
+}
+
+// EndSession signs one of the user's sessions out.
+func (h *Handler) EndSession(ctx context.Context, in *EndSessionInput) (*api.Empty, error) {
+	_, userID, err := signedIn(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return nil, h.service.EndSession(ctx, userID, in.ID)
+}
+
+// EndOtherSessions signs the user out everywhere but here.
+func (h *Handler) EndOtherSessions(ctx context.Context, _ *struct{}) (*api.Empty, error) {
+	caller, userID, err := signedIn(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return nil, h.service.EndOtherSessions(ctx, userID, caller.Session)
+}
+
+// signedIn returns the caller and its user ID.
+func signedIn(ctx context.Context) (auth.Principal, int64, error) {
+	caller, _ := auth.PrincipalFrom(ctx)
+	userID, ok := auth.SubjectFrom[int64](ctx)
+	if !ok {
+		// Only reachable if the route is registered without auth.Middleware.
+		return auth.Principal{}, 0, medusa.ErrMissingCredentials
+	}
+	return caller, userID, nil
 }
 
 // VerifyEmail verifies the address a link was mailed to.
