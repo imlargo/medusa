@@ -470,7 +470,11 @@ func newMailSender(cfg config.MailConfig, logger *slog.Logger) (mail.Sender, err
 		return mail.NewLog(logger, mail.WithFrom(cfg.From)), nil
 	}
 
-	sender, err := mail.NewSMTP(cfg.URL, mail.WithFrom(cfg.From))
+	opts := []mail.Option{mail.WithFrom(cfg.From)}
+	if cfg.WithoutTLS {
+		opts = append(opts, mail.WithoutTLS())
+	}
+	sender, err := mail.NewSMTP(cfg.URL, opts...)
 	if err != nil {
 		return nil, fmt.Errorf("initialize mail: %w", err)
 	}

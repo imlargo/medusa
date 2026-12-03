@@ -50,20 +50,9 @@ import (
 	"uuid"
 
 	"github.com/imlargo/medusa/postgres"
+	"github.com/imlargo/medusa/postgres/events/internal/wire"
 	"github.com/imlargo/medusa/postgres/queue"
 )
-
-// dispatchKind is the kind of the job a published event is. Its handler
-// turns it into one job per subscriber.
-const dispatchKind = "medusa.event"
-
-// envelope is an event as it travels in a job's payload.
-type envelope struct {
-	ID          string          `json:"id"`
-	Name        string          `json:"name"`
-	PublishedAt time.Time       `json:"published_at"`
-	Data        json.RawMessage `json:"data"`
-}
 
 // Event is an event as a subscriber receives it.
 type Event[T any] struct {
@@ -81,8 +70,8 @@ type Event[T any] struct {
 
 // Publish publishes an event outside a transaction. See [PublishTx].
 func Publish(ctx context.Context, jobs *queue.Client, name string, data any, opts ...queue.EnqueueOption) (string, error) {
-	return publish(ctx, name, data, func(env envelope) error {
-		_, _, err := jobs.Enqueue(ctx, dispatchKind, env, opts...)
+	return publish(ctx, name, data, func(env wire.Envelope) error {
+		_, _, err := jobs.Enqueue(ctx, wire.DispatchKind, env, opts...)
 		return err
 	})
 }
@@ -92,13 +81,13 @@ func Publish(ctx context.Context, jobs *queue.Client, name string, data any, opt
 // event's ID. opts shape the job that carries the event to its subscribers
 // (queue.In, queue.Priority), not the subscribers' own jobs.
 func PublishTx(ctx context.Context, jobs *queue.Client, tx postgres.Conn, name string, data any, opts ...queue.EnqueueOption) (string, error) {
-	return publish(ctx, name, data, func(env envelope) error {
-		_, _, err := jobs.EnqueueTx(ctx, tx, dispatchKind, env, opts...)
+	return publish(ctx, name, data, func(env wire.Envelope) error {
+		_, _, err := jobs.EnqueueTx(ctx, tx, wire.DispatchKind, env, opts...)
 		return err
 	})
 }
 
-func publish(ctx context.Context, name string, data any, enqueue func(envelope) error) (string, error) {
+func publish(ctx context.Context, name string, data any, enqueue func(wire.Envelope) error) (string, error) {
 	if name == "" {
 		return "", fmt.Errorf("events: publish: the event has no name")
 	}
@@ -108,7 +97,7 @@ func publish(ctx context.Context, name string, data any, enqueue func(envelope) 
 		return "", fmt.Errorf("events: publish %s: encode data: %w", name, err)
 	}
 
-	env := envelope{ID: uuid.New().String(), Name: name, PublishedAt: time.Now().UTC(), Data: encoded}
+	env := wire.Envelope{ID: uuid.New().String(), Name: name, PublishedAt: time.Now().UTC(), Data: encoded}
 	if err := enqueue(env); err != nil {
 		return "", fmt.Errorf("events: publish %s: %w", name, err)
 	}
@@ -165,7 +154,7 @@ func Subscribe[T any](s *Subscribers, event, name string, fn func(ctx context.Co
 	sub := subscriber{
 		name: name,
 		handler: func(ctx context.Context, job *queue.Job) error {
-			var env envelope
+			var env wire.Envelope
 			if err := json.Unmarshal(job.Payload, &env); err != nil {
 				return queue.Permanent(fmt.Errorf("decode event: %w", err))
 			}
@@ -187,7 +176,7 @@ func Subscribe[T any](s *Subscribers, event, name string, fn func(ctx context.Co
 // The worker has to serve the queue events are published to, and the queues
 // of the subscribers.
 func (s *Subscribers) Attach(worker *queue.Worker) {
-	worker.Handle(dispatchKind, s.dispatch)
+	worker.Handle(wire.DispatchKind, s.dispatch)
 	for _, subs := range s.byEvent {
 		for _, sub := range subs {
 			worker.Handle(sub.name, sub.handler, sub.handle...)
@@ -200,7 +189,7 @@ func (s *Subscribers) Attach(worker *queue.Worker) {
 // job is skipped, so a dispatch that failed halfway only adds what is
 // missing.
 func (s *Subscribers) dispatch(ctx context.Context, job *queue.Job) error {
-	var env envelope
+	var env wire.Envelope
 	if err := json.Unmarshal(job.Payload, &env); err != nil {
 		return queue.Permanent(fmt.Errorf("decode event: %w", err))
 	}

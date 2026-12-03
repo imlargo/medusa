@@ -1,9 +1,20 @@
-.PHONY: dev run worker migrate test vet build sqlc clean
+.PHONY: up down dev run worker migrate test vet build sqlc clean
 
 # Code generators run from pinned images, so the generated code does not
 # depend on what is installed on the machine that ran them.
 SQLC_IMAGE := sqlc/sqlc:1.30.0
 DOCKER_RUN := docker run --rm -u "$$(id -u):$$(id -g)"
+
+# Starts Postgres, Redis, Mailpit and Jaeger (compose.yaml) and waits until
+# the first three report healthy. Jaeger has no health check: it only has to
+# be running.
+up:
+	docker compose up --detach --wait
+
+# Stops them. The database keeps its data; `docker compose down --volumes`
+# deletes it.
+down:
+	docker compose down
 
 dev:
 	air

@@ -13,8 +13,9 @@ const (
 	envDatabaseURL = "DATABASE_URL"
 	envRedisURL    = "REDIS_URL"
 
-	envMailURL  = "MAIL_URL"
-	envMailFrom = "MAIL_FROM"
+	envMailURL        = "MAIL_URL"
+	envMailFrom       = "MAIL_FROM"
+	envMailWithoutTLS = "MAIL_WITHOUT_TLS"
 
 	envJWTSecret            = "JWT_SECRET"
 	envJWTIssuer            = "JWT_ISSUER"
@@ -86,3 +87,7 @@ const (
 // shorter than the 256-bit digest weaken the signature, so anything under 32
 // bytes is rejected instead of silently deployed.
 const minJWTSecretLength = 32
+
+// exampleJWTSecret is the JWT_SECRET of .env.example. Anyone can read it, so
+// it is refused outside development. A test keeps the two equal.
+const exampleJWTSecret = "development-only-secret-do-not-deploy"
