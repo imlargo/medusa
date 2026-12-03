@@ -119,7 +119,8 @@ const passwordResetPath = "/reset-password"
 
 // verifyEmailPath is the page of the frontend that takes the token of a
 // verification link, from the fragment of its URL, and sends it to
-// POST /v1/auth/email/verify.
+// POST /v1/auth/email/verify with the access token of the account, after a
+// sign-in if the link is opened where there is none.
 const verifyEmailPath = "/verify-email"
 
 // changeEmailPath is the page of the frontend that takes the token of a

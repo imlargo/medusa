@@ -362,7 +362,7 @@ func (s *Service) IssuePasswordReset(ctx context.Context, email string) (*user.U
 
 // ResetPassword sets the password of the account a reset link was mailed
 // to, and signs it out everywhere: whoever knew the old password, or held a
-// session of the account, is out. A token that is unknown, expired, used or
+// session of the account, is out. The address is verified by it. A token that is unknown, expired, used or
 // replaced by a newer link is auth.ErrInvalidOneTimeToken; a password the
 // policy rejects is the policy's error, and leaves the link usable.
 //
@@ -403,6 +403,14 @@ func (s *Service) ResetPassword(ctx context.Context, resetToken, plain string) e
 		// A change of address asked for with the old password is not the
 		// owner's to confirm any more.
 		if err := s.users.SetPendingEmail(ctx, userID, ""); err != nil {
+			return err
+		}
+		// Whoever followed the link reads the mailbox and now has the only
+		// password: the address is theirs. A verification link that is
+		// still out is left alone, since voiding it here would take the
+		// account first and that token second, the other way round from
+		// VerifyEmail.
+		if err := s.users.MarkEmailVerified(ctx, userID); err != nil {
 			return err
 		}
 		owner, err := s.users.Get(ctx, userID)
@@ -729,7 +737,8 @@ func (s *Service) IssueEmailVerification(ctx context.Context, userID int64) (*us
 // link alone verified it, the owner of the mailbox who followed it would
 // verify an account whose password the registrant chose, and a sign-in at
 // an identity provider would then link the owner to it. The owner who has
-// no session takes the account with a password reset instead.
+// no session takes the account with a password reset instead, which
+// verifies the address too.
 func (s *Service) VerifyEmail(ctx context.Context, userID int64, verification string) error {
 	return s.store.WithTx(ctx, func(ctx context.Context) error {
 		subject, err := s.verifies.Redeem(ctx, verification)

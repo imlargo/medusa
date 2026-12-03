@@ -264,7 +264,7 @@ func registerAccountRoutes(g apiGroups, c *Container) {
 	)
 	api.Post(g.public, "/auth/password/reset", h.ResetPassword,
 		api.Summary("Reset the password"),
-		api.Description("Sets a new password with the token of the link that was mailed, and signs the account out on every device. The token works once."),
+		api.Description("Sets a new password with the token of the link that was mailed, and signs the account out on every device. The address of the account is verified by it. The token works once."),
 		api.Errors(auth.ErrInvalidOneTimeToken, password.ErrTooShort, password.ErrTooLong),
 	)
 	api.Get(g.protected, "/auth/sessions", h.Sessions,
