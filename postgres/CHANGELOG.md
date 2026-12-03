@@ -4,6 +4,18 @@ All notable changes to `github.com/imlargo/medusa/postgres`. The format follows 
 
 ## [Unreleased]
 
+### Added
+
+- `queue/queueadmin`: an `http.Handler` to look at the queue and act on it without a SQL session, for the port the worker serves its metrics on. `New(jobs, logger, token, opts...)` serves `GET /queues` (ready, scheduled, running and failed jobs per queue and per kind, and the age of the oldest ready job), `GET /failed` and `GET /jobs` (failed jobs with their error, and jobs that wait or run; filtered by `queue` and `kind`, and `/jobs` by `state`; paged with `limit`, 50 by default and 500 at most, and `before`), `POST /jobs/{id}/retry` and `POST /jobs/{id}/cancel`, and a page at `/` that calls them. An error is `{"code", "error"}` with the codes `unauthorized`, `invalid_request`, `not_found` and `internal`. Every route but the page needs `Authorization: Bearer <token>`; the page is static, holds no data and keeps the token for the tab. `New` panics on a token shorter than `MinTokenLength` (32 bytes), or with a space or a line break around it. A retry and a cancel are logged. `WithoutPayloads()` leaves the payloads out, for queues that carry personal data; the error of a job is always listed as its handler returned it.
+- `queue.Step(ctx, name, fn)`: a part of a handler that runs once per job. A step that returned nil is recorded in the job's row, in a write only the run that holds the lease can make, and every later run of the job skips it; a run that lost the job gets `ErrLeaseLost`. `queue.StepValue[T]` also stores what the step returned, as JSON of at most `MaxStepValue` (64 KiB), and returns it to the later runs. A step is safe to repeat all the same: a worker that dies between the step's end and its record runs it again, unless the step is called inside `postgres.Transact`, where the record commits with what the step wrote. Outside a handler's context both return `ErrStepOutsideJob`. `Client.Retry` keeps the steps of a failed job. `Install` adds the column `steps` to `medusa_jobs`: run it, as `migrate` does, before deploying workers with this version.
+- `queue.Client.KindStats`: what `Stats` says of a queue, per kind in it, as `[]KindStats`.
+- `queue.Client.Active(ctx, ActiveFilter)`: the jobs that wait or run, newest first, as `ActiveJob`: 100 unless `ActiveFilter.Limit` says otherwise.
+- `queue.Client.CancelJob(ctx, id)`: `Cancel` for a job named by its ID, with the same rules. A job enqueued without a key could not be canceled before.
+
+### Fixed
+
+- `queue.Client.Failed` with a `BeforeID` above 2^31 no longer fails: the parameter was read as a 32-bit number.
+
 ## [0.8.0] - 2026-12-03
 
 ### Added

@@ -438,7 +438,7 @@ func (c *Client) Failed(ctx context.Context, filter FailedFilter) ([]FailedJob, 
 		WHERE status = 'failed'
 		  AND ($1 = '' OR queue = $1)
 		  AND ($2 = '' OR kind = $2)
-		  AND ($3 = 0 OR id < $3)
+		  AND ($3::bigint = 0 OR id < $3::bigint)
 		ORDER BY id DESC
 		LIMIT $4`,
 		filter.Queue, filter.Kind, filter.BeforeID, limit)

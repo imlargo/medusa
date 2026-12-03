@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/imlargo/medusa/env"
+	"github.com/imlargo/medusa/postgres/queue/queueadmin"
 	"github.com/imlargo/medusa/storage"
 )
 
@@ -69,6 +70,11 @@ type ServerConfig struct {
 
 	// WorkerPort is where the worker process serves its metrics and health.
 	WorkerPort int
+
+	// QueueAdminToken is what an operator sends to read the job queue and
+	// to retry or cancel jobs, on the worker's port. Empty leaves the queue
+	// admin off.
+	QueueAdminToken string
 }
 
 // DatabaseConfig points at the Postgres database.
@@ -262,9 +268,10 @@ func Load() (*Config, error) {
 
 	cfg := &Config{
 		Server: ServerConfig{
-			Host:       l.String(envHost, defaultHost),
-			Port:       l.Int(envPort, defaultPort),
-			WorkerPort: l.Int(envWorkerPort, defaultWorkerPort),
+			Host:            l.String(envHost, defaultHost),
+			Port:            l.Int(envPort, defaultPort),
+			WorkerPort:      l.Int(envWorkerPort, defaultWorkerPort),
+			QueueAdminToken: l.String(envQueueAdminToken, ""),
 		},
 		Database: DatabaseConfig{
 			URL: l.Required(envDatabaseURL),
@@ -375,6 +382,14 @@ func (c *Config) Validate() error {
 
 	if c.Server.Port < 1 || c.Server.Port > 65535 {
 		errs = append(errs, fmt.Errorf("%s: %d is out of the valid port range 1-65535", envPort, c.Server.Port))
+	}
+	if token := c.Server.QueueAdminToken; token != "" {
+		if len(token) < queueadmin.MinTokenLength {
+			errs = append(errs, fmt.Errorf("%s: must be at least %d characters; generate one with: openssl rand -hex 32", envQueueAdminToken, queueadmin.MinTokenLength))
+		}
+		if token != strings.TrimSpace(token) {
+			errs = append(errs, fmt.Errorf("%s: starts or ends with a space or a line break", envQueueAdminToken))
+		}
 	}
 	if c.Server.WorkerPort < 1 || c.Server.WorkerPort > 65535 {
 		errs = append(errs, fmt.Errorf("%s: %d is out of the valid port range 1-65535", envWorkerPort, c.Server.WorkerPort))

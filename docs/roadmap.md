@@ -223,8 +223,8 @@ D14 and D15 are decided.
 | ID | Item | Size | Priority | Depends on | Issue |
 |---|---|---|---|---|---|
 | 10.1 | **Websockets across replicas** (4.5). Done (ADR 0013, `ws/v0.1.0`, `redis/v0.3.0`): the `ws` battery (`Hub`, `Serve`, `Send`, `Request`, `Disconnect`, `Drain`, `Backplane`) and `redis.Backplane`; the app's `device` feature is its caller. The Postgres backplane follows 10.5, which builds the listener it needs | L | P0 | D15, 7.4 | #77 |
-| 10.2 | **Queue admin** on `WORKER_PORT`: failed jobs, depth, retry, cancel | M | P1 | | #115 |
-| 10.3 | **Job steps**: a retried job skips the steps it already finished | M | P1 | D14 | #116 |
+| 10.2 | **Queue admin** on `WORKER_PORT`: failed jobs, depth, retry, cancel. Done, unreleased (`postgres/queue/queueadmin`) | M | P1 | | #115 |
+| 10.3 | **Job steps**: a retried job skips the steps it already finished. Done, unreleased (ADR 0015): `queue.Step`, `queue.StepValue` | M | P1 | D14 | #116 |
 | 10.4 | **Concurrency per key**, for providers with quotas | M | P2 | | #117 |
 | 10.5 | **`LISTEN/NOTIFY`** to wake workers, polling as fallback | M | P2 | | #118 |
 | 10.6 | **Dashboards and alerts** for HTTP and jobs | S | P1 | | #119 |
