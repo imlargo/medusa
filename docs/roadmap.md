@@ -174,19 +174,19 @@ Small items that unblock the rest or close a risk in the code today.
 
 | ID | Item | Size | Priority | Issue |
 |---|---|---|---|---|
-| 7.1 | **`postgres.AfterCommit`**: work that runs only after the outermost transaction commits, such as clearing a cache. Done, unreleased | S | P0 | #88 |
-| 7.2 | **Test fakes**: `mailtest`, `queuetest` (`Enqueued`, `RunNext`) and a fake transport for `httpclient`. Done, unreleased, with `eventstest` (`Published`, `Dispatch`) added: the app's own test SQL was for events | M | P0 | #89 |
-| 7.3 | **Defaults per job kind**: attempts and timeout declared once, used by every enqueue. Done (ADR 0009), unreleased: a kind is a `queue.Kind[T]`, which also carries its queue and checks the payload's type | S | P0 | #90 |
-| 7.4 | **Stream tickets**: a single-use ticket for SSE and websockets instead of `access_token` in the URL. Done (ADR 0010), unreleased: `auth.Tickets`, `redis.OneTime`, `POST /v1/events/ticket` | S | P0 | #91 |
-| 7.5 | **SSRF guard** in `httpclient`, checked in the dialer after DNS resolution. Done, unreleased: `WithSSRFGuard`, `AllowNetworks`, `DenyNetworks`, `GuardedTransport`, `ErrAddressNotAllowed` | S | P1 | #92 |
+| 7.1 | **`postgres.AfterCommit`**: work that runs only after the outermost transaction commits, such as clearing a cache. Done (`postgres/v0.8.0`) | S | P0 | #88 |
+| 7.2 | **Test fakes**: `mailtest`, `queuetest` (`Enqueued`, `RunNext`) and a fake transport for `httpclient`. Done (core `v0.8.0`, `postgres/v0.8.0`, `mail/v0.2.0`), with `eventstest` (`Published`, `Dispatch`) added: the app's own test SQL was for events | M | P0 | #89 |
+| 7.3 | **Defaults per job kind**: attempts and timeout declared once, used by every enqueue. Done (ADR 0009, `postgres/v0.8.0`): a kind is a `queue.Kind[T]`, which also carries its queue and checks the payload's type | S | P0 | #90 |
+| 7.4 | **Stream tickets**: a single-use ticket for SSE and websockets instead of `access_token` in the URL. Done (ADR 0010, `auth/v0.5.0`, `redis/v0.2.0`): `auth.Tickets`, `redis.OneTime`, `POST /v1/events/ticket` | S | P0 | #91 |
+| 7.5 | **SSRF guard** in `httpclient`, checked in the dialer after DNS resolution. Done (core `v0.8.0`): `WithSSRFGuard`, `AllowNetworks`, `DenyNetworks`, `GuardedTransport`, `ErrAddressNotAllowed` | S | P1 | #92 |
 | 7.6 | **OpenAPI diff in CI**: a breaking change to the contract fails the PR unless it is accepted. Done: `cmd/openapi`, the `api contract` job (oasdiff), the label `breaking-api` | S | P0 | #93 |
 | 7.7 | **Migration lint** (squawk) and an expand and contract recipe. Done: the `migration lint` job, `.squawk.toml`, the recipe "Change a table the app is using" in AGENTS.md | S | P1 | #94 |
 | 7.8 | **Compose for development**: Postgres, Redis, Mailpit and Jaeger with `make up`. Done | S | P0 | #95 |
-| 7.9 | **Circuit breaker** in `httpclient`. Done, unreleased: `WithBreaker`, `Breaker`, `BreakerState`, `ErrBreakerOpen` | S | P1 | #96 |
+| 7.9 | **Circuit breaker** in `httpclient`. Done (core `v0.8.0`): `WithBreaker`, `Breaker`, `BreakerState`, `ErrBreakerOpen` | S | P1 | #96 |
 
 ### Phase 8: Auth v1
 
-The auth flow a SaaS needs before real users, and the rest of 2.3. Needs D11 and D16.
+The auth flow a SaaS needs before real users, and the rest of 2.3. D11 and D16 are decided.
 
 | ID | Item | Size | Priority | Depends on | Issue |
 |---|---|---|---|---|---|
@@ -218,7 +218,7 @@ Needs D12 and D13.
 
 ### Phase 10: Operations and realtime
 
-Needs D14 and D15.
+D14 and D15 are decided.
 
 | ID | Item | Size | Priority | Depends on | Issue |
 |---|---|---|---|---|---|
@@ -318,12 +318,12 @@ These are imlargo's to make. Each blocks the item next to it, and nothing else.
 | D3 | OpenAPI: Huma, oapi-codegen or swag v2 | Decided (2026-11-27): Huma through `humagin`, behind the `api` battery | 2.1, 5.3 |
 | D4 | Where the kit lives: the core module, or its own module (#80) | Its own module (`kit`), so the core stays a library | 3.1, 12.1 |
 | D10 | How the web frontend authenticates: bearer tokens, cookies or a BFF (#81) | Decided (2026-12-01): JWT bearer tokens for every client, browser included. No cookie sessions, so no CSRF layer (8.10 and the cookie part of 1.8 are dropped) | 8.8, 8.10 |
-| D11 | Access token signing: EdDSA or ES256 (#82) | EdDSA; ES256 if an outside verifier lacks it | 8.2 |
+| D11 | Access token signing: EdDSA or ES256 (#82) | Decided (2026-12-03): EdDSA; ES256 only if an outside verifier lacks it. HS256 stays an option | 8.2 |
 | D12 | Tenant isolation: in the app only, or also Row Level Security (#83) | The app always, plus RLS on tables with customer data | 9.1, 9.5 |
 | D13 | A hash chain on the audit log (#84) | An insert-only table now; the chain when a customer or SOC 2 asks | 9.6 |
-| D14 | Job steps written here, or DBOS or Hatchet (#85) | `queue.Step`; look at DBOS when a flow needs branches | 10.3 |
-| D15 | The websocket backplane: Redis or Postgres (#86) | Redis; `LISTEN/NOTIFY` as the mode without Redis | 10.1 |
-| D16 | The mail template engine (#87) | `html/template` with a layout, no JavaScript toolchain | 8.1 |
+| D14 | Job steps written here, or DBOS or Hatchet (#85) | Decided (2026-12-03): `queue.Step`, written here; DBOS is looked at again when a flow needs branches | 10.3 |
+| D15 | The websocket backplane: Redis or Postgres (#86) | Decided (2026-12-03): Redis, with `LISTEN/NOTIFY` as the mode without Redis | 10.1 |
+| D16 | The mail template engine (#87) | Decided (2026-12-03): `html/template` with a layout, no JavaScript toolchain | 8.1 |
 | D5 | Is the app deployed with real clients? | Decided: no. The app is the example built on Medusa, never deployed | 0.5 |
 | D6 | Auth scope: which logins Medusa ships (password, OIDC providers, passkeys) and when an app must use an external IdP instead | Decided (2026-11-27): password and OIDC in v1, passkeys next; IdP for SSO and shared logins | 2.3 |
 | D8 | Do routes on the `api` battery keep the `{success, message, data}` envelope? | Decided (2026-11-28): no. A route answers with the resource; the status code says how it went; a list answers `{items, next_cursor}` | 2.1 |
