@@ -21,24 +21,24 @@
 <p id="notice" role="status"></p>
 <main id="content" hidden>
   <section>
-    <h2>Queues</h2>
-    <table>
-      <thead><tr><th>Queue</th><th>Kind</th><th class="n">Ready</th><th class="n">Scheduled</th><th class="n">Running</th><th class="n">Failed</th><th class="n">Oldest ready</th></tr></thead>
+    <h2 id="h-queues">Queues</h2>
+    <table aria-labelledby="h-queues">
+      <thead><tr><th scope="col">Queue</th><th scope="col">Kind</th><th scope="col" class="n">Ready</th><th scope="col" class="n">Scheduled</th><th scope="col" class="n">Running</th><th scope="col" class="n">Failed</th><th scope="col" class="n">Oldest ready</th></tr></thead>
       <tbody id="queues"></tbody>
     </table>
   </section>
   <section>
-    <h2>Failed</h2>
-    <table>
-      <thead><tr><th class="n">ID</th><th>Queue</th><th>Kind</th><th class="n">Attempts</th><th>Failed at</th><th>Error</th><th>Payload</th><th></th></tr></thead>
+    <h2 id="h-failed">Failed</h2>
+    <table aria-labelledby="h-failed">
+      <thead><tr><th scope="col" class="n">ID</th><th scope="col">Queue</th><th scope="col">Kind</th><th scope="col" class="n">Attempts</th><th scope="col">Failed at</th><th scope="col">Error</th><th scope="col">Payload</th><th scope="col"><span class="hidden-label">Actions</span></th></tr></thead>
       <tbody id="failed"></tbody>
     </table>
     <button id="more-failed" type="button" hidden>Older</button>
   </section>
   <section>
-    <h2>Waiting and running</h2>
-    <table>
-      <thead><tr><th class="n">ID</th><th>Queue</th><th>Kind</th><th>State</th><th class="n">Attempts</th><th>Due</th><th>Last error</th><th>Payload</th><th></th></tr></thead>
+    <h2 id="h-jobs">Waiting and running</h2>
+    <table aria-labelledby="h-jobs">
+      <thead><tr><th scope="col" class="n">ID</th><th scope="col">Queue</th><th scope="col">Kind</th><th scope="col">State</th><th scope="col" class="n">Attempts</th><th scope="col">Due</th><th scope="col">Last error</th><th scope="col">Payload</th><th scope="col"><span class="hidden-label">Actions</span></th></tr></thead>
       <tbody id="jobs"></tbody>
     </table>
     <button id="more-jobs" type="button" hidden>Older</button>

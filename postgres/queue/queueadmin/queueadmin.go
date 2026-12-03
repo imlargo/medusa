@@ -17,14 +17,22 @@
 //	GET  /queues                  the state of each queue, and of each kind in it
 //	GET  /failed                  failed jobs, newest first
 //	GET  /jobs                    jobs that wait or run, newest first
-//	POST /failed/{id}/retry       puts a failed job back in its queue
+//	POST /jobs/{id}/retry         puts a failed job back in its queue
 //	POST /jobs/{id}/cancel        cancels a job that has not ended
 //
-// The lists take queue, kind, limit and before (the id of the last job of
-// the previous page); /jobs also takes state, queued or running.
+// The lists take queue, kind, limit (50, at most 500) and before (the id of
+// the last job of the previous page, which the answer gives as next_before);
+// /jobs also takes state, queued or running. A retry and a cancel answer 204.
+// An error is {"code": "...", "error": "..."}: the code is stable
+// (unauthorized, invalid_request, not_found, internal), the text is for a
+// person.
 //
-// Payloads are shown as they are stored. A queue whose payloads hold what an
-// operator must not read is served with [WithoutPayloads].
+// Payloads are shown as they are stored, unless the handler is built with
+// [WithoutPayloads]. Errors are always shown as the handlers returned them:
+// an error must not quote personal data or a secret, here as in the log.
+//
+// The lists read the table newest first with no index of their own. That
+// suits a person looking at a queue; dashboards read the worker's metrics.
 package queueadmin
 
 import (
@@ -57,7 +65,8 @@ const maxLimit = 500
 type Option func(*handler)
 
 // WithoutPayloads leaves the payload out of every job listed, for queues
-// whose payloads hold personal data or secrets.
+// whose payloads hold personal data or secrets. It hides nothing else: the
+// error of a job is listed as its handler returned it.
 func WithoutPayloads() Option {
 	return func(h *handler) { h.payloads = false }
 }
@@ -71,11 +80,15 @@ type handler struct {
 
 // New returns the admin handler of the queue jobs reads. Requests are
 // authorized with token, and each retry and cancel is logged. It panics on
-// a token shorter than [MinTokenLength], which is a wiring mistake: check
+// a token shorter than [MinTokenLength] or with a space around it (a secret
+// read from a file with its line break), which is a wiring mistake: check
 // the configuration before, and do not mount the handler without one.
 func New(jobs *queue.Client, logger *slog.Logger, token string, opts ...Option) http.Handler {
 	if len(token) < MinTokenLength {
 		panic("queueadmin: the token must be at least " + strconv.Itoa(MinTokenLength) + " bytes")
+	}
+	if token != strings.TrimSpace(token) {
+		panic("queueadmin: the token starts or ends with a space or a line break")
 	}
 
 	h := &handler{jobs: jobs, logger: logger, token: sha256.Sum256([]byte(token)), payloads: true}
@@ -93,7 +106,7 @@ func New(jobs *queue.Client, logger *slog.Logger, token string, opts ...Option) 
 	mux.Handle("GET /queues", h.authorized(h.queues))
 	mux.Handle("GET /failed", h.authorized(h.failed))
 	mux.Handle("GET /jobs", h.authorized(h.active))
-	mux.Handle("POST /failed/{id}/retry", h.authorized(h.retry))
+	mux.Handle("POST /jobs/{id}/retry", h.authorized(h.retry))
 	mux.Handle("POST /jobs/{id}/cancel", h.authorized(h.cancel))
 	return mux
 }
@@ -126,6 +139,7 @@ func (h *handler) authorized(next http.HandlerFunc) http.Handler {
 		sent := sha256.Sum256([]byte(strings.TrimSpace(token)))
 		if !found || !strings.EqualFold(scheme, "bearer") || subtle.ConstantTimeCompare(sent[:], h.token[:]) != 1 {
 			w.Header().Set("WWW-Authenticate", "Bearer")
+			h.logger.WarnContext(r.Context(), "queue admin: a request without the token", slog.String("remote", r.RemoteAddr))
 			problem(w, http.StatusUnauthorized, "the queue admin token is missing or wrong")
 			return
 		}
@@ -290,7 +304,7 @@ func (h *handler) act(w http.ResponseWriter, r *http.Request, done, refused stri
 
 	changed, err := do(r.Context(), id)
 	if err != nil {
-		h.failedTo(w, r, "change job "+strconv.FormatInt(id, 10), err)
+		h.failedTo(w, r, "change the job", err)
 		return
 	}
 	if !changed {
@@ -298,7 +312,7 @@ func (h *handler) act(w http.ResponseWriter, r *http.Request, done, refused stri
 		return
 	}
 
-	h.logger.InfoContext(r.Context(), "job "+done+" from the queue admin", slog.Int64("job", id), slog.String("remote", r.RemoteAddr))
+	h.logger.InfoContext(r.Context(), "queue admin: a job was changed", slog.String("change", done), slog.Int64("job", id), slog.String("remote", r.RemoteAddr))
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -352,13 +366,24 @@ func respond(w http.ResponseWriter, status int, body any) {
 	_ = json.NewEncoder(w).Encode(body)
 }
 
+// codes are what a script matches an error on.
+var codes = map[int]string{
+	http.StatusBadRequest:          "invalid_request",
+	http.StatusUnauthorized:        "unauthorized",
+	http.StatusNotFound:            "not_found",
+	http.StatusInternalServerError: "internal",
+}
+
 func problem(w http.ResponseWriter, status int, message string) {
-	respond(w, status, map[string]string{"error": message})
+	respond(w, status, map[string]string{"code": codes[status], "error": message})
 }
 
 // failedTo answers 500 with what was being done, and logs why: the cause
 // may quote a statement or an address.
 func (h *handler) failedTo(w http.ResponseWriter, r *http.Request, what string, err error) {
-	h.logger.ErrorContext(r.Context(), "queue admin: could not "+what, slog.Any("error", err))
+	// A client that went away is not a failure of the queue.
+	if r.Context().Err() == nil {
+		h.logger.ErrorContext(r.Context(), "queue admin: a request failed", slog.String("doing", what), slog.Any("error", err))
+	}
 	problem(w, http.StatusInternalServerError, "could not "+what)
 }

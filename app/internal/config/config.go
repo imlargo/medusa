@@ -383,8 +383,13 @@ func (c *Config) Validate() error {
 	if c.Server.Port < 1 || c.Server.Port > 65535 {
 		errs = append(errs, fmt.Errorf("%s: %d is out of the valid port range 1-65535", envPort, c.Server.Port))
 	}
-	if token := c.Server.QueueAdminToken; token != "" && len(token) < queueadmin.MinTokenLength {
-		errs = append(errs, fmt.Errorf("%s: must be at least %d characters; generate one with: openssl rand -hex 32", envQueueAdminToken, queueadmin.MinTokenLength))
+	if token := c.Server.QueueAdminToken; token != "" {
+		if len(token) < queueadmin.MinTokenLength {
+			errs = append(errs, fmt.Errorf("%s: must be at least %d characters; generate one with: openssl rand -hex 32", envQueueAdminToken, queueadmin.MinTokenLength))
+		}
+		if token != strings.TrimSpace(token) {
+			errs = append(errs, fmt.Errorf("%s: starts or ends with a space or a line break", envQueueAdminToken))
+		}
 	}
 	if c.Server.WorkerPort < 1 || c.Server.WorkerPort > 65535 {
 		errs = append(errs, fmt.Errorf("%s: %d is out of the valid port range 1-65535", envWorkerPort, c.Server.WorkerPort))

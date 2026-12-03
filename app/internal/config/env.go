@@ -9,7 +9,7 @@ const (
 	envHost            = "HOST"
 	envPort            = "PORT"
 	envWorkerPort      = "WORKER_PORT"
-	envQueueAdminToken = "QUEUE_ADMIN_TOKEN"
+	envQueueAdminToken = "QUEUE_ADMIN_TOKEN" //nolint:gosec // G101: the name of a variable, not a credential
 
 	envDatabaseURL = "DATABASE_URL"
 	envRedisURL    = "REDIS_URL"

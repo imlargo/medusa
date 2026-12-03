@@ -1,3 +1,4 @@
+[hidden] { display: none !important; }
 :root { color-scheme: light dark; --line: #8884; --muted: #888; }
 body { font: 14px/1.45 system-ui, sans-serif; margin: 0 auto; max-width: 1200px; padding: 16px 24px 48px; }
 header { align-items: center; display: flex; flex-wrap: wrap; gap: 12px; }
@@ -14,3 +15,4 @@ th { color: var(--muted); font-weight: 500; white-space: nowrap; }
 .empty { color: var(--muted); }
 #notice { color: var(--muted); min-height: 1.45em; }
 #notice.bad { color: #c0392b; }
+.hidden-label { clip-path: inset(50%); height: 1px; overflow: hidden; position: absolute; white-space: nowrap; width: 1px; }

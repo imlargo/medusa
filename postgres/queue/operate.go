@@ -106,7 +106,9 @@ type ActiveFilter struct {
 	BeforeID int64
 }
 
-// Active lists the jobs that are waiting or running, newest first.
+// Active lists the jobs that are waiting or running, newest first. Like
+// [Client.Failed] it reads the table by ID with no index of its own: it is
+// for a person looking at the queue, not for a loop.
 func (c *Client) Active(ctx context.Context, filter ActiveFilter) ([]ActiveJob, error) {
 	limit := filter.Limit
 	if limit <= 0 {
@@ -126,7 +128,7 @@ func (c *Client) Active(ctx context.Context, filter ActiveFilter) ([]ActiveJob, 
 		  AND ($1 = '' OR queue = $1)
 		  AND ($2 = '' OR kind = $2)
 		  AND ($3 = '' OR status = $3)
-		  AND ($4 = 0 OR id < $4)
+		  AND ($4::bigint = 0 OR id < $4::bigint)
 		ORDER BY id DESC
 		LIMIT $5`,
 		filter.Queue, filter.Kind, string(filter.State), filter.BeforeID, limit)

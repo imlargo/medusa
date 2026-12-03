@@ -109,6 +109,16 @@ func TestNewRefusesAShortToken(t *testing.T) {
 	queueadmin.New(nil, slog.New(slog.DiscardHandler), "short")
 }
 
+func TestNewRefusesATokenWithALineBreak(t *testing.T) {
+	t.Parallel()
+	defer func() {
+		if recover() == nil {
+			t.Error("New() took a token that ends with a line break, which no request could send")
+		}
+	}()
+	queueadmin.New(nil, slog.New(slog.DiscardHandler), token+"\n")
+}
+
 func TestEveryRouteOfTheQueueNeedsTheToken(t *testing.T) {
 	t.Parallel()
 	f := setup(t)
@@ -118,7 +128,7 @@ func TestEveryRouteOfTheQueueNeedsTheToken(t *testing.T) {
 		{http.MethodGet, "/queues"},
 		{http.MethodGet, "/failed"},
 		{http.MethodGet, "/jobs"},
-		{http.MethodPost, "/failed/" + strconv.FormatInt(id, 10) + "/retry"},
+		{http.MethodPost, "/jobs/" + strconv.FormatInt(id, 10) + "/retry"},
 		{http.MethodPost, "/jobs/" + strconv.FormatInt(id, 10) + "/cancel"},
 	}
 	credentials := map[string]string{
@@ -133,8 +143,8 @@ func TestEveryRouteOfTheQueueNeedsTheToken(t *testing.T) {
 	for _, route := range routes {
 		for name, authorization := range credentials {
 			var body map[string]string
-			if status := f.send(t, route.method, route.path, authorization, &body); status != http.StatusUnauthorized || body["error"] == "" {
-				t.Errorf("%s %s with %s = %d %v, want 401 with an error", route.method, route.path, name, status, body)
+			if status := f.send(t, route.method, route.path, authorization, &body); status != http.StatusUnauthorized || body["error"] == "" || body["code"] != "unauthorized" {
+				t.Errorf("%s %s with %s = %d %v, want 401 with the code unauthorized", route.method, route.path, name, status, body)
 			}
 		}
 	}
@@ -292,10 +302,10 @@ func TestFailedListsTheFailedJobsAndRetryPutsOneBack(t *testing.T) {
 		t.Errorf("GET /failed for one queue and kind = %+v, want the mail job", filtered)
 	}
 
-	if status := f.do(t, http.MethodPost, "/failed/"+strconv.FormatInt(third, 10)+"/retry", nil); status != http.StatusNoContent {
+	if status := f.do(t, http.MethodPost, "/jobs/"+strconv.FormatInt(third, 10)+"/retry", nil); status != http.StatusNoContent {
 		t.Fatalf("retry of a failed job = %d, want 204", status)
 	}
-	if !strings.Contains(f.logs.String(), "job retried from the queue admin") || !strings.Contains(f.logs.String(), "job="+strconv.FormatInt(third, 10)) {
+	if !strings.Contains(f.logs.String(), "change=retried") || !strings.Contains(f.logs.String(), "job="+strconv.FormatInt(third, 10)) {
 		t.Errorf("the retry left no line in the log: %s", f.logs)
 	}
 	var after listView
@@ -311,11 +321,11 @@ func TestFailedListsTheFailedJobsAndRetryPutsOneBack(t *testing.T) {
 
 	var refused map[string]string
 	for name, path := range map[string]string{
-		"a job retried twice":  "/failed/" + strconv.FormatInt(third, 10) + "/retry",
-		"a job that waits":     "/failed/" + strconv.FormatInt(waiting, 10) + "/retry",
-		"a job that never was": "/failed/999999/retry",
+		"a job retried twice":  "/jobs/" + strconv.FormatInt(third, 10) + "/retry",
+		"a job that waits":     "/jobs/" + strconv.FormatInt(waiting, 10) + "/retry",
+		"a job that never was": "/jobs/999999/retry",
 	} {
-		if status := f.do(t, http.MethodPost, path, &refused); status != http.StatusNotFound || refused["error"] == "" {
+		if status := f.do(t, http.MethodPost, path, &refused); status != http.StatusNotFound || refused["code"] != "not_found" {
 			t.Errorf("retry of %s = %d %v, want 404 with an error", name, status, refused)
 		}
 	}
@@ -349,7 +359,7 @@ func TestJobsListsWhatWaitsAndCancelRemovesIt(t *testing.T) {
 	if status := f.do(t, http.MethodPost, "/jobs/"+strconv.FormatInt(later, 10)+"/cancel", nil); status != http.StatusNoContent {
 		t.Fatalf("cancel of a waiting job = %d, want 204", status)
 	}
-	if !strings.Contains(f.logs.String(), "job canceled from the queue admin") {
+	if !strings.Contains(f.logs.String(), "change=canceled") {
 		t.Errorf("the cancel left no line in the log: %s", f.logs)
 	}
 	var after listView
@@ -375,12 +385,12 @@ func TestWhatARequestGetsWrongIsA400(t *testing.T) {
 		{http.MethodGet, "/jobs?before=-1"},
 		{http.MethodGet, "/jobs?before=x"},
 		{http.MethodGet, "/jobs?state=failed"},
-		{http.MethodPost, "/failed/x/retry"},
-		{http.MethodPost, "/failed/0/retry"},
+		{http.MethodPost, "/jobs/x/retry"},
+		{http.MethodPost, "/jobs/0/retry"},
 		{http.MethodPost, "/jobs/-4/cancel"},
 	} {
 		var body map[string]string
-		if status := f.do(t, route.method, route.path, &body); status != http.StatusBadRequest || body["error"] == "" {
+		if status := f.do(t, route.method, route.path, &body); status != http.StatusBadRequest || body["error"] == "" || body["code"] != "invalid_request" {
 			t.Errorf("%s %s = %d %v, want 400 with an error", route.method, route.path, status, body)
 		}
 	}
@@ -414,7 +424,7 @@ func TestAnErrorOfTheDatabaseIsA500ThatSaysNothingOfIt(t *testing.T) {
 		{http.MethodGet, "/queues"},
 		{http.MethodGet, "/failed"},
 		{http.MethodGet, "/jobs"},
-		{http.MethodPost, "/failed/1/retry"},
+		{http.MethodPost, "/jobs/1/retry"},
 		{http.MethodPost, "/jobs/1/cancel"},
 	} {
 		var body map[string]string
@@ -424,5 +434,33 @@ func TestAnErrorOfTheDatabaseIsA500ThatSaysNothingOfIt(t *testing.T) {
 	}
 	if !strings.Contains(f.logs.String(), "closed pool") {
 		t.Errorf("the cause is not in the log: %s", f.logs)
+	}
+}
+
+// A running job is not removed by a cancel: it is marked, and listed as
+// such until its handler returns.
+func TestCancelOfARunningJobMarksIt(t *testing.T) {
+	t.Parallel()
+	f := setup(t)
+
+	id := f.enqueue(t, "render", nil)
+	if _, err := f.pool.Exec(t.Context(), `
+		UPDATE medusa_jobs
+		SET status = 'running', attempts = 1, started_at = now(), lease_token = gen_random_uuid(),
+		    lease_owner = 'a-worker', lease_expires = now() + interval '1 hour'
+		WHERE id = $1`, id); err != nil {
+		t.Fatal(err)
+	}
+
+	if status := f.do(t, http.MethodPost, "/jobs/"+strconv.FormatInt(id, 10)+"/cancel", nil); status != http.StatusNoContent {
+		t.Fatalf("cancel of a running job = %d, want 204", status)
+	}
+
+	var list listView
+	if status := f.do(t, http.MethodGet, "/jobs?state=running", &list); status != http.StatusOK || len(list.Jobs) != 1 {
+		t.Fatalf("GET /jobs?state=running = %d %+v, want the running job", status, list)
+	}
+	if job := list.Jobs[0]; job.ID != id || job.State != "running" || !job.CancelRequested || job.StartedAt == nil || job.Attempts != 1 {
+		t.Errorf("the running job after a cancel = %+v, want it marked, with when it started", job)
 	}
 }

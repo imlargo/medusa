@@ -13,6 +13,7 @@ const cursors = { failed: null, jobs: null };
 function notice(text, bad) {
   $('notice').textContent = text;
   $('notice').className = bad ? 'bad' : '';
+  $('notice').setAttribute('role', bad ? 'alert' : 'status');
 }
 
 async function call(path, method) {
@@ -28,9 +29,15 @@ async function call(path, method) {
   if (response.status === 204) {
     return null;
   }
-  const body = await response.json();
-  if (!response.ok) {
-    throw new Error(body.error || 'The request failed (' + response.status + ').');
+  // Not every answer is this handler's: a proxy in between answers in HTML.
+  let body = null;
+  try {
+    body = await response.json();
+  } catch (err) {
+    body = null;
+  }
+  if (!response.ok || body === null) {
+    throw new Error((body && body.error) || 'The request failed (' + response.status + ').');
   }
   return body;
 }
@@ -53,11 +60,12 @@ function row(cells, className) {
   return tr;
 }
 
-function action(label, confirmText, run) {
+function action(label, id, confirmText, run) {
   const td = document.createElement('td');
   const button = document.createElement('button');
   button.type = 'button';
   button.textContent = label;
+  button.setAttribute('aria-label', label + ' job ' + id);
   button.addEventListener('click', async () => {
     if (!window.confirm(confirmText)) {
       return;
@@ -67,8 +75,9 @@ function action(label, confirmText, run) {
       await run();
       await load();
     } catch (err) {
+      // The job may have ended in the meantime: show the queue as it is.
+      await load();
       notice(err.message, true);
-      button.disabled = false;
     }
   });
   td.append(button);
@@ -137,8 +146,8 @@ function showFailed(jobs, append) {
     tbody.append(row([
       cell(job.id, 'n'), cell(job.queue), cell(job.kind), cell(job.attempts, 'n'), cell(when(job.failed_at)),
       cell(job.last_error, 'mono'), cell(payload(job), 'mono'),
-      action('Retry', 'Put job ' + job.id + ' back in its queue? It runs again from the start.',
-        () => call('failed/' + job.id + '/retry', 'POST')),
+      action('Retry', job.id, 'Put job ' + job.id + ' back in its queue? It runs again from the start.',
+        () => call('jobs/' + job.id + '/retry', 'POST')),
     ]));
   }
 }
@@ -157,28 +166,29 @@ function showJobs(jobs, append) {
       cell(job.id, 'n'), cell(job.queue), cell(job.kind), cell(state),
       cell(job.attempts + ' of ' + job.max_attempts, 'n'), cell(when(job.scheduled_for)),
       cell(job.last_error, 'mono'), cell(payload(job), 'mono'),
-      action('Cancel', 'Cancel job ' + job.id + '? A job that is running is asked to stop; what it already did stays done.',
+      action('Cancel', job.id, 'Cancel job ' + job.id + '? A job that is running is asked to stop; what it already did stays done.',
         () => call('jobs/' + job.id + '/cancel', 'POST')),
     ]));
   }
 }
 
-async function page(name, show, append) {
-  const before = append && cursors[name] ? '?before=' + cursors[name] : '';
-  const body = await call(name + before);
+function showPage(name, show, body, append) {
   cursors[name] = body.next_before;
   show(body.jobs, append);
   $('more-' + name).hidden = !body.next_before;
 }
 
+async function older(name, show) {
+  showPage(name, show, await call(name + '?before=' + cursors[name]), true);
+}
+
 async function load() {
   try {
-    const [queues] = await Promise.all([
-      call('queues'),
-      page('failed', showFailed, false),
-      page('jobs', showJobs, false),
-    ]);
+    // Shown once all three are read, so a failure leaves the page as it was.
+    const [queues, failed, jobs] = await Promise.all([call('queues'), call('failed'), call('jobs')]);
     showQueues(queues.queues);
+    showPage('failed', showFailed, failed, false);
+    showPage('jobs', showJobs, jobs, false);
     signedIn(true);
     notice('Read at ' + new Date().toLocaleTimeString() + '.');
   } catch (err) {
@@ -211,8 +221,8 @@ $('signout').addEventListener('click', () => {
   forget();
   notice('');
 });
-$('more-failed').addEventListener('click', () => page('failed', showFailed, true).catch((err) => notice(err.message, true)));
-$('more-jobs').addEventListener('click', () => page('jobs', showJobs, true).catch((err) => notice(err.message, true)));
+$('more-failed').addEventListener('click', () => older('failed', showFailed).catch((err) => notice(err.message, true)));
+$('more-jobs').addEventListener('click', () => older('jobs', showJobs).catch((err) => notice(err.message, true)));
 
 if (token) {
   load();

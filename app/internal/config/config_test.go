@@ -614,14 +614,21 @@ func TestTheQueueAdminTokenIsOptionalAndLong(t *testing.T) {
 	validEnv(t)
 
 	cfg, err := Load()
-	if err != nil || cfg.Server.QueueAdminToken != "" {
-		t.Fatalf("Load() = %q, %v, want no token without %s", cfg.Server.QueueAdminToken, err, envQueueAdminToken)
+	if err != nil {
+		t.Fatalf("Load() = %v, want nil without %s", err, envQueueAdminToken)
+	}
+	if cfg.Server.QueueAdminToken != "" {
+		t.Fatalf("the token = %q, want none", cfg.Server.QueueAdminToken)
 	}
 
 	long := strings.Repeat("t", 32)
 	t.Setenv(envQueueAdminToken, long)
-	if cfg, err = Load(); err != nil || cfg.Server.QueueAdminToken != long {
-		t.Fatalf("Load() = %q, %v, want the token", cfg.Server.QueueAdminToken, err)
+	cfg, err = Load()
+	if err != nil {
+		t.Fatalf("Load() = %v, want nil with a token of 32 characters", err)
+	}
+	if cfg.Server.QueueAdminToken != long {
+		t.Fatalf("the token = %q, want %q", cfg.Server.QueueAdminToken, long)
 	}
 
 	t.Setenv(envQueueAdminToken, strings.Repeat("t", 31))

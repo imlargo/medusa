@@ -187,6 +187,7 @@ func workerAdmin(registry *prometheus.Registry, jobs *queue.Client, logger *slog
 	})
 	if queueAdminToken != "" {
 		// Without payloads: some of this app's jobs carry an email address.
+		// Their errors are shown, so no handler quotes one in an error.
 		admin := queueadmin.New(jobs, logger, queueAdminToken, queueadmin.WithoutPayloads())
 		mux.Handle(queueAdminPath+"/", http.StripPrefix(queueAdminPath, admin))
 	}
