@@ -7,6 +7,8 @@ All notable changes to `github.com/imlargo/medusa/postgres`. The format follows 
 ### Added
 
 - `postgres/backplane`: the `ws.Backplane` of a deployment with several replicas and no Redis. `backplane.Install(ctx, conn)` creates its two tables, in the migration step; `backplane.New(pool, logger, name)` goes to `ws.WithBackplane`. Who holds each socket is a row with an expiry, and a message to a replica is a notification, of any size: one too long for a notification waits in a table. Each hub holds one connection beside the pool, to listen; `backplane.WithConnect(connect)` opens it another way, for a pool behind PgBouncer in transaction mode, where a replica would hear nothing. It costs the database a write per open socket at each renewal of its claim, and a notifying commit per message between replicas: for hundreds of sockets and tens of messages a second. A renewal is bounded to ten seconds and the first subscription to thirty. Where there is a Redis, `redis.Backplane` is the one to use.
+- `queue.FailedJob.Steps` and `queue.ActiveJob.Steps`: the names of the steps a job finished (`queue.Step`), sorted. `queueadmin` lists them in `/failed` and `/jobs` as `steps`, and its page shows them.
+- `queueadmin`: `POST /jobs/{id}/retry?from=start` retries a failed job with `RetryFromStart`, which forgets its finished steps. The page offers it for a failed job that has steps, and its confirmation for a plain retry now says the job goes on after them.
 
 ### Changed
 

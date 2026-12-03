@@ -87,6 +87,10 @@ type ActiveJob struct {
 	// CancelRequested says someone asked a running job to stop, and its
 	// handler has not returned yet.
 	CancelRequested bool
+
+	// Steps names the steps the job finished so far ([Step]), sorted by
+	// their bytes.
+	Steps []string
 }
 
 // ActiveFilter selects jobs that have not ended. Empty fields match
@@ -122,7 +126,8 @@ func (c *Client) Active(ctx context.Context, filter ActiveFilter) ([]ActiveJob, 
 
 	rows, err := c.conn.Query(ctx, `
 		SELECT id, queue, kind, payload, status, attempts, max_attempts, last_error,
-		       enqueued_at, scheduled_for, started_at, cancel_requested_at IS NOT NULL
+		       enqueued_at, scheduled_for, started_at, cancel_requested_at IS NOT NULL,
+		       ARRAY(SELECT step FROM jsonb_object_keys(steps) AS step ORDER BY step COLLATE "C")
 		FROM medusa_jobs
 		WHERE status IN ('queued', 'running')
 		  AND ($1 = '' OR queue = $1)
@@ -144,7 +149,7 @@ func (c *Client) Active(ctx context.Context, filter ActiveFilter) ([]ActiveJob, 
 			started *time.Time
 		)
 		if err := rows.Scan(&job.ID, &job.Queue, &job.Kind, &job.Payload, &job.State, &job.Attempts, &job.MaxAttempts,
-			&job.LastError, &job.EnqueuedAt, &job.ScheduledFor, &started, &job.CancelRequested); err != nil {
+			&job.LastError, &job.EnqueuedAt, &job.ScheduledFor, &started, &job.CancelRequested, &job.Steps); err != nil {
 			return nil, fmt.Errorf("queue: list active jobs: %w", err)
 		}
 		if started != nil && job.State == StateRunning {
