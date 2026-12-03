@@ -465,7 +465,7 @@ func TestStepsSurviveAReleaseAndAReap(t *testing.T) {
 	}
 	claim := func() *Job {
 		t.Helper()
-		claimed, err := c.claim(ctx, DefaultQueue, 1, "a-worker", time.Minute)
+		claimed, _, err := c.claim(ctx, DefaultQueue, 1, "a-worker", time.Minute)
 		if err != nil || len(claimed) != 1 {
 			t.Fatalf("claim() = %v, %v, want the job", claimed, err)
 		}

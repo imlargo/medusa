@@ -225,7 +225,7 @@ D14 and D15 are decided.
 | 10.1 | **Websockets across replicas** (4.5). Done (ADR 0013, `ws/v0.1.0`, `redis/v0.3.0`): the `ws` battery (`Hub`, `Serve`, `Send`, `Request`, `Disconnect`, `Drain`, `Backplane`) and `redis.Backplane`; the app's `device` feature is its caller. The Postgres backplane follows 10.5, which builds the listener it needs | L | P0 | D15, 7.4 | #77 |
 | 10.2 | **Queue admin** on `WORKER_PORT`: failed jobs, depth, retry, cancel. Done, unreleased (`postgres/queue/queueadmin`) | M | P1 | | #115 |
 | 10.3 | **Job steps**: a retried job skips the steps it already finished. Done, unreleased (ADR 0015): `queue.Step`, `queue.StepValue`, `Client.RetryFromStart` | M | P1 | D14 | #116 |
-| 10.4 | **Concurrency per key**, for providers with quotas | M | P2 | | #117 |
+| 10.4 | **Concurrency per key**, for providers with quotas. Done, unreleased (ADR 0016): `queue.ConcurrencyKey`, `Kind.Concurrency` | M | P2 | | #117 |
 | 10.5 | **`LISTEN/NOTIFY`** to wake workers, polling as fallback | M | P2 | | #118 |
 | 10.6 | **Dashboards and alerts** for HTTP and jobs. Done: `ops/` and [operations.md](operations.md) | S | P1 | | #119 |
 | 10.7 | **Readiness that tolerates a blip** (4.4) and an **admin listener** (3.4). Done, unreleased: `health.WithGrace`, the `admin` package, `ADMIN_PORT` | M | P2 | | #120 |
