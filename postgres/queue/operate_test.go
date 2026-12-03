@@ -151,8 +151,8 @@ func TestActiveListsTheJobsThatWaitOrRun(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The default lease tells the handler in about ten seconds: the job is
-	// still running here.
+	// The handler hears at a renewal of its lease, seconds from now: the
+	// job is still running here.
 	if len(marked) != 1 || !marked[0].CancelRequested {
 		t.Errorf("the running jobs after a cancel = %+v, want the one job with its cancel requested", marked)
 	}

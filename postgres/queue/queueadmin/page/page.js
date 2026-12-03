@@ -75,8 +75,11 @@ function action(label, id, confirmText, run) {
       await run();
       await load();
     } catch (err) {
-      // The job may have ended in the meantime: show the queue as it is.
-      await load();
+      // The job may have ended in the meantime: show the queue as it is,
+      // unless the token was the problem and is gone.
+      if (token) {
+        await load();
+      }
       notice(err.message, true);
     }
   });
