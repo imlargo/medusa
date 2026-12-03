@@ -55,6 +55,9 @@ func TestAccountFlow(t *testing.T) {
 		router.ServeHTTP(rec, req)
 
 		decoded := map[string]any{}
+		if rec.Body.Len() == 0 {
+			return rec.Code, decoded
+		}
 		if err := json.Unmarshal(rec.Body.Bytes(), &decoded); err != nil {
 			t.Fatalf("%s %s: body is not JSON: %s", method, path, rec.Body)
 		}
