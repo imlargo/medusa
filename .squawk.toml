@@ -1,6 +1,16 @@
-# squawk lints the migrations a pull request adds (the `migration lint` job).
+# squawk lints the migrations a pull request adds (the `migration lint` job
+# in CI). AGENTS.md, "Change a table the app is using", says how to write
+# the migration it asks for.
 pg_version = "17.0"
 
 # goose runs each migration in a transaction, unless the file says
 # `-- +goose NO TRANSACTION`.
 assume_in_transaction = true
+
+excluded_rules = [
+    # The statements that are slow on purpose (an index built concurrently,
+    # a constraint validated) take locks that stop nobody, and a timeout
+    # would only end them halfway. What must not wait is the lock, which
+    # require-lock-timeout asks for.
+    "require-statement-timeout",
+]

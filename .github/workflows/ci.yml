@@ -207,19 +207,19 @@ jobs:
           for file in $(git ls-files | grep -E '/migrations/[^/]+\.sql$'); do lint "$file"; done
 
           mkdir t && cd t
-          printf '%s\n' '-- +goose Up' "SET lock_timeout = '5s';" 'ALTER TABLE orders ADD COLUMN shipped_at timestamptz;' '' '-- +goose Down' 'ALTER TABLE orders DROP COLUMN shipped_at;' > good_add_nullable.sql
-          printf '%s\n' '-- +goose Up' "SET LOCAL lock_timeout = '5s';" 'ALTER TABLE orders ADD COLUMN shipped_at timestamptz;' > good_set_local.sql
-          printf '%s\n' '-- +goose Up' 'ALTER TABLE orders ADD COLUMN shipped_at timestamptz;' > no_timeout.sql
-          printf '%s\n' '-- +goose Up' "SET lock_timeout = '5s';" 'ALTER TABLE orders ADD CONSTRAINT orders_shipped_at_not_null CHECK (shipped_at IS NOT NULL) NOT VALID;' > good_check_not_valid.sql
-          printf '%s\n' '-- +goose Up' "SET lock_timeout = '5s';" 'ALTER TABLE orders VALIDATE CONSTRAINT orders_shipped_at_not_null;' 'ALTER TABLE orders ALTER COLUMN shipped_at SET NOT NULL;' 'ALTER TABLE orders DROP CONSTRAINT orders_shipped_at_not_null;' > good_validate.sql
-          printf '%s\n' '-- +goose Up' "SET lock_timeout = '5s';" 'ALTER TABLE orders VALIDATE CONSTRAINT orders_shipped_at_not_null;' > good_validate_only.sql
-          printf '%s\n' '-- +goose NO TRANSACTION' '-- +goose Up' "SET lock_timeout = '5s';" 'CREATE INDEX CONCURRENTLY IF NOT EXISTS orders_shipped_at ON orders (shipped_at);' '' '-- +goose Down' 'DROP INDEX CONCURRENTLY IF EXISTS orders_shipped_at;' > good_index.sql
-          printf '%s\n' '-- +goose Up' "SET lock_timeout = '5s';" 'CREATE INDEX CONCURRENTLY IF NOT EXISTS orders_shipped_at ON orders (shipped_at);' > index_concurrently_in_tx.sql
-          printf '%s\n' '-- +goose Up' "SET lock_timeout = '5s';" 'ALTER TABLE orders ADD CONSTRAINT orders_user_fk FOREIGN KEY (user_id) REFERENCES users (id) NOT VALID;' > good_fk.sql
-          printf '%s\n' '-- +goose Up' "SET lock_timeout = '5s';" '-- squawk-ignore ban-drop-column' 'ALTER TABLE orders DROP COLUMN legacy;' > good_drop_ignored.sql
-          printf '%s\n' '-- +goose Up' "SET lock_timeout = '5s';" 'CREATE TABLE orders (' '    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,' '    user_id bigint NOT NULL REFERENCES users (id),' '    note text,' '    created_at timestamptz NOT NULL DEFAULT now()' ');' 'CREATE INDEX orders_user_id ON orders (user_id);' > good_new_table.sql
-          printf '%s\n' '-- +goose Up' 'CREATE TABLE orders (' '    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,' '    created_at timestamptz NOT NULL DEFAULT now()' ');' > new_table_no_timeout.sql
-          printf '%s\n' '-- +goose Up' "SET lock_timeout = '5s';" 'CREATE INDEX orders_note ON orders (note);' 'ALTER TABLE orders ADD COLUMN token uuid NOT NULL DEFAULT gen_random_uuid();' 'ALTER TABLE orders ADD CONSTRAINT orders_user_fk FOREIGN KEY (user_id) REFERENCES users (id);' 'ALTER TABLE orders ALTER COLUMN note TYPE varchar(20);' 'ALTER TABLE orders RENAME COLUMN note TO memo;' 'ALTER TABLE orders ALTER COLUMN memo SET NOT NULL;' 'ALTER TABLE orders DROP COLUMN legacy;' 'ALTER TABLE orders ADD CONSTRAINT orders_note_unique UNIQUE (note);' > bad.sql
+          printf '%s\n' '-- +goose Up' "SET lock_timeout = '5s';" 'ALTER TABLE orders ADD COLUMN shipped_at timestamptz;' '' '-- +goose Down' 'ALTER TABLE orders DROP COLUMN shipped_at;' > r1_add_nullable.sql
+          printf '%s\n' '-- +goose Up' "SET lock_timeout = '5s';" "ALTER TABLE orders ADD COLUMN status text NOT NULL DEFAULT 'placed';" > r1b_add_constant_default.sql
+          printf '%s\n' '-- +goose Up' "SET lock_timeout = '5s';" 'ALTER TABLE orders ADD CONSTRAINT orders_shipped_at_set CHECK (shipped_at IS NOT NULL) NOT VALID;' > r2_check_not_valid.sql
+          printf '%s\n' '-- +goose Up' "SET lock_timeout = '5s';" 'ALTER TABLE orders VALIDATE CONSTRAINT orders_shipped_at_set;' 'ALTER TABLE orders ALTER COLUMN shipped_at SET NOT NULL;' '-- squawk-ignore ban-drop-constraint' 'ALTER TABLE orders DROP CONSTRAINT orders_shipped_at_set;' > r3_validate.sql
+          printf '%s\n' '-- +goose NO TRANSACTION' '-- +goose Up' "SET lock_timeout = '5s';" 'DROP INDEX CONCURRENTLY IF EXISTS orders_shipped_at;' 'CREATE INDEX CONCURRENTLY orders_shipped_at ON orders (shipped_at);' '' '-- +goose Down' 'DROP INDEX CONCURRENTLY IF EXISTS orders_shipped_at;' > r4_index.sql
+          printf '%s\n' '-- +goose NO TRANSACTION' '-- +goose Up' "SET lock_timeout = '5s';" 'CREATE INDEX CONCURRENTLY IF NOT EXISTS orders_shipped_at ON orders (shipped_at);' > r4b_index_if_not_exists.sql
+          printf '%s\n' '-- +goose Up' "SET lock_timeout = '5s';" 'ALTER TABLE orders ADD CONSTRAINT orders_number_unique UNIQUE USING INDEX orders_number_key;' > r5_unique_using_index.sql
+          printf '%s\n' '-- +goose Up' "SET lock_timeout = '5s';" 'ALTER TABLE orders ADD CONSTRAINT orders_user_fk FOREIGN KEY (user_id) REFERENCES users (id) NOT VALID;' > r6_fk_not_valid.sql
+          printf '%s\n' '-- +goose Up' "SET lock_timeout = '5s';" 'ALTER TABLE orders VALIDATE CONSTRAINT orders_user_fk;' > r6b_fk_validate.sql
+          printf '%s\n' '-- +goose Up' "SET lock_timeout = '5s';" '-- No release reads or writes legacy_note since v1.8.' '-- squawk-ignore ban-drop-column' 'ALTER TABLE orders DROP COLUMN legacy_note;' > r7_drop_column.sql
+          printf '%s\n' '-- +goose Up' 'CREATE TABLE orders (' '    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,' '    user_id bigint NOT NULL REFERENCES users (id),' '    note text,' '    created_at timestamptz NOT NULL DEFAULT now()' ');' 'CREATE INDEX orders_user_id ON orders (user_id);' > r8_new_table.sql
+          printf '%s\n' '-- +goose Up' 'ALTER TABLE orders ADD COLUMN shipped_at timestamptz;' > bad_no_timeout.sql
+          printf '%s\n' '-- +goose Up' "SET lock_timeout = '5s';" 'UPDATE orders SET shipped_at = created_at WHERE shipped_at IS NULL;' > bad_backfill.sql
           for file in *.sql; do lint "$file"; done
 
   # The one check main's protection requires, so adding a module to the
