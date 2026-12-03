@@ -94,4 +94,24 @@ func TestAccountChangeRoutes(t *testing.T) {
 	if status, body = send(http.MethodPost, "/v1/auth/email/change/confirm", `{"token":"not-the-token"}`, ""); status != http.StatusUnauthorized {
 		t.Errorf("confirm without a session = %d %v, want 401", status, body)
 	}
+
+	// A request kept to be answered again is found by a hash of its body:
+	// one that carries a password is refused before the password is read.
+	for path, payload := range map[string]string{
+		"/v1/auth/password/change": `{"current_password":"a new passphrase","new_password":"another passphrase"}`,
+		"/v1/auth/email/change":    `{"current_password":"a new passphrase","email":"ada@other.example.com"}`,
+	} {
+		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(payload))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+access)
+		req.Header.Set("Idempotency-Key", "retry-1")
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), account.ErrIdempotencyKeyWithPassword.Code()) {
+			t.Errorf("%s with an Idempotency-Key = %d %s, want 400 %s", path, rec.Code, rec.Body, account.ErrIdempotencyKeyWithPassword.Code())
+		}
+	}
+	if status, body = send(http.MethodPost, "/v1/auth/login", `{"email":"ada@example.com","password":"a new passphrase"}`, ""); status != http.StatusOK {
+		t.Errorf("sign in with the password from before the refused change = %d %v, want 200", status, body)
+	}
 }

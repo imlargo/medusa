@@ -138,3 +138,54 @@ func TestSendPasswordResetRetriesOnlyWhatARetryCanFix(t *testing.T) {
 		t.Errorf("sent %+v, want one reset link", outbox.Sent())
 	}
 }
+
+// Whoever changed the password may change the address next, before the
+// notice is sent: it still goes to the owner, at the address the account
+// had when the password changed.
+func TestPasswordNoticeGoesToTheAddressOfTheChange(t *testing.T) {
+	t.Parallel()
+	users := user.NewRepository(pgtest.New(t, migrations.FS))
+	ctx := t.Context()
+
+	created, err := users.Create(ctx, "mallory@example.com", "hash")
+	if err != nil {
+		t.Fatalf("create the user: %v", err)
+	}
+
+	outbox := &mailtest.Sender{}
+	notice := account.PasswordNotice(users, outbox, templates(t))
+	changed := events.Event[account.PasswordChanged]{Data: account.PasswordChanged{UserID: created.ID, Email: "ada@example.com", SignedIn: true}}
+	if err := notice(ctx, changed); err != nil {
+		t.Fatalf("PasswordNotice() = %v", err)
+	}
+	if sent := outbox.Sent().To("ada@example.com").Subject("Your password was changed"); len(outbox.Sent()) != 1 || len(sent) != 1 {
+		t.Fatalf("sent = %+v, want one notice, to the address of the event", outbox.Sent())
+	}
+
+	// An event published before it carried the address.
+	old := events.Event[account.PasswordChanged]{Data: account.PasswordChanged{UserID: created.ID}}
+	if err := notice(ctx, old); err != nil {
+		t.Fatalf("PasswordNotice() for an event without an address = %v", err)
+	}
+	if sent := outbox.Sent().To("mallory@example.com"); len(sent) != 1 {
+		t.Errorf("sent = %+v, want the notice of an old event at the account's address", outbox.Sent())
+	}
+}
+
+// The notice of a changed address says what changed then, whatever the
+// account is by the time it is sent, and is sent for an account that is
+// gone.
+func TestEmailNoticeSaysWhatTheEventSays(t *testing.T) {
+	t.Parallel()
+	users := user.NewRepository(pgtest.New(t, migrations.FS))
+
+	outbox := &mailtest.Sender{}
+	changed := events.Event[account.EmailChanged]{Data: account.EmailChanged{UserID: 404, OldEmail: "ada@example.com", NewEmail: "ada@new.example.com"}}
+	if err := account.EmailNotice(users, outbox, templates(t))(t.Context(), changed); err != nil {
+		t.Fatalf("EmailNotice() = %v", err)
+	}
+	sent := outbox.Sent().To("ada@example.com").Subject("Your email address was changed")
+	if len(sent) != 1 || !strings.Contains(sent[0].Text, "ada@new.example.com") {
+		t.Errorf("sent = %+v, want one notice to the old address that names the new one", outbox.Sent())
+	}
+}
