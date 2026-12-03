@@ -11,7 +11,7 @@ import (
 )
 
 // ErrAddressNotAllowed is the cause of a request the SSRF guard refused: the
-// host resolved to an address that is not public and not in the allow list.
+// host resolved to an address the guard does not let the client reach.
 // It is not an application error: the code that took the URL from someone
 // else decides what to tell them, and left unhandled it becomes a 500, never
 // a message with the address in it.

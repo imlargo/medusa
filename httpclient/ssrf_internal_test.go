@@ -47,6 +47,16 @@ func TestGuardRefusesEveryAddressThatIsNotPublic(t *testing.T) {
 		"6to4 of loopback":                "2002:7f00:1::1",
 		"Teredo":                          "2001:0:4136:e378:8000:63bf:3fff:fdd2",
 		"discard only":                    "100::1",
+		"Azure's platform address":        "168.63.129.16",
+		"6to4 relays":                     "192.88.99.1",
+		"IPv6 benchmarking":               "2001:2::1",
+		"ORCHID":                          "2001:20::1",
+		"an IETF protocol assignment":     "2001:1::1",
+		"IPv6 documentation, the new one": "3fff::1",
+		"SRv6 identifiers":                "5f00::1",
+		"IPv4-translated":                 "::ffff:0:7f00:1",
+		"IPv6 that is not assigned":       "4000::1",
+		"IPv6 that is not assigned, low":  "1::1",
 	}
 	for name, ip := range refused {
 		err := guarded.control("tcp", net.JoinHostPort(ip, "443"), nil)
@@ -56,17 +66,18 @@ func TestGuardRefusesEveryAddressThatIsNotPublic(t *testing.T) {
 	}
 
 	allowed := map[string]string{
-		"a public address":             "93.184.215.14",
-		"just below 10/8":              "9.255.255.255",
-		"just above 172.16/12":         "172.32.0.1",
-		"just below carrier-grade NAT": "100.63.255.255",
-		"just above carrier-grade NAT": "100.128.0.1",
-		"just above link-local":        "169.255.0.1",
-		"a public IPv6 address":        "2606:4700:4700::1111",
-		"IPv4-mapped public":           "::ffff:93.184.215.14",
-		"NAT64 of a public address":    "64:ff9b::5db8:d70e",
-		"6to4 of a public address":     "2002:5db8:d70e::1",
-		"next to the Teredo prefix":    "2001:1::1",
+		"a public address":                 "93.184.215.14",
+		"just below 10/8":                  "9.255.255.255",
+		"just above 172.16/12":             "172.32.0.1",
+		"just below carrier-grade NAT":     "100.63.255.255",
+		"just above carrier-grade NAT":     "100.128.0.1",
+		"just above link-local":            "169.255.0.1",
+		"a public IPv6 address":            "2606:4700:4700::1111",
+		"IPv4-mapped public":               "::ffff:93.184.215.14",
+		"NAT64 of a public address":        "64:ff9b::5db8:d70e",
+		"6to4 of a public address":         "2002:5db8:d70e::1",
+		"just above the IETF assignments":  "2001:200::1",
+		"the first global unicast address": "2000::1",
 	}
 	for name, ip := range allowed {
 		if err := guarded.control("tcp", net.JoinHostPort(ip, "443"), nil); err != nil {
