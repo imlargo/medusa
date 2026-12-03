@@ -128,7 +128,11 @@ func TestPasswordIsWaitsForAPasswordBeingReplaced(t *testing.T) {
 			return nil
 		})
 	}()
-	<-written
+	select {
+	case <-written:
+	case err := <-replaced:
+		t.Fatalf("the replacement ended before it wrote: %v", err)
+	}
 
 	type answer struct {
 		same bool

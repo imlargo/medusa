@@ -40,17 +40,32 @@ func (r *Repository) queries(ctx context.Context) *db.Queries {
 // that replaces a parent is stored only while the parent is still there,
 // and is auth.ErrRefreshTokenNotFound otherwise: the session was revoked
 // while the refresh was in flight.
+//
+// A rotation and a revocation of the same user take turns, whichever comes
+// first: the rotation finds its parent gone, or the revocation finds the
+// new token and deletes it. No token outlives the revocation of its
+// session.
 func (r *Repository) Create(ctx context.Context, token auth.RefreshToken) error {
 	expiresAt := pgtype.Timestamptz{Time: token.ExpiresAt, Valid: true}
 	// Empty when the caller did not say: the session keeps what it had.
-	userAgent := pgtype.Text{String: userAgentFrom(ctx), Valid: userAgentFrom(ctx) != ""}
+	client := userAgentFrom(ctx)
+	userAgent := pgtype.Text{String: client, Valid: client != ""}
 
 	if token.Parent != "" {
-		created, err := r.queries(ctx).CreateNextRefreshToken(ctx, db.CreateNextRefreshTokenParams{
-			Hash:      token.Hash,
-			ExpiresAt: expiresAt,
-			UserAgent: userAgent,
-			Parent:    token.Parent,
+		var created int64
+		err := postgres.Transact(ctx, r.pool, func(ctx context.Context) error {
+			queries := r.queries(ctx)
+			if _, err := queries.JoinSessionsOfToken(ctx, token.Parent); err != nil {
+				return err
+			}
+			var err error
+			created, err = queries.CreateNextRefreshToken(ctx, db.CreateNextRefreshTokenParams{
+				Hash:      token.Hash,
+				ExpiresAt: expiresAt,
+				UserAgent: userAgent,
+				Parent:    token.Parent,
+			})
+			return err
 		})
 		if err != nil {
 			return fmt.Errorf("create refresh token: %w", err)
@@ -105,17 +120,39 @@ func (r *Repository) Consume(ctx context.Context, hash string) (auth.ConsumedTok
 
 // RevokeFamily removes every token of family.
 func (r *Repository) RevokeFamily(ctx context.Context, family string) error {
-	if err := r.queries(ctx).DeleteRefreshTokenFamily(ctx, family); err != nil {
+	err := postgres.Transact(ctx, r.pool, func(ctx context.Context) error {
+		queries := r.queries(ctx)
+		if _, err := queries.HoldSessionsOfFamily(ctx, family); err != nil {
+			return err
+		}
+		return queries.DeleteRefreshTokenFamily(ctx, family)
+	})
+	if err != nil {
 		return fmt.Errorf("revoke refresh token family: %w", err)
 	}
 	return nil
+}
+
+// revoking runs a revocation of the user's sessions so that no rotation in
+// flight slips past it: see HoldSessionsOfUser.
+func (r *Repository) revoking(ctx context.Context, userID int64, revoke func(ctx context.Context, queries *db.Queries) error) error {
+	return postgres.Transact(ctx, r.pool, func(ctx context.Context) error {
+		queries := r.queries(ctx)
+		if _, err := queries.HoldSessionsOfUser(ctx, userID); err != nil {
+			return err
+		}
+		return revoke(ctx, queries)
+	})
 }
 
 // RevokeUser removes every token of the user: every session, on every
 // device, ends at its next refresh. It is for when the account's credential
 // changed and whoever held the old one must not stay signed in.
 func (r *Repository) RevokeUser(ctx context.Context, userID int64) error {
-	if err := r.queries(ctx).DeleteRefreshTokensOfUser(ctx, userID); err != nil {
+	err := r.revoking(ctx, userID, func(ctx context.Context, queries *db.Queries) error {
+		return queries.DeleteRefreshTokensOfUser(ctx, userID)
+	})
+	if err != nil {
 		return fmt.Errorf("revoke the refresh tokens of user %d: %w", userID, err)
 	}
 	return nil
@@ -145,7 +182,12 @@ func (r *Repository) List(ctx context.Context, userID int64) ([]Session, error) 
 // Revoke ends one session of the user. A session the user does not have is
 // ErrNotFound, also when it is someone else's.
 func (r *Repository) Revoke(ctx context.Context, userID int64, id string) error {
-	deleted, err := r.queries(ctx).DeleteSessionOfUser(ctx, db.DeleteSessionOfUserParams{Family: id, UserID: userID})
+	var deleted int64
+	err := r.revoking(ctx, userID, func(ctx context.Context, queries *db.Queries) error {
+		var err error
+		deleted, err = queries.DeleteSessionOfUser(ctx, db.DeleteSessionOfUserParams{Family: id, UserID: userID})
+		return err
+	})
 	if err != nil {
 		return fmt.Errorf("revoke session: %w", err)
 	}
@@ -155,10 +197,24 @@ func (r *Repository) Revoke(ctx context.Context, userID int64, id string) error 
 	return nil
 }
 
-// RevokeOthers ends every session of the user but keep.
+// RevokeOthers ends every session of the user but keep. When keep is not a
+// session the user has, it ends none and is ErrNotFound: the caller named a
+// session that ended, and "all but that one" would be all of them.
 func (r *Repository) RevokeOthers(ctx context.Context, userID int64, keep string) error {
-	if _, err := r.queries(ctx).DeleteOtherSessionsOfUser(ctx, db.DeleteOtherSessionsOfUserParams{UserID: userID, Family: keep}); err != nil {
+	kept := false
+	err := r.revoking(ctx, userID, func(ctx context.Context, queries *db.Queries) error {
+		var err error
+		if kept, err = queries.SessionOfUserExists(ctx, db.SessionOfUserExistsParams{UserID: userID, Family: keep}); err != nil || !kept {
+			return err
+		}
+		_, err = queries.DeleteOtherSessionsOfUser(ctx, db.DeleteOtherSessionsOfUserParams{UserID: userID, Family: keep})
+		return err
+	})
+	if err != nil {
 		return fmt.Errorf("revoke the other sessions of user %d: %w", userID, err)
+	}
+	if !kept {
+		return ErrNotFound
 	}
 	return nil
 }

@@ -14,6 +14,7 @@ import (
 
 	"github.com/imlargo/medusa/auth"
 	"github.com/imlargo/medusa/auth/password"
+	"github.com/imlargo/medusa/postgres"
 	"github.com/imlargo/medusa/postgres/pgtest"
 	"github.com/imlargo/medusa/postgres/queue"
 	"github.com/imlargo/medusa/redis"
@@ -327,6 +328,19 @@ func TestSessionsAreListedAndEnded(t *testing.T) {
 	if left, err := svc.Sessions(ctx, userID, ""); err != nil || len(left) != 0 {
 		t.Errorf("Sessions() = %+v, %v, want none left", left, err)
 	}
+
+	// A token that names a session that ended keeps nothing: "all but that
+	// one" would be all of them.
+	again, err := svc.Login(ctx, "ada@example.com", "correct horse")
+	if err != nil {
+		t.Fatalf("Login() = %v", err)
+	}
+	if err := svc.EndOtherSessions(ctx, userID, onLaptop); !errors.Is(err, account.ErrCurrentSessionUnknown) {
+		t.Errorf("EndOtherSessions() from a session that ended = %v, want ErrCurrentSessionUnknown", err)
+	}
+	if _, err := svc.Refresh(ctx, again.Tokens.RefreshToken); err != nil {
+		t.Errorf("Refresh() of the session the refused call left alone = %v", err)
+	}
 }
 
 // Sending the verification again voids the link sent before, and an
@@ -400,6 +414,73 @@ func TestVerifyingAnAddressForgetsTheCachedUser(t *testing.T) {
 	}
 	if err := svc.RequireVerifiedEmail(ctx, userID); err != nil {
 		t.Errorf("RequireVerifiedEmail() after the link is followed = %v, want nil: the cached copy was not dropped", err)
+	}
+}
+
+// A sign-in that proved the old password while a reset was replacing it
+// gets no session: it reads the password again behind the reset, and the
+// caller a reset exists to remove stays out.
+func TestASignInDuringAResetDoesNotOutliveIt(t *testing.T) {
+	t.Parallel()
+	pool := pgtest.New(t, migrations.FS)
+	if err := queue.Install(t.Context(), pool); err != nil {
+		t.Fatalf("install the job queue: %v", err)
+	}
+	users, sessions := user.NewRepository(pool), session.NewRepository(pool)
+	svc := account.NewService(store.New(pool), users, sessions, token.NewRepository(pool), auth.MustNewJWT[int64](strings.Repeat("s", 32)), time.Minute, time.Hour, 0)
+	ctx := t.Context()
+
+	registered, err := svc.Register(ctx, "ada@example.com", "correct horse")
+	if err != nil {
+		t.Fatalf("Register() = %v", err)
+	}
+	userID := registered.User.ID
+
+	// What a reset writes, held open before its commit.
+	written, commit := make(chan struct{}), make(chan struct{})
+	release := sync.OnceFunc(func() { close(commit) })
+	defer release()
+	reset := make(chan error, 1)
+	go func() {
+		reset <- postgres.Transact(ctx, pool, func(ctx context.Context) error {
+			if err := users.SetPassword(ctx, userID, "the-hash-of-a-new-password"); err != nil {
+				return err
+			}
+			if err := sessions.RevokeUser(ctx, userID); err != nil {
+				return err
+			}
+			close(written)
+			<-commit
+			return nil
+		})
+	}()
+	select {
+	case <-written:
+	case err := <-reset:
+		t.Fatalf("the reset ended before it wrote: %v", err)
+	}
+
+	// The old password is still the committed one: the sign-in verifies it.
+	signedIn := make(chan error, 1)
+	go func() {
+		_, err := svc.Login(ctx, "ada@example.com", "correct horse")
+		signedIn <- err
+	}()
+	select {
+	case err := <-signedIn:
+		t.Fatalf("Login() returned %v while the reset was open, want it to wait for it", err)
+	case <-time.After(time.Second):
+	}
+
+	release()
+	if err := <-reset; err != nil {
+		t.Fatalf("the reset = %v", err)
+	}
+	if err := <-signedIn; !errors.Is(err, account.ErrInvalidCredentials) {
+		t.Errorf("Login() with the password the reset replaced = %v, want ErrInvalidCredentials", err)
+	}
+	if left, err := svc.Sessions(ctx, userID, ""); err != nil || len(left) != 0 {
+		t.Errorf("Sessions() = %+v, %v, want none: the reset signed everyone out", left, err)
 	}
 }
 

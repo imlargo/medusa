@@ -61,9 +61,6 @@ const (
 type Session struct {
 	User   user.User `json:"user"`
 	Tokens Tokens    `json:"tokens"`
-
-	// id is the session the tokens belong to.
-	id string
 }
 
 // Tokens are the signed credentials of a session.
@@ -217,34 +214,37 @@ func (s *Service) Login(ctx context.Context, email, plain string) (*Session, err
 		// The stored hash is from an older scheme or weaker parameters, and
 		// this is the one moment the plain password is known. Failing to
 		// upgrade it must not fail the sign-in: it is tried again next time.
+		// It replaces the hash that was verified and no other: hashing takes
+		// long, and a reset that finished meanwhile is not written over.
 		if upgraded, hashErr := s.passwords.Hash(ctx, plain); hashErr == nil {
-			if s.users.SetPassword(ctx, found.ID, upgraded) == nil {
+			if replaced, err := s.users.ReplacePassword(ctx, found.ID, found.Password, upgraded); err == nil && replaced {
 				s.forgetUser(ctx, found.ID)
 				proven = upgraded
 			}
 		}
 	}
 
-	signedIn, err := s.sessionFor(ctx, found)
+	// The password may have been replaced since it was read above, by a
+	// reset that signs every session out. So the hash is read again, behind
+	// any reset in progress, and the session is created in the transaction
+	// that holds that read's lock: a reset that starts now waits for the
+	// session to be committed, and then ends it with the others.
+	var signedIn *Session
+	err = s.store.WithTx(ctx, func(ctx context.Context) error {
+		current, err := s.users.PasswordIs(ctx, found.ID, proven)
+		if errors.Is(err, user.ErrNotFound) || (err == nil && !current) {
+			// The account was deleted, or the caller proved a password that
+			// is no longer the account's.
+			return ErrInvalidCredentials
+		}
+		if err != nil {
+			return err
+		}
+		signedIn, err = s.sessionFor(ctx, found)
+		return err
+	})
 	if err != nil {
 		return nil, err
-	}
-
-	// The password may have been replaced since it was read above, by a
-	// reset that signs every session out. A session created after the
-	// reset's delete would outlive it, for the caller a reset exists to
-	// remove. So the hash is read again, behind any reset in progress, and
-	// a sign-in that proved the old password is undone.
-	current, err := s.users.PasswordIs(ctx, found.ID, proven)
-	if err != nil && !errors.Is(err, user.ErrNotFound) {
-		return nil, err
-	}
-	// Also when the account was deleted meanwhile: its sessions went with it.
-	if !current {
-		if err := s.sessions.Revoke(ctx, found.ID, signedIn.id); err != nil && !errors.Is(err, session.ErrNotFound) {
-			return nil, err
-		}
-		return nil, ErrInvalidCredentials
 	}
 
 	if s.logins != nil {
@@ -436,6 +436,10 @@ func (s *Service) ChangePassword(ctx context.Context, userID int64, current, cur
 			return ErrWrongPassword
 		}
 		if err := s.sessions.RevokeOthers(ctx, userID, current); err != nil {
+			if errors.Is(err, session.ErrNotFound) {
+				// The session of the token ended since it was signed.
+				return ErrCurrentSessionUnknown.WithCause(err)
+			}
 			return err
 		}
 		if err := s.users.SetPendingEmail(ctx, userID, ""); err != nil {
@@ -601,7 +605,13 @@ func (s *Service) EndOtherSessions(ctx context.Context, userID int64, current st
 	if current == "" {
 		return ErrCurrentSessionUnknown
 	}
-	return s.sessions.RevokeOthers(ctx, userID, current)
+	err := s.sessions.RevokeOthers(ctx, userID, current)
+	if errors.Is(err, session.ErrNotFound) {
+		// The session of the token ended since it was signed. Ending "the
+		// others" would end every one.
+		return ErrCurrentSessionUnknown.WithCause(err)
+	}
+	return err
 }
 
 // RequestEmailVerification has the verification link mailed again to the
@@ -760,6 +770,5 @@ func (s *Service) sessionFor(ctx context.Context, u *user.User) (*Session, error
 	return &Session{
 		User:   *u,
 		Tokens: Tokens{AccessToken: access, RefreshToken: grant.RefreshToken},
-		id:     grant.Session,
 	}, nil
 }

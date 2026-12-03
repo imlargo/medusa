@@ -45,8 +45,9 @@ type Principal struct {
 	Scopes []string
 
 	// Session is the session the request belongs to, when its token names
-	// one ([WithSession]). Empty for a token without it, an API key or a
-	// ticket.
+	// one in the "sid" claim: [WithSession] for a token signed here, the
+	// issuer's own for one a [Verifier] accepted. Empty for a token without
+	// it, an API key or a ticket.
 	Session string
 
 	// Method is how it authenticated: [MethodJWT], [MethodAPIKey], or a name

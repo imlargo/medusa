@@ -6,7 +6,7 @@ All notable changes to `github.com/imlargo/medusa/auth`. The format follows [Kee
 
 ### Added
 
-- Sessions have an identifier. `Refresher.Start(ctx, subject)` and `Refresher.Renew(ctx, token)` return a `Grant`: the subject, the refresh token and `Session`, the same for every token rotated from one sign-in (the `Family` of the stored tokens). `Issue` and `Rotate` stay, as the same calls without the session.
+- Sessions have an identifier. `Refresher.Start(ctx, subject)` and `Refresher.Renew(ctx, token)` return a `Grant`: the subject, the refresh token and `Session`, the same for every token rotated from one sign-in (the `Family` of the stored tokens). `Issue` and `Rotate` stay, as the same calls without the session: new code uses `Start` and `Renew`.
 - `WithSession(id)`: a `SignOption` that puts the session in the token's `sid` claim. `Claims.Session` and `Principal.Session` read it back, so a request says which of the user's sessions it comes from, which listing sessions and "sign out everywhere else" need.
 - `OneTimeTokens.Revoke(ctx, subject)` voids the token a subject holds, for when what its link would allow stops being true before it is used.
 - A `RefreshStore` may answer `ErrRefreshTokenNotFound` from `Create` for a token whose parent it no longer holds. `Renew` and `Rotate` then fail with `ErrInvalidRefreshToken`: a session revoked while its refresh was in flight gets no new token. A store that never returns it behaves as before.
