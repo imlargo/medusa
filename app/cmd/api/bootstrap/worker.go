@@ -173,12 +173,16 @@ func registerJobs(worker *queue.Worker, jobs *queue.Client, c *Container) {
 	}, queue.Coalesce())
 	kindPurgeIdempotencyKeys.Schedule(worker, "47 3 * * *", struct{}{}, queue.CatchUp(6*time.Hour), night)
 
-	// A ticket nobody used is a row until this deletes it.
+	// A ticket nobody used is a row until this deletes it. Enqueued only
+	// where the tickets are rows; the handler is registered either way, for
+	// the jobs a deployment left behind when it changed its setting.
 	kindPurgeOneTime.Register(worker, func(ctx context.Context, _ struct{}) error {
 		_, err := onetime.Purge(ctx, c.DB)
 		return err
 	}, queue.Coalesce())
-	kindPurgeOneTime.Periodic(worker, oneTimePurgeInterval, struct{}{})
+	if c.Config.Runtime.TicketStore == config.TicketStorePostgres {
+		kindPurgeOneTime.Periodic(worker, oneTimePurgeInterval, struct{}{})
+	}
 }
 
 // queueStats adapts the queue's state to what the metrics package exports.

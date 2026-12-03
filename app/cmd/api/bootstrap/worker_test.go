@@ -466,7 +466,7 @@ func TestTheWorkerPurgesTheTicketsNobodyUsed(t *testing.T) {
 	jobs := store.NewJobs(pool)
 	worker := jobs.Worker(container.Logger, queue.Queues{queue.DefaultQueue: 1})
 	registerJobs(worker, jobs, container)
-	if _, _, err := jobs.Enqueue(ctx, kindPurgeOneTime.Name, struct{}{}); err != nil {
+	if _, _, err := kindPurgeOneTime.Enqueue(ctx, jobs, struct{}{}); err != nil {
 		t.Fatalf("Enqueue() = %v", err)
 	}
 	if err := queuetest.RunNext(t, worker, kindPurgeOneTime.Name); err != nil {
