@@ -38,6 +38,7 @@ import (
 	"github.com/imlargo/medusa/app/internal/mails"
 	"github.com/imlargo/medusa/app/internal/session"
 	"github.com/imlargo/medusa/app/internal/store"
+	"github.com/imlargo/medusa/app/internal/throttle"
 	"github.com/imlargo/medusa/app/internal/token"
 	"github.com/imlargo/medusa/app/internal/user"
 )
@@ -475,7 +476,7 @@ func (c *Container) buildHealthService() *health.Service {
 }
 
 func (c *Container) buildServices() *Services {
-	var accountOpts []account.Option
+	accountOpts := []account.Option{account.WithLoginThrottle(throttle.New(c.DB))}
 	if c.RedisClient != nil {
 		users := redis.NewCache[user.User](c.RedisClient, c.Logger, userCachePrefix, userCacheTTL)
 		accountOpts = append(accountOpts, account.WithUserCache(users))

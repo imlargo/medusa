@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -22,6 +23,7 @@ import (
 	"github.com/imlargo/medusa/app/internal/database/migrations"
 	"github.com/imlargo/medusa/app/internal/session"
 	"github.com/imlargo/medusa/app/internal/store"
+	"github.com/imlargo/medusa/app/internal/throttle"
 	"github.com/imlargo/medusa/app/internal/token"
 	"github.com/imlargo/medusa/app/internal/user"
 )
@@ -398,5 +400,94 @@ func TestVerifyingAnAddressForgetsTheCachedUser(t *testing.T) {
 	}
 	if err := svc.RequireVerifiedEmail(ctx, userID); err != nil {
 		t.Errorf("RequireVerifiedEmail() after the link is followed = %v, want nil: the cached copy was not dropped", err)
+	}
+}
+
+// Passwords guessed from many addresses stay under the limit per client
+// address. The account is slowed instead: after the free attempts even the
+// right password is refused, with the same answer as a wrong one, until the
+// wait is over.
+func TestLoginSlowsAnAccountAfterFailedSignIns(t *testing.T) {
+	t.Parallel()
+	pool := pgtest.New(t, migrations.FS)
+	if err := queue.Install(t.Context(), pool); err != nil {
+		t.Fatalf("install the job queue: %v", err)
+	}
+	var (
+		mu  sync.Mutex
+		now = time.Now()
+	)
+	clock := func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		return now
+	}
+	advance := func(d time.Duration) {
+		mu.Lock()
+		defer mu.Unlock()
+		now = now.Add(d)
+	}
+	logins := throttle.New(pool, throttle.WithClock(clock))
+	svc := account.NewService(store.New(pool), user.NewRepository(pool), session.NewRepository(pool), token.NewRepository(pool), auth.MustNewJWT[int64](strings.Repeat("s", 32)), time.Minute, time.Hour, 0, account.WithLoginThrottle(logins))
+	ctx := t.Context()
+
+	if _, err := svc.Register(ctx, "ada@example.com", "correct horse"); err != nil {
+		t.Fatalf("Register() = %v", err)
+	}
+
+	for range throttle.FreeAttempts {
+		// The email is counted as the account's however it is typed.
+		if _, err := svc.Login(ctx, " ADA@example.com", "a wrong guess"); !errors.Is(err, account.ErrInvalidCredentials) {
+			t.Fatalf("Login() with a wrong password = %v, want ErrInvalidCredentials", err)
+		}
+	}
+	if _, err := svc.Login(ctx, "ada@example.com", "correct horse"); !errors.Is(err, account.ErrInvalidCredentials) {
+		t.Fatalf("Login() with the right password during the wait = %v, want ErrInvalidCredentials", err)
+	}
+
+	advance(throttle.Delay(throttle.FreeAttempts))
+	if _, err := svc.Login(ctx, "ada@example.com", "correct horse"); err != nil {
+		t.Fatalf("Login() with the right password after the wait = %v", err)
+	}
+
+	// The success started the count over.
+	for range throttle.FreeAttempts - 1 {
+		if _, err := svc.Login(ctx, "ada@example.com", "a wrong guess"); !errors.Is(err, account.ErrInvalidCredentials) {
+			t.Fatalf("Login() with a wrong password = %v, want ErrInvalidCredentials", err)
+		}
+	}
+	if _, err := svc.Login(ctx, "ada@example.com", "correct horse"); err != nil {
+		t.Errorf("Login() on the last free attempt = %v, want it to work", err)
+	}
+}
+
+// An owner who resets the password does not sit through the wait that
+// someone's guesses left on the account.
+func TestAPasswordResetEndsTheWait(t *testing.T) {
+	t.Parallel()
+	pool := pgtest.New(t, migrations.FS)
+	if err := queue.Install(t.Context(), pool); err != nil {
+		t.Fatalf("install the job queue: %v", err)
+	}
+	svc := account.NewService(store.New(pool), user.NewRepository(pool), session.NewRepository(pool), token.NewRepository(pool), auth.MustNewJWT[int64](strings.Repeat("s", 32)), time.Minute, time.Hour, 0, account.WithLoginThrottle(throttle.New(pool)))
+	ctx := t.Context()
+
+	if _, err := svc.Register(ctx, "ada@example.com", "correct horse"); err != nil {
+		t.Fatalf("Register() = %v", err)
+	}
+	// Enough failures for a wait of minutes.
+	for range throttle.FreeAttempts + 8 {
+		_, _ = svc.Login(ctx, "ada@example.com", "a wrong guess")
+	}
+
+	_, reset, err := svc.IssuePasswordReset(ctx, "ada@example.com")
+	if err != nil {
+		t.Fatalf("IssuePasswordReset() = %v", err)
+	}
+	if err := svc.ResetPassword(ctx, reset, "a new passphrase"); err != nil {
+		t.Fatalf("ResetPassword() = %v", err)
+	}
+	if _, err := svc.Login(ctx, "ada@example.com", "a new passphrase"); err != nil {
+		t.Errorf("Login() after the reset = %v, want the owner in at once", err)
 	}
 }

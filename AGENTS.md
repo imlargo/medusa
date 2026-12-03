@@ -93,6 +93,7 @@ app/
   internal/user/                feature, owns users: User, NormalizeEmail, errors, Repository
   internal/account/             feature: register, login, refresh, logout, sessions, password reset, email verification, me (Service, Handler, errors, jobs and events)
   internal/session/             feature, owns refresh_tokens: Session, Repository (the auth.RefreshStore of the app, and the list of a user's sessions)
+  internal/throttle/            feature, owns login_attempts: Throttle (Attempt, Succeeded), the wait of an account after failed sign-ins
   internal/token/               feature, owns one_time_tokens: Repository, the auth.OneTimeTokenStore of the app
   internal/events/              feature: SSE stream and publish (Handler, errors)
   internal/mails/               every message the app sends: its template (templates/*.txt, *.html), its data type and the layout. Imports no feature
