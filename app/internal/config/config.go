@@ -123,7 +123,7 @@ func (c ProviderConfig) Enabled() bool { return c.ClientID != "" }
 type MicrosoftConfig struct {
 	ProviderConfig
 
-	// Tenant is the ID or the domain of the tenant whose accounts sign in.
+	// Tenant is the ID of the tenant whose accounts sign in, a GUID.
 	Tenant string
 }
 
@@ -516,8 +516,10 @@ func (c ProvidersConfig) validate(environment Environment) error {
 		errs = append(errs, fmt.Errorf("%s: required when a sign-in provider is configured", envPublicURL))
 	case err != nil || public.Host == "" || (public.Scheme != "http" && public.Scheme != "https"):
 		errs = append(errs, fmt.Errorf("%s: must be an http or https URL", envPublicURL))
-	case public.User != nil || public.RawQuery != "" || public.ForceQuery || public.Fragment != "":
-		errs = append(errs, fmt.Errorf("%s: must have no credentials, no query and no fragment", envPublicURL))
+	case public.User != nil || public.Path != "" || public.RawQuery != "" || public.ForceQuery || public.Fragment != "":
+		// A path would also be in front of the routes the sign-in cookie
+		// is sent to, which the cookie's own path would then not match.
+		errs = append(errs, fmt.Errorf("%s: must be a scheme and a host only: no credentials, no path, no query and no fragment", envPublicURL))
 	case !environment.IsDevelopment() && public.Scheme != "https":
 		// Over http the cookie that ties a sign-in to its browser, and the
 		// code the provider sends back, cross the network in the clear.

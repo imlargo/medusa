@@ -8,8 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"os"
-	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -523,7 +523,7 @@ func (c *Container) buildHandlers() *Handlers {
 			c.Config.Mail.FrontendURL+signInLandingPath,
 			// The cookie of a sign-in is only sent over https, except to an
 			// API served over plain http, which only development allows.
-			strings.HasPrefix(c.Config.Providers.PublicURL, "https://"),
+			servedOverHTTPS(c.Config.Providers.PublicURL),
 		),
 
 		RequireVerifiedEmail: requireVerifiedEmail(c.Services.Account),
@@ -540,6 +540,13 @@ func (c *Container) streamTickets() *auth.Tickets {
 		store = redis.NewOneTime(c.RedisClient, streamTicketPrefix)
 	}
 	return auth.NewTickets(store, streamTicketPurpose, auth.DefaultTicketTTL)
+}
+
+// servedOverHTTPS reports whether rawURL, already validated by the
+// configuration, is an https URL.
+func servedOverHTTPS(rawURL string) bool {
+	parsed, err := url.Parse(rawURL)
+	return err == nil && parsed.Scheme == "https"
 }
 
 // signInStore keeps the sign-ins in progress and their codes. With Redis

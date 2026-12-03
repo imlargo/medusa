@@ -393,6 +393,13 @@ func (s *Service) ResetPassword(ctx context.Context, resetToken, plain string) e
 		if err := s.sessions.RevokeUser(ctx, userID); err != nil {
 			return err
 		}
+		// Whoever knew the old password may have linked a provider account
+		// of their own, which would keep signing in to this user. The owner
+		// links theirs again; one whose email is the account's is linked by
+		// its next sign-in.
+		if err := s.identities.DeleteOfUser(ctx, userID); err != nil {
+			return err
+		}
 		// A change of address asked for with the old password is not the
 		// owner's to confirm any more.
 		if err := s.users.SetPendingEmail(ctx, userID, ""); err != nil {

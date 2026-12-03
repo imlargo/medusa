@@ -25,16 +25,16 @@
 // that any browser can complete lets someone sign a victim in to an account
 // of their own.
 //
+// Never link an Identity to an existing account by its email unless
+// [Identity.EmailVerified] is true and the account's own address is
+// verified too: an address nobody checked is a way to take an account over.
+//
 // Building a provider calls nobody. An OpenID Connect issuer is asked for
 // its configuration at the first sign-in, so an issuer that is down fails
 // the sign-ins made meanwhile, as [ErrProviderUnavailable], and not the
 // start of the process.
 //
 // In tests, package oidctest is an issuer on a local server.
-//
-// Never link an Identity to an existing account by its email unless
-// [Identity.EmailVerified] is true and the account's own address is
-// verified too: an address nobody checked is a way to take an account over.
 package oidc
 
 import (
@@ -130,6 +130,10 @@ type Config struct {
 // Keep it for the few minutes a sign-in takes, where only the browser that
 // started it can bring it back, and use it once.
 type Flow struct {
+	// Provider is the name of the provider the sign-in began at. Finish
+	// refuses the flow of another one.
+	Provider string `json:"provider"`
+
 	// State is sent to the provider and comes back in the callback.
 	State string `json:"state"`
 
@@ -270,9 +274,11 @@ func (p *Provider) ready(ctx context.Context) (*endpoints, error) {
 		return nil, ErrProviderUnavailable.WithCause(p.failure)
 	}
 
-	// The key set the verifier reads later keeps the client, not ctx: it
-	// outlives this request.
-	discovered, err := gooidc.NewProvider(gooidc.ClientContext(ctx, p.client), p.issuer)
+	// Not canceled with the request that happens to be first: every
+	// sign-in that waits here gets its answer, and a browser that hung up
+	// must not count as an issuer that is down. The client's timeout bounds
+	// it. The key set the verifier reads later keeps the client, not ctx.
+	discovered, err := gooidc.NewProvider(gooidc.ClientContext(context.WithoutCancel(ctx), p.client), p.issuer)
 	if err != nil {
 		p.failure, p.failedAt = fmt.Errorf("oidc: discover %s at %s: %w", p.name, p.issuer, err), time.Now()
 		return nil, ErrProviderUnavailable.WithCause(p.failure)
@@ -313,6 +319,7 @@ func (p *Provider) Begin(ctx context.Context) (redirectURL string, flow Flow, er
 	}
 
 	flow = Flow{
+		Provider: p.name,
 		// 130 bits from crypto/rand, each.
 		State:    rand.Text(),
 		Verifier: oauth2.GenerateVerifier(),
@@ -328,18 +335,24 @@ func (p *Provider) Begin(ctx context.Context) (redirectURL string, flow Flow, er
 // Finish completes the sign-in flow started, with the query the provider
 // sent the browser back with, and returns who signed in.
 //
-// A callback that is not this flow's is [ErrInvalidCallback], and the
-// provider is not called. A sign-in the user declined is
-// [ErrSignInRefused]; one the provider does not confirm, or whose ID token
-// does not verify, is [ErrSignInFailed]; a provider that cannot be reached
-// is [ErrProviderUnavailable]. The cause of each is for the log.
+// A callback that is not this flow's, or a flow that began at another
+// provider, is [ErrInvalidCallback], and the provider is not called. A
+// sign-in the user declined is [ErrSignInRefused]; one the provider does
+// not confirm, or whose ID token does not verify, is [ErrSignInFailed]; a
+// provider that cannot be reached, or that says it failed, is
+// [ErrProviderUnavailable]. The cause of each is for the log.
 func (p *Provider) Finish(ctx context.Context, flow Flow, callback url.Values) (Identity, error) {
-	if flow.State == "" || flow.Verifier == "" || !same(callback.Get("state"), flow.State) {
+	if flow.Provider != p.name || flow.State == "" || flow.Verifier == "" || !same(callback.Get("state"), flow.State) {
 		return Identity{}, ErrInvalidCallback
 	}
 	if reason := callback.Get("error"); reason != "" {
 		// The reason is whatever the query says: for the log, never shown.
-		return Identity{}, ErrSignInRefused.WithCause(fmt.Errorf("oidc: %s sent back the error %q", p.name, reason))
+		cause := fmt.Errorf("oidc: %s sent back the error %q", p.name, reason)
+		if reason == "server_error" || reason == "temporarily_unavailable" {
+			// RFC 6749, 4.1.2.1: the provider failed, the user refused nothing.
+			return Identity{}, ErrProviderUnavailable.WithCause(cause)
+		}
+		return Identity{}, ErrSignInRefused.WithCause(cause)
 	}
 	code := callback.Get("code")
 	if code == "" {
@@ -381,10 +394,11 @@ func (p *Provider) Finish(ctx context.Context, flow Flow, callback url.Values) (
 // classify tells a provider that answered no from one that did not answer.
 func (p *Provider) classify(op string, err error) error {
 	err = fmt.Errorf("oidc: %s at %s: %w", op, p.name, err)
-	var refused *oauth2.RetrieveError
-	if errors.As(err, &refused) {
+	var answered *oauth2.RetrieveError
+	if errors.As(err, &answered) && (answered.Response == nil || answered.Response.StatusCode < http.StatusInternalServerError) {
 		return ErrSignInFailed.WithCause(err)
 	}
+	// It did not answer, or answered that it failed.
 	return ErrProviderUnavailable.WithCause(err)
 }
 

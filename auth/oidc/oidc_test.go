@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -124,7 +125,11 @@ func TestFinishRefusesACallbackThatIsNotTheFlows(t *testing.T) {
 		{"no state", flow, url.Values{"code": callback["code"]}, ErrInvalidCallback},
 		{"no code", flow, url.Values{"state": callback["state"]}, ErrInvalidCallback},
 		{"an empty flow", Flow{}, url.Values{"state": {""}, "code": callback["code"]}, ErrInvalidCallback},
+		{"the flow of another provider", Flow{Provider: "another", State: flow.State, Nonce: flow.Nonce, Verifier: flow.Verifier}, callback, ErrInvalidCallback},
 		{"the user declined", flow, iss.Decline(redirect), ErrSignInRefused},
+		// RFC 6749, 4.1.2.1: the provider failed, nobody refused anything.
+		{"the provider says it failed", flow, url.Values{"state": callback["state"], "error": {"server_error"}}, ErrProviderUnavailable},
+		{"the provider says it is busy", flow, url.Values{"state": callback["state"], "error": {"temporarily_unavailable"}}, ErrProviderUnavailable},
 		// Without the state, an error in the query proves nothing: anyone
 		// can send it.
 		{"an error with no state", flow, url.Values{"error": {"access_denied"}}, ErrInvalidCallback},
@@ -265,10 +270,19 @@ func TestMicrosoftVerifiesAnEmailByItsDomainClaim(t *testing.T) {
 		})
 	}
 
-	for _, tenant := range []string{"", "common", "Organizations", "consumers"} {
+	// Entra names the issuer by the tenant's ID whatever the URL said: a
+	// domain or a shared endpoint would fail every sign-in.
+	for _, tenant := range []string{"", "common", "Organizations", "consumers", "contoso.onmicrosoft.com", "72f988bf-86f1-41af-91ab-2d7cd011db4", "72f988bf-86f1-41af-91ab-2d7cd011db4g", "72f988bf/86f1-41af-91ab-2d7cd011db47"} {
 		if _, err := Microsoft(tenant, Config{ClientID: clientID, RedirectURL: redirectURL}); err == nil {
-			t.Errorf("Microsoft(%q) = nil, want it refused: the issuer of a shared endpoint cannot be checked", tenant)
+			t.Errorf("Microsoft(%q) = nil, want it refused: only the ID of one tenant names an issuer that can be checked", tenant)
 		}
+	}
+	p, err := Microsoft("72F988BF-86F1-41AF-91AB-2D7CD011DB47", Config{ClientID: clientID, RedirectURL: redirectURL})
+	if err != nil {
+		t.Fatalf("Microsoft() with the ID of a tenant = %v", err)
+	}
+	if want := "https://login.microsoftonline.com/72f988bf-86f1-41af-91ab-2d7cd011db47/v2.0"; p.issuer != want {
+		t.Errorf("Microsoft() asks the issuer %q, want %q", p.issuer, want)
 	}
 }
 
@@ -283,6 +297,53 @@ func TestAProviderThatDoesNotAnswerIsUnavailable(t *testing.T) {
 
 	if _, err := p.Finish(t.Context(), flow, callback); !errors.Is(err, ErrProviderUnavailable) {
 		t.Errorf("Finish() with the provider down = %v, want ErrProviderUnavailable", err)
+	}
+}
+
+// failing answers every request to the token endpoint with a 503, as a
+// provider that is up and failing does.
+type failing struct{}
+
+func (failing) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.Method != http.MethodPost {
+		return http.DefaultTransport.RoundTrip(r)
+	}
+	return &http.Response{
+		StatusCode: http.StatusServiceUnavailable,
+		Header:     http.Header{"Content-Type": {"application/json"}},
+		Body:       io.NopCloser(strings.NewReader(`{"error":"temporarily_unavailable"}`)),
+		Request:    r,
+	}, nil
+}
+
+// A provider that answers that it failed did not say no to the sign-in:
+// the user is told to try again, not that the sign-in was refused.
+func TestAProviderThatFailsIsUnavailable(t *testing.T) {
+	t.Parallel()
+	iss := oidctest.New(t)
+	p := newProviderOn(t, iss, WithHTTPClient(&http.Client{Transport: failing{}, Timeout: DefaultTimeout}))
+
+	redirect, flow := begin(t, p)
+	if _, err := p.Finish(t.Context(), flow, iss.SignIn(redirect, ada)); !errors.Is(err, ErrProviderUnavailable) {
+		t.Errorf("Finish() with a token endpoint that answers 503 = %v, want ErrProviderUnavailable", err)
+	}
+}
+
+// The first sign-in discovers the issuer for all of them. A browser that
+// hangs up during it must not count as an issuer that is down.
+func TestARequestThatIsCanceledDoesNotFailTheDiscovery(t *testing.T) {
+	t.Parallel()
+	iss := oidctest.New(t)
+	p := newProviderOn(t, iss)
+
+	gone, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, _, err := p.Begin(gone); err != nil {
+		t.Fatalf("Begin() from a request that was canceled = %v, want the issuer discovered anyway", err)
+	}
+	redirect, flow := begin(t, p)
+	if _, err := p.Finish(t.Context(), flow, iss.SignIn(redirect, ada)); err != nil {
+		t.Errorf("Finish() after it = %v", err)
 	}
 }
 

@@ -310,12 +310,12 @@ Then, within `SHUTDOWN_TIMEOUT` (10 s by default):
 
 People also sign in at Google, Microsoft or GitHub, each on when it has a client ID (`AUTH_GOOGLE_CLIENT_ID`...). The `auth/oidc` battery runs the flow and says who signed in; the app decides what that means for its accounts ([ADR 0012](adr/0012-sign-in-at-identity-providers.md)).
 
-1. The frontend sends the browser to `GET /v1/auth/providers/{provider}/start`, as a navigation. The app starts a flow (PKCE, state, nonce), keeps it for ten minutes under the hash of a random value, sets that value as the `signin_flow` cookie and redirects to the provider.
+1. The frontend makes a random verifier of 43 to 128 characters, keeps it in `sessionStorage`, and sends the browser to `GET /v1/auth/providers/{provider}/start?challenge=...`, as a navigation. The challenge is the SHA-256 of the verifier in base64url without padding; `&intent=link` starts a sign-in whose code links instead of signing in. The app starts a flow (PKCE, state, nonce), keeps it for ten minutes with the challenge and the intent under the hash of a random value, sets that value as the `__Secure-signin_flow` cookie and redirects to the provider.
 2. The provider sends the browser back to `GET /v1/auth/providers/{provider}/callback`, the URL registered there: `PUBLIC_URL` plus that path. The app reads the flow of the cookie, once, and the battery checks the state, exchanges the code with the PKCE verifier and verifies the ID token (signature, issuer, audience, expiry, nonce). A callback from a browser without the cookie finds no flow.
 3. Who signed in is kept for one minute under the hash of a random code, and the browser is redirected to `FRONTEND_URL/auth/callback#provider=...&code=...`. A sign-in that did not complete lands there with `error=` and the code of the problem instead. No token is ever in a URL.
-4. The frontend trades the code, once:
+4. The frontend trades the code, once, with the verifier. A code is only traded with the verifier its challenge was made from, and only for the intent it was started with:
    - `POST /v1/auth/providers/exchange` signs in and answers like a login.
-   - `POST /v1/auth/providers/link`, with the access token, links the provider account to the signed-in account.
+   - `POST /v1/auth/providers/link`, with the access token of an account whose address is verified, links the provider account to it.
 
 Who a provider account signs in to:
 
@@ -323,9 +323,13 @@ Who a provider account signs in to:
 - **Not linked, with an email the provider verified:** the account with that address when its own address is verified, and the two are linked from then on; a new account when the address has none, verified and without a password.
 - **Otherwise** 403 `account.provider_email_unverified` or 409 `account.provider_not_linked`: the user signs in with the password and links the provider. An account whose address nobody verified may have been registered by someone else, who would share it from then on.
 
-The link is allowed by the session that sends the code. Someone tricked into finishing a sign-in another person started lands with a code in their own browser, and links nothing to the other person's account.
+The verifier is what makes a code the page's own. Someone can sign in as themselves and send a victim's browser to the landing URL with their code: the victim's page did not start that sign-in, has no verifier for it, and neither signs in to the other person's account nor links the other person's provider account to its own. A frontend that lands with a code and holds no verifier drops the code.
 
-Known limits: nothing lists or removes the providers of an account yet. An account created at a provider has no password until it resets one, so the changes that ask for the current password answer `account.wrong_password` for it. Without Redis the flow and the code live in one process, so several replicas need Redis for this. A provider whose configuration cannot be read answers `oidc.provider_unavailable` to the sign-ins made meanwhile, and the API starts without it. Microsoft is one tenant, and its email counts as verified only with the optional claim `xms_edov`.
+A password reset removes the provider links of the account with its sessions: whoever knew the old password may have linked an account of their own. A provider account whose verified email is the account's is linked again by its next sign-in; any other is linked again from the account.
+
+The causes of a sign-in that did not complete are logged, at warn for what a client or an attacker causes (a state, a nonce or a signature that does not verify) and at error for a provider that is down.
+
+Known limits: nothing lists or removes the providers of an account yet. An account created at a provider has no password until it resets one, so the changes that ask for the current password answer `account.wrong_password` for it. Without Redis the flow and the code live in one process, so several replicas need Redis for this. A provider whose configuration cannot be read answers `oidc.provider_unavailable` to the sign-ins made meanwhile, and the API starts without it. Microsoft is one tenant, and its email counts as verified only with the optional claim `xms_edov`. A second sign-in started in another tab of the same browser replaces the cookie of the first, whose callback then answers `oidc.invalid_callback`. Without Redis each `start` keeps one entry in memory for ten minutes.
 
 ## Configuration
 
@@ -339,7 +343,7 @@ All configuration comes from environment variables, optionally loaded from a `.e
   - a JWT secret of at least 32 characters, when there is one
   - `MAIL_URL` required, in staging too, because without it mail is written to the log, reset links included
   - `FRONTEND_URL` required as an https URL, in staging too: the links in a mail carry tokens
-  - `PUBLIC_URL` as an https URL when a sign-in provider is configured, in staging too: the cookie of a sign-in and the provider's code travel to it
+  - `PUBLIC_URL` as an https URL with no path when a sign-in provider is configured, in staging too: the cookie of a sign-in and the provider's code travel to it
   - no statement logging
 
 ## Deployment
