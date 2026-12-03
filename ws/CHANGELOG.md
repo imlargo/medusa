@@ -4,6 +4,8 @@ All notable changes to `github.com/imlargo/medusa/ws`. The format follows [Keep 
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-03
+
 ### Added
 
 - `Hub`, from `NewHub(logger, opts...)`: the websockets of one replica, each under a key the application chooses. `Hub.Serve(w, r, key, handle)` upgrades a request and runs `handle`, the application's reading loop, until the connection ends. A key has one connection: opening another closes the one before with `StatusReplaced` (4000).
@@ -13,3 +15,6 @@ All notable changes to `github.com/imlargo/medusa/ws`. The format follows [Keep 
 - The hub is a `lifecycle.Server` (`Start`, `Stop`), and `Hub.Listening()` is closed once it hears the other replicas. `Hub.Drain(ctx)` closes every connection with the status 1012 so its client connects again, and from then on `Serve` answers 503: it goes in a stop hook that runs before the HTTP server stops. A connection that does not answer the close by the deadline of `ctx` is cut, which is not an error.
 - Connections are pinged every `DefaultPingInterval` (`WithPingInterval`) and dropped when they do not answer. `WithOrigins` lists the pages that may open a connection, `WithReadLimit` the largest message a client may send, and `WithRequestTimeout` how long `Send` and `Request` wait when their context has no deadline.
 - Errors, declared with `apperr`: `ErrNotConnected` (422 `ws.not_connected`), `ErrNoReply` (503 `ws.no_reply`), `ErrUnavailable` (503 `ws.unavailable`, the backplane cannot be reached) and `ErrDraining` (503 `ws.draining`). `ErrIDInUse` is the bug of two requests waiting under one id. A `Request` whose caller is canceled returns `context.Canceled`.
+
+[Unreleased]: https://github.com/imlargo/medusa/compare/ws/v0.1.0...HEAD
+[0.1.0]: https://github.com/imlargo/medusa/releases/tag/ws/v0.1.0

@@ -4,6 +4,8 @@ All notable changes to the Medusa core (`github.com/imlargo/medusa`). Each batte
 
 ## [Unreleased]
 
+## [0.8.1] - 2026-12-03
+
 ### Fixed
 
 - `middleware.Metrics` skips websocket upgrades, as it already skipped server-sent event streams. A socket that stayed open for hours was recorded as one request of that duration, in the latency of the route that opened it.
@@ -105,7 +107,8 @@ The first release of Medusa as a toolkit. `v0.0.1` was an application template; 
 - `job`: periodic background work owned by `lifecycle`.
 - `metrics`: Prometheus HTTP metrics on an injected registry.
 
-[Unreleased]: https://github.com/imlargo/medusa/compare/v0.8.0...HEAD
+[Unreleased]: https://github.com/imlargo/medusa/compare/v0.8.1...HEAD
+[0.8.1]: https://github.com/imlargo/medusa/releases/tag/v0.8.1
 [0.8.0]: https://github.com/imlargo/medusa/releases/tag/v0.8.0
 [0.7.0]: https://github.com/imlargo/medusa/releases/tag/v0.7.0
 [0.6.0]: https://github.com/imlargo/medusa/releases/tag/v0.6.0
