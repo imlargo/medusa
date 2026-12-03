@@ -209,7 +209,7 @@ D12 and D13 are decided.
 |---|---|---|---|---|---|
 | 9.1 | **Organizations, memberships and roles**. Done (ADR 0020): the app's `org` feature. A request acts in the organization its path names, the membership is read at each request and fills the tenant and the scopes of the `Principal`. The block for `medusa gen` is #184 | L | P0 | D12 | #107 |
 | 9.2 | **Invitations** | M | P1 | 9.1 | #108 |
-| 9.3 | **BOLA check**: a CI check that fails on a query on tenant data that does not filter by tenant | M | P0 | 9.1 | #109 |
+| 9.3 | **BOLA check**. Done: `TestQueriesOnTenantDataFilterByOrganization` fails CI on a query that reads, updates or deletes a table with an `organization_id` without comparing it with a parameter; the organization comes from `org.Entered` | M | P0 | 9.1 | #109 |
 | 9.4 | **Permissions**: `auth.Can` over a role-to-permissions map the app defines | M | P1 | 9.1 | #110 |
 | 9.5 | **Row Level Security** as a second line: `postgres.WithTenant` and a policy recipe | M | P2 | D12, 9.3 | #111 |
 | 9.6 | **Audit log**: `postgres/audit`, written in the change's transaction, insert only | M | P1 | D13 | #112 |

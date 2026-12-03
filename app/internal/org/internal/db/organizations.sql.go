@@ -247,6 +247,8 @@ type ListOrganizationsOfUserRow struct {
 	Role      string
 }
 
+// cross-tenant: every organization of one user, which is how a user finds
+// the ones to act in.
 func (q *Queries) ListOrganizationsOfUser(ctx context.Context, arg ListOrganizationsOfUserParams) ([]ListOrganizationsOfUserRow, error) {
 	rows, err := q.db.Query(ctx, listOrganizationsOfUser, arg.UserID, arg.After, arg.PageSize)
 	if err != nil {
