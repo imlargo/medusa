@@ -55,7 +55,7 @@ Publish(replica, deliver{id, key, data, correlation, timeout})
 - **Sticky routing at the load balancer.** It sends a client's HTTP requests to the replica of its socket. A job has no load balancer, and neither has a request made on behalf of someone else.
 - **A frame format of Medusa's on the wire**, with the id in an envelope. See above: the protocol is the application's.
 - **Several connections per key.** See above.
-- **The Postgres backplane in the same change.** It needs a dedicated listening connection and a way around the 8000 bytes of a `NOTIFY` payload. Item 10.5 builds that listener for the job queue; the backplane on it follows, behind the same interface.
+- **The Postgres backplane in the same change.** It needs a dedicated listening connection and a way around the 8000 bytes of a `NOTIFY` payload. Item 10.5 builds that listener for the job queue; the backplane on it followed, behind the same interface ([ADR 0018](0018-a-websocket-backplane-on-postgres.md)).
 
 ## Consequences
 

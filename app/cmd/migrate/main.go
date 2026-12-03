@@ -11,6 +11,7 @@ import (
 	"syscall"
 
 	"github.com/imlargo/medusa/postgres"
+	"github.com/imlargo/medusa/postgres/backplane"
 	"github.com/imlargo/medusa/postgres/idempotency"
 	"github.com/imlargo/medusa/postgres/queue"
 
@@ -53,5 +54,10 @@ func run() error {
 		return err
 	}
 	// So do the stored answers of requests sent with an Idempotency-Key.
-	return idempotency.Install(ctx, pool)
+	if err := idempotency.Install(ctx, pool); err != nil {
+		return err
+	}
+	// And what the replicas share about their websockets when there is no
+	// Redis for it.
+	return backplane.Install(ctx, pool)
 }

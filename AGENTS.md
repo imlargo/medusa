@@ -1,6 +1,6 @@
 # AGENTS.md
 
-How to work in this repository. Read it before changing anything. Product context and status live in [context.md](context.md), what comes next in [docs/roadmap.md](docs/roadmap.md), how the system behaves at runtime in [docs/architecture.md](docs/architecture.md), the dashboards and alerts in [docs/operations.md](docs/operations.md), and the reasoning behind the layout in [docs/adr/](docs/adr/) (0001: Medusa apart from the app, 0002: batteries as optional modules, 0003: application errors and business rules, 0004: the job queue on Postgres, 0005: the caller as a Principal in the context, 0006: events as an outbox on the job queue, 0007: each feature owns its tables, 0008: the API contract on Huma, 0009: a job kind as a typed value, 0010: a single-use ticket opens a stream, 0011: key pairs sign the access tokens, 0012: sign-in at an identity provider ends with a code, 0013: a hub holds the websockets of its replica, 0014: the queue admin is a handler behind a token, 0015: a job records the steps it finished, 0016: a job with a concurrency key is admitted under a lock, 0017: an enqueue notifies the workers and the poll stays).
+How to work in this repository. Read it before changing anything. Product context and status live in [context.md](context.md), what comes next in [docs/roadmap.md](docs/roadmap.md), how the system behaves at runtime in [docs/architecture.md](docs/architecture.md), the dashboards and alerts in [docs/operations.md](docs/operations.md), and the reasoning behind the layout in [docs/adr/](docs/adr/) (0001: Medusa apart from the app, 0002: batteries as optional modules, 0003: application errors and business rules, 0004: the job queue on Postgres, 0005: the caller as a Principal in the context, 0006: events as an outbox on the job queue, 0007: each feature owns its tables, 0008: the API contract on Huma, 0009: a job kind as a typed value, 0010: a single-use ticket opens a stream, 0011: key pairs sign the access tokens, 0012: sign-in at an identity provider ends with a code, 0013: a hub holds the websockets of its replica, 0014: the queue admin is a handler behind a token, 0015: a job records the steps it finished, 0016: a job with a concurrency key is admitted under a lock, 0017: an enqueue notifies the workers and the poll stays, 0018: a websocket backplane on Postgres).
 
 ## The mental model
 
@@ -31,7 +31,7 @@ The direction is one way: **app -> batteries -> core**. If a change to Medusa ne
 | Change registration, login or token expiry | `app/internal/account` |
 | Change how routes or middleware are wired | `app/cmd/api/bootstrap/routes.go` |
 | Change how routes are bound, validated or documented | Medusa: `api/` |
-| Change how websockets are held, drained or reached from another replica | Medusa: `ws/`; what the replicas share is `redis.Backplane` |
+| Change how websockets are held, drained or reached from another replica | Medusa: `ws/`; what the replicas share is `redis.Backplane`, or `postgres/backplane` without Redis |
 | Add a dependency to the running app (a client, a pool) | `app/cmd/api/bootstrap/container.go` |
 | Serve something for operators and not for clients (a profile, a debug page) | The admin listener: `newAdmin` in `app/cmd/api/bootstrap/app.go` for the API (`ADMIN_PORT`), `workerAdmin` in `worker.go` for the worker. Never a route of the API |
 | Change the error model or how errors are rendered | Medusa: `apperr/`, `httperr/`, `response.go` |
@@ -70,6 +70,7 @@ Batteries:
 | `postgres/events` | A fact to several consumers, on the queue: `PublishTx`, `NewSubscribers`, `Subscribe` (one job per subscriber, retried on its own), `Attach(worker)` |
 | `postgres/events/eventstest` | `Published[T](t, conn, name)`: the events published and not yet delivered; `Dispatch(t, worker)`: hands the next one to its subscribers |
 | `postgres/flagstore` | Feature flags in a table: `Install`, `New(conn)`, `Load`, `Set`, `Delete`. The loader of the core's `flags` |
+| `postgres/backplane` | The `ws.Backplane` of a deployment without Redis: `Install`, `New(pool, logger, name)`, `WithConnect`. Claims in a table, messages by `LISTEN/NOTIFY`; for hundreds of sockets, not more |
 | `postgres/idempotency` | The store of `middleware.Idempotency`: `Install`, `New(pool)`, `Purge` |
 | `postgres/queue` | Jobs on Postgres: `Install`, `New(conn)`, `Enqueue`/`EnqueueTx`, `Cancel`, `Worker(logger, queues)`, `Kind[T]` (a kind declared once: `Enqueue`, `EnqueueTx`, `Register`, `Handle`, `Schedule`, `Periodic`), `Register`, `Schedule` (cron), `Periodic`, `WithOnGiveUp`, `HoldsLease`, `Step` and `StepValue` (a part of a handler that a retried job does not repeat), `Status`, `Stats`, `KindStats`, `Failed`, `Active`, `Retry`, `RetryFromStart`, `CancelJob`, `ConcurrencyKey(key, n)` and `Kind.Concurrency` (at most `n` jobs that share a key run at once, on every worker) |
 | `postgres/queue/queueadmin` | The queue over HTTP for an operator: `New(jobs, logger, token)` is an `http.Handler` with the depth per queue and kind, the failed jobs, the jobs that wait or run, retry and cancel, as JSON behind a bearer token, and a page that calls it; `WithoutPayloads()` |
@@ -83,7 +84,7 @@ Batteries:
 | `tracing` | OpenTelemetry: `Setup`, `Middleware` (requests), `Transport` (outbound calls), `QueryObserver` (statements), `Inject`/`StartJob`/`EndJob` (jobs), `LogHandler` (`trace_id` on log lines) |
 | `redis` | `Open(ctx, url)` (a go-redis client), `Check` (health), `NewCache[T]` (`Get`, `Set`, `Delete`, `Remember`), `Publish`/`Subscribe` between replicas, `NewOneTime` (`Put`, `Take`: a value read once, known to every replica), `NewBackplane` (who holds each websocket, and a channel to each replica: the `ws.Backplane` of several replicas) |
 | `redis/redistest` | `New(t)`, `Prefix(t)`: a client and a key prefix per test on `TEST_REDIS_URL` |
-| `ws` | Websockets every replica can reach: `NewHub(logger, opts...)` (`WithBackplane`, `WithOrigins`, `WithPingInterval`, `WithReadLimit`, `WithRequestTimeout`); `Hub.Serve(w, r, key, handle)` upgrades and runs the reading loop, one connection per key (a newer one closes the older with `StatusReplaced`); `Hub.Send`, `Hub.Request` (the reply is what the loop passes to `Conn.Resolve(id, reply)`), `Hub.Connected`, `Hub.Disconnect`, `Hub.Len`; `Hub.Drain` closes with 1012 before the server stops, and cuts what does not answer by its deadline; a `lifecycle.Server` (`Listening` once it hears the other replicas); `Backplane`, the interface the `redis` battery implements; errors `ws.not_connected`, `ws.no_reply`, `ws.unavailable`, `ws.draining` |
+| `ws` | Websockets every replica can reach: `NewHub(logger, opts...)` (`WithBackplane`, `WithOrigins`, `WithPingInterval`, `WithReadLimit`, `WithRequestTimeout`); `Hub.Serve(w, r, key, handle)` upgrades and runs the reading loop, one connection per key (a newer one closes the older with `StatusReplaced`); `Hub.Send`, `Hub.Request` (the reply is what the loop passes to `Conn.Resolve(id, reply)`), `Hub.Connected`, `Hub.Disconnect`, `Hub.Len`; `Hub.Drain` closes with 1012 before the server stops, and cuts what does not answer by its deadline; a `lifecycle.Server` (`Listening` once it hears the other replicas); `Backplane`, the interface the `redis` battery implements, and `postgres/backplane` for a deployment without Redis; errors `ws.not_connected`, `ws.no_reply`, `ws.unavailable`, `ws.draining` |
 | `ws/wstest` | `NewBackplane()`: a backplane in memory, so several hubs in one test reach each other as replicas do |
 | `mail` | `Message`, `Sender`, `NewSMTP(url)` (`smtp://`, `smtps://`), `NewLog(logger)` for development, `IsPermanent(err)`; templates: `Template[T]{Name, Sample}` (`Render(set, data)` returns a `Message`), `LoadTemplates(fsys, declared)` (HTML and text with a layout, each rendered with its sample at load), `WithFuncs`, `Templates.Preview()` for development |
 | `mail/mailtest` | `Sender`: a `mail.Sender` for tests that keeps the messages (`Sent().To(addr).Subject(s)`), refuses what a real one refuses, and fails on demand (`FailWith`) |
@@ -97,7 +98,7 @@ The command, `cmd/medusa` (`github.com/imlargo/medusa/cmd/medusa`, standard libr
 app/
   cmd/api/main.go               entry point, calls bootstrap
   cmd/api/bootstrap/            wiring: container.go (dependencies), routes.go (every route), app.go
-  cmd/migrate/                  applies migrations, installs the job queue and the idempotency store; its own deploy step
+  cmd/migrate/                  applies migrations, installs the job queue, the idempotency store and the websocket backplane; its own deploy step
   cmd/worker/                   runs queued jobs; wired in bootstrap/worker.go
   cmd/openapi/                  prints the OpenAPI document, built from the routes with nothing running
   internal/config/              loads and validates env vars
@@ -456,7 +457,7 @@ Every module (the core and each battery) is versioned and released on its own, w
 | `app/` | `make up` / `make down` | Starts / stops what the app runs against locally: Postgres, Redis, Mailpit and Jaeger (`compose.yaml`, matching `.env.example`) |
 | `app/` | `make run` / `make dev` | Runs the API / with hot reload |
 | `app/` | `make worker` | Runs the worker that executes queued jobs |
-| `app/` | `make migrate` | Applies pending migrations and installs the tables of the job queue and the idempotency store |
+| `app/` | `make migrate` | Applies pending migrations and installs the tables of the job queue, the idempotency store and the websocket backplane |
 | `app/` | `make openapi` | Writes the OpenAPI document to `openapi.json`, with no server or database (`go run ./cmd/openapi`) |
 | `app/` | `make sqlc` | Regenerates every feature's `internal/db` (Docker; the `sqlc` 1.30.0 release binary run in `app/` gives the same output) |
 | root | `docker build -f app/Dockerfile .` | Builds the API image |
