@@ -206,9 +206,9 @@ func registerEventRoutes(g apiGroups, c *Container) {
 
 	api.Post(g.protected, "/events/ticket", h.Ticket,
 		api.Summary("Get a ticket that opens one stream"),
-		api.Description("For clients that cannot send the Authorization header when they open the stream. The ticket works once and for a few seconds."),
+		api.Description("For clients that cannot send the Authorization header when they open the stream. The ticket works once and for a few seconds. Do not send an Idempotency-Key: every request gets a new ticket."),
 		api.Status(http.StatusCreated),
-		api.Errors(auth.ErrInvalidToken),
+		api.Errors(auth.ErrInvalidToken, events.ErrUsersOnly, events.ErrTicketWithIdempotencyKey),
 	)
 
 	api.Post(g.protected, "/events/publish", h.Publish,

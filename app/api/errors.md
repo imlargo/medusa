@@ -15,6 +15,8 @@ Every error the API answers with, as the `code` of its RFC 9457 problem. Generat
 | `auth.malformed_credentials` | 401 | unauthenticated | the authorization header must be 'Bearer &lt;token&gt;' |
 | `auth.missing_credentials` | 401 | unauthenticated | the authorization header is missing |
 | `events.publish_failed` | 500 | internal | could not publish the event |
+| `events.ticket_with_idempotency_key` | 400 | invalid | a ticket cannot be requested with an Idempotency-Key: every request gets a new one |
+| `events.users_only` | 403 | permission_denied | only a signed-in user has an event stream |
 | `password.breached` | 400 | invalid | this password has appeared in a data breach: choose another one |
 | `password.too_long` | 400 | invalid | the password must be at most 128 characters long |
 | `password.too_short` | 400 | invalid | the password must be at least 12 characters long |

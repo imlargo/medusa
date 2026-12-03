@@ -25,7 +25,7 @@ var ada = auth.Principal{
 
 func TestATicketOpensOneConnectionAsItsPrincipal(t *testing.T) {
 	t.Parallel()
-	tickets := auth.NewTickets(auth.NewMemoryTicketStore(), time.Minute)
+	tickets := auth.NewTickets(auth.NewMemoryTicketStore(), "events.stream", time.Minute)
 	ctx := t.Context()
 
 	before := time.Now()
@@ -59,7 +59,7 @@ func TestATicketOpensOneConnectionAsItsPrincipal(t *testing.T) {
 
 func TestATicketThatCannotBeRedeemedIsInvalid(t *testing.T) {
 	t.Parallel()
-	tickets := auth.NewTickets(auth.NewMemoryTicketStore(), 20*time.Millisecond)
+	tickets := auth.NewTickets(auth.NewMemoryTicketStore(), "events.stream", 20*time.Millisecond)
 	ctx := t.Context()
 
 	expired, err := tickets.Issue(ctx, ada)
@@ -89,7 +89,7 @@ func TestATicketThatCannotBeRedeemedIsInvalid(t *testing.T) {
 // client, the other is not, and only one gets in.
 func TestATicketPresentedTwiceAtOnceIsRedeemedOnce(t *testing.T) {
 	t.Parallel()
-	tickets := auth.NewTickets(auth.NewMemoryTicketStore(), time.Minute)
+	tickets := auth.NewTickets(auth.NewMemoryTicketStore(), "events.stream", time.Minute)
 	ctx := t.Context()
 
 	ticket, err := tickets.Issue(ctx, ada)
@@ -141,14 +141,14 @@ func (s *recordingStore) Put(ctx context.Context, key string, value []byte, ttl 
 func TestTheStoreNeverSeesTheTicket(t *testing.T) {
 	t.Parallel()
 	store := &recordingStore{TicketStore: auth.NewMemoryTicketStore()}
-	tickets := auth.NewTickets(store, time.Minute)
+	tickets := auth.NewTickets(store, "events.stream", time.Minute)
 
 	ticket, err := tickets.Issue(t.Context(), ada)
 	if err != nil {
 		t.Fatalf("Issue() = %v", err)
 	}
-	if len(store.keys) != 1 || store.keys[0] != auth.HashToken(ticket.Value) {
-		t.Errorf("the ticket is stored under %q, want its hash", store.keys)
+	if len(store.keys) != 1 || len(store.keys[0]) != 64 {
+		t.Fatalf("the ticket is stored under %q, want one SHA-256 in hex", store.keys)
 	}
 	if strings.Contains(store.keys[0], ticket.Value) || strings.Contains(string(store.values[0]), ticket.Value) {
 		t.Error("the store was given the ticket's value")
@@ -166,7 +166,7 @@ func (s failingStore) Take(context.Context, string) ([]byte, bool, error)       
 func TestAStoreThatFailsIsNotAnInvalidTicket(t *testing.T) {
 	t.Parallel()
 	down := errors.New("connection refused")
-	tickets := auth.NewTickets(failingStore{err: down}, time.Minute)
+	tickets := auth.NewTickets(failingStore{err: down}, "events.stream", time.Minute)
 
 	if _, err := tickets.Issue(t.Context(), ada); !errors.Is(err, down) {
 		t.Errorf("Issue() = %v, want the store's error", err)
@@ -179,7 +179,7 @@ func TestAStoreThatFailsIsNotAnInvalidTicket(t *testing.T) {
 
 func TestTicketsAuthenticateARequestByItsQueryParameter(t *testing.T) {
 	t.Parallel()
-	tickets := auth.NewTickets(auth.NewMemoryTicketStore(), time.Minute)
+	tickets := auth.NewTickets(auth.NewMemoryTicketStore(), "events.stream", time.Minute)
 
 	ticket, err := tickets.Issue(t.Context(), ada)
 	if err != nil {
@@ -201,7 +201,61 @@ func TestTicketsAuthenticateARequestByItsQueryParameter(t *testing.T) {
 	}
 }
 
-func TestTheMemoryStoreForgetsTicketsNobodyUsed(t *testing.T) {
+// One store, two kinds of connection: a ticket asked for the event stream
+// must not open the chat socket.
+func TestATicketOnlyOpensWhatItWasIssuedFor(t *testing.T) {
+	t.Parallel()
+	store := auth.NewMemoryTicketStore()
+	stream := auth.NewTickets(store, "events.stream", time.Minute)
+	socket := auth.NewTickets(store, "chat.socket", time.Minute)
+	ctx := t.Context()
+
+	ticket, err := stream.Issue(ctx, ada)
+	if err != nil {
+		t.Fatalf("Issue() = %v", err)
+	}
+	if _, err := socket.Redeem(ctx, ticket.Value); !errors.Is(err, auth.ErrInvalidTicket) {
+		t.Errorf("Redeem() by another purpose = %v, want ErrInvalidTicket", err)
+	}
+	// And asking the wrong one did not use it up.
+	if _, err := stream.Redeem(ctx, ticket.Value); err != nil {
+		t.Errorf("Redeem() by its own purpose = %v, want it still valid", err)
+	}
+}
+
+// A ticket that could buy the next ticket would keep a session open with no
+// credential ever shown again.
+func TestATicketIsNotIssuedToWhoeverCannotHoldOne(t *testing.T) {
+	t.Parallel()
+	tickets := auth.NewTickets(auth.NewMemoryTicketStore(), "events.stream", time.Minute)
+	ctx := t.Context()
+
+	first, err := tickets.Issue(ctx, ada)
+	if err != nil {
+		t.Fatalf("Issue() = %v", err)
+	}
+	byTicket, err := tickets.Redeem(ctx, first.Value)
+	if err != nil {
+		t.Fatalf("Redeem() = %v", err)
+	}
+
+	refused := map[string]auth.Principal{
+		"a principal that authenticated with a ticket": byTicket,
+		"a principal without a subject":                {Kind: auth.KindUser},
+	}
+	for name, principal := range refused {
+		_, err := tickets.Issue(ctx, principal)
+		if err == nil {
+			t.Errorf("Issue() to %s = nil, want an error", name)
+		}
+		// A wiring mistake, not something the client did: a 500.
+		if _, declared := errors.AsType[*apperr.Error](err); declared {
+			t.Errorf("Issue() to %s = %v, want a plain error", name, err)
+		}
+	}
+}
+
+func TestTheMemoryStoreGivesAValueOnceAndUntilItExpires(t *testing.T) {
 	t.Parallel()
 	store := auth.NewMemoryTicketStore()
 	ctx := t.Context()
@@ -230,9 +284,10 @@ func TestNewTicketsRefusesAWiringMistake(t *testing.T) {
 	t.Parallel()
 
 	tests := map[string]func(){
-		"no store":       func() { auth.NewTickets(nil, time.Minute) },
-		"no ttl":         func() { auth.NewTickets(auth.NewMemoryTicketStore(), 0) },
-		"a negative ttl": func() { auth.NewTickets(auth.NewMemoryTicketStore(), -time.Second) },
+		"no store":       func() { auth.NewTickets(nil, "events.stream", time.Minute) },
+		"no purpose":     func() { auth.NewTickets(auth.NewMemoryTicketStore(), "", time.Minute) },
+		"no ttl":         func() { auth.NewTickets(auth.NewMemoryTicketStore(), "events.stream", 0) },
+		"a negative ttl": func() { auth.NewTickets(auth.NewMemoryTicketStore(), "events.stream", -time.Second) },
 	}
 	for name, build := range tests {
 		t.Run(name, func(t *testing.T) {

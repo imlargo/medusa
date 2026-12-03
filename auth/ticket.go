@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"sync"
@@ -76,21 +77,49 @@ type Ticket struct {
 // The store holds the hash of a ticket, never its value, and the principal
 // it was issued to: a ticket opens a connection as that principal and
 // nothing else.
+//
+// # What a ticket may open
+//
+// Until it is used, a ticket is a credential: whoever presents it first is
+// the principal. Two rules keep that small.
+//
+// A Tickets has a purpose, and a ticket is only redeemed by a Tickets with
+// the purpose it was issued for, also when two of them share a store. Build
+// one per kind of connection ("events.stream", "chat.socket"), so a ticket
+// asked for one cannot open the other.
+//
+// Use Tickets as the authenticator of the route that opens the connection,
+// and of no other. In the middleware of ordinary routes it would let a
+// ticket read from a log, in the seconds before it expires, call them with
+// everything its principal may do.
 type Tickets struct {
-	store TicketStore
-	ttl   time.Duration
+	store   TicketStore
+	purpose string
+	ttl     time.Duration
 }
 
-// NewTickets issues tickets that work for ttl, kept in store. It panics on a
-// nil store or a ttl that is not positive, which are wiring mistakes.
-func NewTickets(store TicketStore, ttl time.Duration) *Tickets {
+// NewTickets issues tickets for purpose that work for ttl, kept in store.
+// The purpose names the kind of connection they open, in the application's
+// words. It panics on a nil store, an empty purpose or a ttl that is not
+// positive, which are wiring mistakes.
+func NewTickets(store TicketStore, purpose string, ttl time.Duration) *Tickets {
 	if store == nil {
 		panic("auth: NewTickets needs a store")
+	}
+	if purpose == "" {
+		panic("auth: NewTickets needs a purpose")
 	}
 	if ttl <= 0 {
 		panic("auth: NewTickets needs a positive ttl")
 	}
-	return &Tickets{store: store, ttl: ttl}
+	return &Tickets{store: store, purpose: purpose, ttl: ttl}
+}
+
+// key is what a ticket is stored under: the hash of its purpose and its
+// value, so the store never sees the ticket and a Tickets of another
+// purpose never finds it.
+func (t *Tickets) key(ticket string) string {
+	return HashToken(t.purpose + "\x00" + ticket)
 }
 
 // storedTicket is what the store keeps under a ticket's hash.
@@ -103,7 +132,19 @@ type storedTicket struct {
 }
 
 // Issue returns a ticket that authenticates one connection as p.
+//
+// It refuses a principal without a subject, and one that authenticated with
+// a ticket: a ticket that could buy the next one would keep a session alive
+// with no credential ever presented again. Both are mistakes in how the
+// route is wired, and come back as plain errors.
 func (t *Tickets) Issue(ctx context.Context, p Principal) (Ticket, error) {
+	if p.Subject == "" {
+		return Ticket{}, errors.New("auth: a ticket needs a principal with a subject")
+	}
+	if p.Method == MethodTicket {
+		return Ticket{}, errors.New("auth: a ticket cannot be issued to a principal that authenticated with a ticket")
+	}
+
 	// 26 characters of base32: 130 bits from crypto/rand.
 	ticket := Ticket{Value: rand.Text(), ExpiresAt: time.Now().Add(t.ttl)}
 
@@ -117,7 +158,7 @@ func (t *Tickets) Issue(ctx context.Context, p Principal) (Ticket, error) {
 	if err != nil {
 		return Ticket{}, fmt.Errorf("auth: encode ticket: %w", err)
 	}
-	if err := t.store.Put(ctx, HashToken(ticket.Value), value, t.ttl); err != nil {
+	if err := t.store.Put(ctx, t.key(ticket.Value), value, t.ttl); err != nil {
 		return Ticket{}, fmt.Errorf("auth: store ticket: %w", err)
 	}
 	return ticket, nil
@@ -131,7 +172,7 @@ func (t *Tickets) Redeem(ctx context.Context, ticket string) (Principal, error) 
 		return Principal{}, ErrInvalidTicket
 	}
 
-	value, found, err := t.store.Take(ctx, HashToken(ticket))
+	value, found, err := t.store.Take(ctx, t.key(ticket))
 	if err != nil {
 		return Principal{}, fmt.Errorf("auth: take ticket: %w", err)
 	}
@@ -158,9 +199,9 @@ func (t *Tickets) Redeem(ctx context.Context, ticket string) (Principal, error) 
 }
 
 // Authenticate reads the ticket from the "ticket" query parameter and
-// redeems it, so Tickets is an [Authenticator]: a websocket or stream route
-// takes auth.Middleware(tickets), or tries it after the bearer token. A
-// request without the parameter is [ErrNoCredentials].
+// redeems it, so Tickets is an [Authenticator]: the route that opens a
+// websocket or a stream takes auth.Middleware(tickets), or tries it after
+// the bearer token. A request without the parameter is [ErrNoCredentials].
 func (t *Tickets) Authenticate(r *http.Request) (Principal, error) {
 	ticket := r.URL.Query().Get(TicketParam)
 	if ticket == "" {
@@ -175,6 +216,8 @@ var _ Authenticator = (*Tickets)(nil)
 // for one replica and in tests: a ticket issued by one process is unknown
 // to every other, and none survives a restart.
 type MemoryTicketStore struct {
+	now func() time.Time
+
 	mu      sync.Mutex
 	tickets map[string]memoryTicket
 	swept   time.Time
@@ -190,14 +233,14 @@ const sweepInterval = time.Second
 
 // NewMemoryTicketStore returns an empty store.
 func NewMemoryTicketStore() *MemoryTicketStore {
-	return &MemoryTicketStore{tickets: map[string]memoryTicket{}}
+	return &MemoryTicketStore{now: time.Now, tickets: map[string]memoryTicket{}}
 }
 
 var _ TicketStore = (*MemoryTicketStore)(nil)
 
 // Put stores value under key for ttl.
 func (s *MemoryTicketStore) Put(_ context.Context, key string, value []byte, ttl time.Duration) error {
-	now := time.Now()
+	now := s.now()
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -227,7 +270,7 @@ func (s *MemoryTicketStore) Take(_ context.Context, key string) ([]byte, bool, e
 		return nil, false, nil
 	}
 	delete(s.tickets, key)
-	if !time.Now().Before(ticket.expiresAt) {
+	if !s.now().Before(ticket.expiresAt) {
 		return nil, false, nil
 	}
 	return ticket.value, true, nil

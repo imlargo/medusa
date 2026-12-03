@@ -6,7 +6,7 @@ All notable changes to `github.com/imlargo/medusa/auth`. The format follows [Kee
 
 ### Added
 
-- `Tickets`: single-use tickets for a connection that cannot send a credential in a header, as a browser's `EventSource` or `WebSocket` cannot. `NewTickets(store, ttl)`, `Issue(ctx, principal)` on an authenticated route, and `Redeem(ctx, ticket)` when the connection opens: it returns the principal the ticket was issued to, once. `Tickets` is an `Authenticator` that reads the `ticket` query parameter. A ticket is random (130 bits), stored by its hash, and one that is unknown, expired or already used is `ErrInvalidTicket` (401 `auth.invalid_ticket`). `DefaultTicketTTL` is 30 seconds.
+- `Tickets`: single-use tickets for a connection that cannot send a credential in a header, as a browser's `EventSource` or `WebSocket` cannot. `NewTickets(store, purpose, ttl)`, `Issue(ctx, principal)` on an authenticated route, and `Redeem(ctx, ticket)` when the connection opens: it returns the principal the ticket was issued to, once. A ticket only opens what it was issued for: the purpose is part of the key it is stored under. `Issue` refuses a principal that authenticated with a ticket. `Tickets` is an `Authenticator` that reads the `ticket` query parameter. A ticket is random (130 bits), stored by its hash, and one that is unknown, expired or already used is `ErrInvalidTicket` (401 `auth.invalid_ticket`). `DefaultTicketTTL` is 30 seconds.
 - `TicketStore`, the two methods a store implements with standard types only, and `NewMemoryTicketStore` for a single process. The `redis` battery's `OneTime` is the store for several replicas.
 
 ## [0.4.0] - 2026-11-29

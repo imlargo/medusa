@@ -64,8 +64,11 @@ const (
 	userCacheTTL    = 5 * time.Minute
 
 	// streamTicketPrefix is where the tickets that open an event stream
-	// are kept until they are used.
-	streamTicketPrefix = redisKeyPrefix + ":events.tickets"
+	// are kept until they are used, and streamTicketPurpose what they are
+	// issued for: a ticket for another kind of connection does not open
+	// the stream.
+	streamTicketPrefix  = redisKeyPrefix + ":events.tickets"
+	streamTicketPurpose = "events.stream"
 )
 
 // Container holds every dependency of the application.
@@ -457,7 +460,7 @@ func (c *Container) streamTickets() *auth.Tickets {
 	if c.RedisClient != nil {
 		store = redis.NewOneTime(c.RedisClient, streamTicketPrefix)
 	}
-	return auth.NewTickets(store, auth.DefaultTicketTTL)
+	return auth.NewTickets(store, streamTicketPurpose, auth.DefaultTicketTTL)
 }
 
 // newMailSender picks the SMTP server when one is configured. Without one the

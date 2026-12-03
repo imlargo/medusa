@@ -19,8 +19,18 @@ import (
 	"github.com/imlargo/medusa/auth"
 )
 
-// ErrPublishFailed: the event could not be appended to the log.
-var ErrPublishFailed = apperr.Internal("events.publish_failed", "could not publish the event")
+var (
+	// ErrPublishFailed: the event could not be appended to the log.
+	ErrPublishFailed = apperr.Internal("events.publish_failed", "could not publish the event")
+
+	// ErrUsersOnly: the caller is not a user, and the stream is a user's.
+	ErrUsersOnly = apperr.PermissionDenied("events.users_only", "only a signed-in user has an event stream")
+
+	// ErrTicketWithIdempotencyKey: a ticket was asked for with an
+	// Idempotency-Key. The answer would be stored to be sent again, and a
+	// ticket that is sent again is one that was already used.
+	ErrTicketWithIdempotencyKey = apperr.Invalid("events.ticket_with_idempotency_key", "a ticket cannot be requested with an Idempotency-Key: every request gets a new one")
+)
 
 // Handler streams server-sent events to authenticated users.
 //
@@ -40,7 +50,8 @@ type Handler struct {
 // NewHandler wires a handler onto an existing broker. The lifecycle is
 // what lets shutdown drain open streams instead of severing them. A stream
 // opened with a ticket ends after ticketSession, the lifetime of an access
-// token: the ticket stands for one.
+// token: the ticket does not carry the expiry of the token that bought it,
+// so such a stream can outlast that token by up to one lifetime.
 func NewHandler(broker *sse.Broker, lifecycle *sse.Lifecycle, jwtAuth *auth.JWT[int64], tickets *auth.Tickets, ticketSession time.Duration) *Handler {
 	return &Handler{
 		broker:        broker,
@@ -57,6 +68,11 @@ func UserTopic(userID int64, kind string) sse.Topic {
 	return sse.MustTopic(fmt.Sprintf("user.%d.%s", userID, kind))
 }
 
+// TicketInput is the input of a ticket request. It takes no body.
+type TicketInput struct {
+	IdempotencyKey string `header:"Idempotency-Key" doc:"Not accepted on this route: every request gets a new ticket"`
+}
+
 // StreamTicket is what a client trades for one stream.
 type StreamTicket struct {
 	Ticket    string    `json:"ticket" doc:"Send it once, as the ticket query parameter of the stream"`
@@ -69,11 +85,21 @@ type StreamTicket struct {
 // A browser's EventSource cannot send an Authorization header, and an
 // access token in the URL stays in logs and histories for as long as it
 // works. The ticket is in the URL instead: it works once, for seconds.
-func (h *Handler) Ticket(ctx context.Context, _ *struct{}) (*StreamTicket, error) {
+func (h *Handler) Ticket(ctx context.Context, in *TicketInput) (*StreamTicket, error) {
+	// The protected group stores the answer of a request that carries the
+	// header, to send it again: the ticket would sit in that table in the
+	// clear, and a client that repeated its key would get a spent one.
+	if in.IdempotencyKey != "" {
+		return nil, ErrTicketWithIdempotencyKey
+	}
+
 	principal, ok := auth.PrincipalFrom(ctx)
 	if !ok {
 		// Only reachable if the route is registered without auth.Middleware.
 		return nil, medusa.ErrMissingCredentials
+	}
+	if principal.Kind != auth.KindUser {
+		return nil, ErrUsersOnly
 	}
 
 	ticket, err := h.tickets.Issue(ctx, principal)
@@ -149,11 +175,10 @@ func (h *Handler) Stream() gin.HandlerFunc {
 // for a client that cannot set headers. An access token in the URL is not
 // accepted: a URL ends up in logs, histories and Referer headers.
 func (h *Handler) authenticate(r *http.Request) (userID int64, deadline time.Time, err error) {
-	if header := r.Header.Get("Authorization"); header != "" {
-		scheme, token, found := strings.Cut(header, " ")
-		if !found || !strings.EqualFold(scheme, "bearer") {
-			return 0, time.Time{}, medusa.ErrMalformedCredentials
-		}
+	// Another scheme (the Basic of a proxy in front of a staging site) is
+	// not this app's credential: the ticket is still looked at.
+	scheme, token, found := strings.Cut(r.Header.Get("Authorization"), " ")
+	if found && strings.EqualFold(scheme, "bearer") {
 		claims, parseErr := h.jwt.Parse(strings.TrimSpace(token))
 		if parseErr != nil {
 			return 0, time.Time{}, auth.ErrInvalidToken.WithCause(parseErr)
@@ -163,6 +188,8 @@ func (h *Handler) authenticate(r *http.Request) (userID int64, deadline time.Tim
 
 	principal, err := h.tickets.Authenticate(r)
 	switch {
+	case errors.Is(err, auth.ErrNoCredentials) && r.Header.Get("Authorization") != "":
+		return 0, time.Time{}, medusa.ErrMalformedCredentials
 	case errors.Is(err, auth.ErrNoCredentials):
 		return 0, time.Time{}, medusa.ErrMissingCredentials
 	case err != nil:
@@ -170,9 +197,9 @@ func (h *Handler) authenticate(r *http.Request) (userID int64, deadline time.Tim
 	}
 
 	userID, err = strconv.ParseInt(principal.Subject, 10, 64)
-	if err != nil {
+	if err != nil || principal.Kind != auth.KindUser {
 		// A ticket issued to something that is not one of this app's users.
-		return 0, time.Time{}, auth.ErrInvalidTicket.WithCause(err)
+		return 0, time.Time{}, auth.ErrInvalidTicket.WithCause(fmt.Errorf("the ticket of %s %q is not a user's: %w", principal.Kind, principal.Subject, err))
 	}
 	return userID, time.Now().Add(h.ticketSession), nil
 }
