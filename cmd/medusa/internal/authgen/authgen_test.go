@@ -334,6 +334,14 @@ func TestGenerateStampsAfterTheApplicationsNewestMigration(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// A directory that cannot be read, like the data of a local database,
+	// does not stop the run.
+	locked := filepath.Join(dir, "pgdata")
+	if err := os.Mkdir(locked, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(locked, 0o700) }) //nolint:gosec // G302: a directory, made removable again
+
 	result := generate(t, dir, generatedAt)
 	next := ahead.Add(time.Second)
 	count := 0

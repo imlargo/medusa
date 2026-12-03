@@ -203,6 +203,11 @@ func latestMigration(root string) (time.Time, error) {
 	var latest time.Time
 	err := filepath.WalkDir(root, func(name string, entry fs.DirEntry, err error) error {
 		if err != nil {
+			if name != root && entry != nil && entry.IsDir() {
+				// A directory that cannot be read, such as the data of a
+				// database kept next to the code: no migration is in it.
+				return filepath.SkipDir
+			}
 			return err
 		}
 		if entry.IsDir() {
@@ -408,8 +413,8 @@ What is left to do by hand:
 
 7. Call from the application what the stores only offer:
 
-   - session.WithUserAgent on the context of a sign-in, for the list of
-     a user's sessions to say which device each is.
+   - session.WithUserAgent on the context of a sign-in and of a refresh,
+     for the list of a user's sessions to say which device each is.
    - session.Repository.DeleteExpired and token.Repository.DeleteExpired
      from a daily job: nothing else removes what expired.
    - Where a password is reset, session.Repository.RevokeUser and
