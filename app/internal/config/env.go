@@ -18,6 +18,7 @@ const (
 	envMailWithoutTLS = "MAIL_WITHOUT_TLS"
 
 	envJWTSecret            = "JWT_SECRET"
+	envJWTPrivateKeys       = "JWT_PRIVATE_KEYS"
 	envJWTIssuer            = "JWT_ISSUER"
 	envJWTTokenExpiration   = "JWT_TOKEN_EXPIRATION" //nolint:gosec // G101: the name of a variable, not a credential
 	envJWTRefreshExpiration = "JWT_REFRESH_EXPIRATION"

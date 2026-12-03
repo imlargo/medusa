@@ -247,7 +247,7 @@ func (c *Container) initInfrastructure(ctx context.Context, opts Options) error 
 		return err
 	}
 
-	jwtAuth, err := auth.NewJWT[int64](cfg.Auth.JwtSecret, auth.WithIssuer(cfg.Auth.JwtIssuer))
+	jwtAuth, err := newJWT(cfg.Auth)
 	if err != nil {
 		return fmt.Errorf("initialize jwt: %w", err)
 	}
@@ -299,7 +299,7 @@ func (c *Container) initInfrastructure(ctx context.Context, opts Options) error 
 	}
 
 	if cfg.RateLimiter.Enabled {
-		rateLimiter, err := buildRateLimiter(cfg.RateLimiter, c.MetricsRegistry, c.RedisClient, cfg.Auth.JwtSecret)
+		rateLimiter, err := buildRateLimiter(cfg.RateLimiter, c.MetricsRegistry, c.RedisClient, sharedSecret(cfg.Auth))
 		if err != nil {
 			return fmt.Errorf("initialize rate limiter: %w", err)
 		}
@@ -385,10 +385,38 @@ func buildRateLimiter(cfg config.RateLimiterConfig, registry *prometheus.Registr
 	return ratelimit.NewWith(rlCfg)
 }
 
+// newJWT builds the signer of the access tokens from the keys configured.
+// The private keys come first: when there are any the first one signs, and
+// the secret only verifies the tokens it signed before them.
+func newJWT(cfg config.AuthConfig) (*auth.JWT[int64], error) {
+	var keys []auth.SigningKey
+	if cfg.JwtPrivateKeys != "" {
+		parsed, err := auth.ParseKeys(cfg.JwtPrivateKeys)
+		if err != nil {
+			return nil, fmt.Errorf("JWT_PRIVATE_KEYS: %w", err)
+		}
+		keys = parsed
+	}
+	if cfg.JwtSecret != "" {
+		keys = append(keys, auth.SecretKey(cfg.JwtSecret))
+	}
+	return auth.NewJWTWithKeys[int64](keys, auth.WithIssuer(cfg.JwtIssuer))
+}
+
+// sharedSecret is what every replica holds and nobody outside knows: the
+// JWT secret while there is one, the private keys otherwise.
+func sharedSecret(cfg config.AuthConfig) string {
+	if cfg.JwtSecret != "" {
+		return cfg.JwtSecret
+	}
+	return cfg.JwtPrivateKeys
+}
+
 // rateLimiterClusterKey is the secret every replica names a counter with in
 // Redis. It has to be the same on all of them and unknown outside, which is
-// what the JWT secret already is: this derives a key of its own from it, so
-// the limiter needs no variable and never holds the signing secret.
+// what the keys of the tokens already are: this derives a key of its own
+// from them, so the limiter needs no variable and never holds a signing key.
+// When they change the counters start again.
 func rateLimiterClusterKey(secret string) string {
 	mac := hmac.New(sha256.New, []byte(secret))
 	mac.Write([]byte("medusa rate limiter cluster key"))
