@@ -143,6 +143,7 @@ type enqueueOptions struct {
 	uniqueKey   *string
 	activeKey   *string
 	catchUp     time.Duration
+	zone        *time.Location
 }
 
 // EnqueueOption shapes one job.
@@ -208,6 +209,25 @@ func UniqueWhileActive(key string) EnqueueOption {
 // done, and it is deleted with the finished job.
 func CatchUp(window time.Duration) EnqueueOption {
 	return func(o *enqueueOptions) { o.catchUp = window }
+}
+
+// TimeZone is for [Worker.Schedule] only. The schedule is read on the clocks
+// of loc and not in UTC: "0 9 * * mon-fri" with the location of Madrid is
+// nine in the morning there, in winter and in summer.
+//
+//	madrid, err := time.LoadLocation("Europe/Madrid")
+//	kind.Schedule(worker, "0 9 * * mon-fri", payload, queue.TimeZone(madrid))
+//
+// On the two days a year the clocks change, a schedule that names its hours
+// still runs once for each time it names: a time the clocks skip runs at
+// the first minute after the gap, and a time they repeat runs the first
+// time. A schedule that names no hour ("*/15 * * * *", "@hourly") runs by
+// the minutes of each hour that passes.
+//
+// time.LoadLocation needs the time zone database: the one of the system,
+// or the one the program embeds by importing time/tzdata.
+func TimeZone(loc *time.Location) EnqueueOption {
+	return func(o *enqueueOptions) { o.zone = loc }
 }
 
 // Enqueue adds a job outside a transaction. See [Client.EnqueueTx].

@@ -641,6 +641,44 @@ func TestAScheduledJobIsEnqueuedOncePerMinuteAcrossWorkers(t *testing.T) {
 	}
 }
 
+// A schedule with a time zone is enqueued at its time there, and a kind's
+// schedule takes the option like any other.
+func TestAScheduleInATimeZoneIsEnqueuedAtItsLocalTime(t *testing.T) {
+	t.Parallel()
+	c, pool := newClient(t)
+	ctx := t.Context()
+
+	madrid, err := time.LoadLocation("Europe/Madrid")
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := fastWorker(c, Queues{DefaultQueue: 1})
+	w.Schedule("report.utc", "0 9 * * *", nil)
+	Kind[struct{}]{Name: "report.madrid"}.Schedule(w, "0 9 * * mon-fri", struct{}{}, TimeZone(madrid))
+	w.Schedule("report.unset", "0 9 * * *", nil, TimeZone(nil))
+
+	count := func(kind string) (jobs int) {
+		t.Helper()
+		if err := pool.QueryRow(ctx, "SELECT count(*) FROM medusa_jobs WHERE kind = $1", kind).Scan(&jobs); err != nil {
+			t.Fatal(err)
+		}
+		return jobs
+	}
+
+	// Thursday 2027-07-15: nine in Madrid is 07:00 UTC.
+	seven := time.Date(2027, 7, 15, 7, 0, 0, 0, time.UTC)
+	w.enqueueScheduled(ctx, seven.Add(-time.Minute), seven)
+	if count("report.madrid") != 1 || count("report.utc") != 0 || count("report.unset") != 0 {
+		t.Fatalf("at 07:00 UTC: %d in Madrid, %d in UTC, %d with no zone, want only Madrid's", count("report.madrid"), count("report.utc"), count("report.unset"))
+	}
+
+	nine := time.Date(2027, 7, 15, 9, 0, 0, 0, time.UTC)
+	w.enqueueScheduled(ctx, nine.Add(-time.Minute), nine)
+	if count("report.madrid") != 1 || count("report.utc") != 1 || count("report.unset") != 1 {
+		t.Errorf("at 09:00 UTC: %d in Madrid, %d in UTC, %d with no zone, want the two in UTC added", count("report.madrid"), count("report.utc"), count("report.unset"))
+	}
+}
+
 func TestAStalledWorkerMakesUpTheMinutesItSkipped(t *testing.T) {
 	t.Parallel()
 	c, pool := newClient(t)

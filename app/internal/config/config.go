@@ -156,6 +156,10 @@ type RuntimeConfig struct {
 	// top of ShutdownTimeout.
 	DrainDelay time.Duration
 
+	// ScheduleZone is where the clock jobs of the worker read their times:
+	// the nightly purges run in the night of this place. UTC by default.
+	ScheduleZone *time.Location
+
 	// RequestTimeout is the deadline on every request's context, except event
 	// streams.
 	RequestTimeout time.Duration
@@ -266,6 +270,12 @@ func Load() (*Config, error) {
 
 	environment := Environment(strings.ToLower(l.String(envAppEnv, string(EnvDevelopment))))
 
+	zoneName := l.String(envScheduleZone, "UTC")
+	scheduleZone, zoneErr := time.LoadLocation(zoneName)
+	if zoneErr != nil {
+		zoneErr = fmt.Errorf("%s: %q is not a time zone this system knows (a name of the IANA database, such as Europe/Madrid)", envScheduleZone, zoneName)
+	}
+
 	cfg := &Config{
 		Server: ServerConfig{
 			Host:            l.String(envHost, defaultHost),
@@ -306,6 +316,7 @@ func Load() (*Config, error) {
 		Runtime: RuntimeConfig{
 			ShutdownTimeout: l.Duration(envShutdownTimeout, defaultShutdownTimeout),
 			DrainDelay:      l.Duration(envDrainDelay, 0),
+			ScheduleZone:    scheduleZone,
 			RequestTimeout:  l.Duration(envRequestTimeout, defaultRequestTimeout),
 			MaxRequestBody:  int64(l.Int(envMaxRequestBody, defaultMaxRequestBody)),
 			DocsEnabled:     l.Bool(envDocsEnabled, !environment.IsProduction()),
@@ -342,7 +353,7 @@ func Load() (*Config, error) {
 		},
 	}
 
-	if err := errors.Join(l.Err(), cfg.Validate()); err != nil {
+	if err := errors.Join(l.Err(), zoneErr, cfg.Validate()); err != nil {
 		return nil, fmt.Errorf("invalid configuration:\n%w", err)
 	}
 

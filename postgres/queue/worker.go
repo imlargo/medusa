@@ -228,6 +228,7 @@ type scheduled struct {
 	payload any
 	opts    []EnqueueOption
 	catchUp time.Duration
+	zone    *time.Location
 }
 
 // WorkerOption configures a Worker.
@@ -350,9 +351,11 @@ func Register[T any](w *Worker, kind string, fn func(ctx context.Context, payloa
 // Schedule enqueues a job of kind at the minutes a cron expression names, in
 // UTC: "35 6 * * *" is 06:35 every day, "40 4,16 * * *" is 04:40 and 16:40,
 // "*/5 * * * *" is every five minutes. The fields are minute, hour, day of
-// month, month and day of week; names and @daily shortcuts are not supported.
-// It panics on an expression it cannot read, a wiring mistake found at
-// startup.
+// month, month and day of week. A month or a day of the week can be written
+// by name ("0 9 * * mon-fri"), and @hourly, @daily, @weekly, @monthly and
+// @yearly stand for the first minute of each. With [TimeZone] the times
+// are those of a place, daylight saving included. It panics on an
+// expression it cannot read, a wiring mistake found at startup.
 //
 // Every replica of the worker tries, and a unique key per minute lets exactly
 // one succeed, so the job runs once per cluster. A minute that passes while
@@ -368,7 +371,11 @@ func (w *Worker) Schedule(kind, cronExpr string, payload any, opts ...EnqueueOpt
 	for _, opt := range opts {
 		opt(&o)
 	}
-	w.scheduled = append(w.scheduled, scheduled{kind: kind, when: when, payload: payload, opts: opts, catchUp: o.catchUp})
+	zone := o.zone
+	if zone == nil {
+		zone = time.UTC
+	}
+	w.scheduled = append(w.scheduled, scheduled{kind: kind, when: when, payload: payload, opts: opts, catchUp: o.catchUp, zone: zone})
 }
 
 // Periodic enqueues a job of kind once per interval. Slots are aligned to
@@ -785,7 +792,7 @@ func (w *Worker) enqueueScheduled(ctx context.Context, last, current time.Time) 
 
 	for minute := last.Add(time.Minute); !minute.After(current); minute = minute.Add(time.Minute) {
 		for _, s := range w.scheduled {
-			if !s.when.matches(minute) {
+			if !s.when.matches(minute, s.zone) {
 				continue
 			}
 			if _, err := w.enqueueSlot(ctx, s, minute); err != nil {
@@ -806,7 +813,7 @@ func (w *Worker) enqueueMissed(ctx context.Context, upTo time.Time) bool {
 	for _, s := range w.scheduled {
 		oldest := upTo.Add(-s.catchUp)
 		for minute := upTo; s.catchUp > 0 && !minute.Before(oldest); minute = minute.Add(-time.Minute) {
-			if !s.when.matches(minute) {
+			if !s.when.matches(minute, s.zone) {
 				continue
 			}
 			enqueued, err := w.enqueueSlot(ctx, s, minute)
