@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -142,6 +144,20 @@ func TestInstallGivesUpBehindATransactionThatHoldsTheTable(t *testing.T) {
 	}
 }
 
+// The check a worker makes before it starts names every column the schema
+// adds to an older table: one that is added later joins the list.
+func TestTheSchemaCheckNamesEveryColumnInstallAdds(t *testing.T) {
+	t.Parallel()
+
+	var added []string
+	for _, match := range regexp.MustCompile(`ADD COLUMN IF NOT EXISTS (\w+)`).FindAllStringSubmatch(schema, -1) {
+		added = append(added, match[1])
+	}
+	if len(added) == 0 || !slices.Equal(added, addedColumns) {
+		t.Errorf("schema.sql adds %v and the check reads %v", added, addedColumns)
+	}
+}
+
 // A worker of this version on a table Install did not bring up to date
 // refuses to start, once and with what to do, instead of failing every
 // claim.
@@ -160,8 +176,15 @@ func TestAWorkerRefusesToStartOnATableThatIsOutdated(t *testing.T) {
 			}
 
 			w := c.Worker(slog.New(slog.DiscardHandler), Queues{DefaultQueue: 1})
-			if err := w.Start(t.Context()); !errors.Is(err, ErrSchemaOutdated) {
-				t.Fatalf("Start() = %v, want ErrSchemaOutdated", err)
+			refused := make(chan error, 1)
+			go func() { refused <- w.Start(t.Context()) }()
+			select {
+			case err := <-refused:
+				if !errors.Is(err, ErrSchemaOutdated) {
+					t.Fatalf("Start() = %v, want ErrSchemaOutdated", err)
+				}
+			case <-time.After(10 * time.Second):
+				t.Fatal("Start() did not refuse the table")
 			}
 			if err := w.Stop(t.Context()); err != nil {
 				t.Errorf("Stop() of a worker that did not start = %v", err)

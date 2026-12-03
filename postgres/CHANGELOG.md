@@ -6,11 +6,11 @@ All notable changes to `github.com/imlargo/medusa/postgres`. The format follows 
 
 ### Changed
 
-- `queue.Worker.Start` returns `queue.ErrSchemaOutdated` at once when `medusa_jobs` is missing or lacks a column this version reads, with what to do: run `queue.Install`. Before, such a worker started and logged a failed claim at every poll.
+- `queue.Worker.Start` returns `queue.ErrSchemaOutdated` at once when `medusa_jobs` is missing or lacks a column this version reads, with what to do: run `queue.Install`. A worker that refused is not started again. Before, such a worker started and logged a failed claim at every poll.
 
 ### Fixed
 
-- `queue.Install`, `idempotency.Install` and `flagstore.Install` wait at most five seconds for a lock on their table. `Install` runs on every deploy and its `ALTER TABLE` statements take the strongest lock also when they change nothing: behind a transaction that was open on the table, the installation waited without limit, and every claim, renewal and enqueue waited behind it. It now gives up with nothing changed and an error that says to run it again.
+- `queue.Install`, `idempotency.Install` and `flagstore.Install` wait at most five seconds to get a lock on their table. `queue.Install` runs `ALTER TABLE` on every deploy, which asks for the strongest lock also when it changes nothing: behind a transaction that was open on `medusa_jobs`, the installation waited without limit, and every claim, renewal and enqueue waited behind it. It now gives up, rolls back what it had not committed and returns an error that says to run it again (SQLSTATE 55P03). The timeout bounds the wait for a lock, not its use: an index a new version adds is still built while writes to the table wait.
 
 ## [0.9.0] - 2026-12-03
 

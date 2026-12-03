@@ -86,10 +86,12 @@ const installLock = "medusa_jobs_install"
 // needs. Every statement is idempotent, so run it on every deploy, as part of
 // the migration step and never on API startup.
 //
-// A statement that changes the table waits at most five seconds for its
-// lock, so the workers and the enqueues never queue behind Install for
-// longer. When a transaction holds the table for that long, Install changes
-// nothing and returns an error that says to run it again.
+// A statement waits at most five seconds to get its lock on the table, so
+// the workers and the enqueues do not queue behind an Install that is itself
+// waiting behind a long transaction. Past that, Install rolls back what it
+// had not committed and returns an error (its cause is the SQLSTATE 55P03):
+// run it again. The timeout bounds the wait for a lock, not its use: an
+// index a new version adds is built while writes to the table wait.
 func Install(ctx context.Context, conn postgres.Conn) error {
 	if err := install.Run(ctx, conn, installLock, schema, install.LockTimeout); err != nil {
 		return fmt.Errorf("queue: install schema: %w", err)

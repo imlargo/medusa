@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -517,6 +518,10 @@ const (
 	undefinedColumn = "42703"
 )
 
+// addedColumns are the columns schema.sql adds to a table of an earlier
+// version. A test keeps the list equal to the file.
+var addedColumns = []string{"metadata", "cancel_requested_at", "steps", "concurrency_key", "concurrency_limit", "admitted"}
+
 // checkSchema reports ErrSchemaOutdated when the table lacks a column that
 // Install adds. Without it a worker of a new version on an old table would
 // fail every claim, and say so at every poll. Any other failure is left to
@@ -524,9 +529,7 @@ const (
 func (c *Client) checkSchema(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, writeTimeout)
 	defer cancel()
-	_, err := c.conn.Exec(ctx, `
-		SELECT metadata, cancel_requested_at, steps, concurrency_key, concurrency_limit, admitted
-		FROM medusa_jobs LIMIT 0`)
+	_, err := c.conn.Exec(ctx, "SELECT "+strings.Join(addedColumns, ", ")+" FROM medusa_jobs LIMIT 0")
 	if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok && (pgErr.Code == undefinedTable || pgErr.Code == undefinedColumn) {
 		return fmt.Errorf("%w (%s)", ErrSchemaOutdated, pgErr.Message)
 	}

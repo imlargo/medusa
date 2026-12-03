@@ -22,8 +22,9 @@ const LockTimeout = 5 * time.Second
 const lockNotAvailable = "55P03"
 
 // ErrBusy is returned when a statement waited longer than the timeout for
-// a lock that another transaction holds. Nothing was changed.
-var ErrBusy = errors.New("a table is locked by another transaction; nothing was changed, run it again")
+// a lock that another transaction holds. The transaction of that statement
+// was rolled back.
+var ErrBusy = errors.New("a table is locked by another transaction; what was not committed is rolled back, run it again")
 
 // Conn is what Run needs: a pool, or a transaction.
 type Conn interface {
@@ -38,7 +39,11 @@ type Conn interface {
 // waits behind the statement. So each waits at most timeout: past it the
 // transaction is rolled back and Run returns an error that wraps [ErrBusy].
 // The wait for the advisory lock, behind another replica that is
-// installing, is not bounded by it.
+// installing, is not bounded by it. The timeout bounds waiting for a lock,
+// not holding one: an index is built for as long as it takes.
+//
+// On a conn that is a transaction, Run is a savepoint of it, and the
+// timeout stays in force for the rest of that transaction.
 func Run(ctx context.Context, conn Conn, lock, statements string, timeout time.Duration) error {
 	err := pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", lock); err != nil {
