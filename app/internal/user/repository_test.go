@@ -250,6 +250,35 @@ func TestAPendingEmailReplacesTheAddressWhenApplied(t *testing.T) {
 	}
 }
 
+func TestRequestPendingEmailOnlyWithThePasswordThatWasProven(t *testing.T) {
+	t.Parallel()
+	repo := user.NewRepository(pgtest.New(t, migrations.FS))
+	ctx := t.Context()
+
+	created, err := repo.Create(ctx, "ada@example.com", "old-hash")
+	if err != nil {
+		t.Fatalf("Create() = %v", err)
+	}
+	// The password was replaced after the caller proved the old one.
+	if err := repo.SetPassword(ctx, created.ID, "new-hash"); err != nil {
+		t.Fatalf("SetPassword() = %v", err)
+	}
+
+	if requested, err := repo.RequestPendingEmail(ctx, created.ID, "old-hash", "mallory@example.com"); err != nil || requested {
+		t.Errorf("RequestPendingEmail() with a hash that is not the stored one = %v, %v, want false", requested, err)
+	}
+	if after, err := repo.Get(ctx, created.ID); err != nil || after.PendingEmail != "" {
+		t.Errorf("Get() = %+v, %v, want no address waiting", after, err)
+	}
+
+	if requested, err := repo.RequestPendingEmail(ctx, created.ID, "new-hash", " Ada@New.example.com"); err != nil || !requested {
+		t.Errorf("RequestPendingEmail() with the stored hash = %v, %v, want true", requested, err)
+	}
+	if after, err := repo.Get(ctx, created.ID); err != nil || after.PendingEmail != "ada@new.example.com" {
+		t.Errorf("Get() = %+v, %v, want the normalized address waiting", after, err)
+	}
+}
+
 func TestReplacePasswordOnlyReplacesTheOneThatWasProven(t *testing.T) {
 	t.Parallel()
 	repo := newUsers(t)

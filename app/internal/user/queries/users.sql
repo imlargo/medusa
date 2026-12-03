@@ -50,6 +50,14 @@ UPDATE users
 SET pending_email = sqlc.narg(pending_email), updated_at = now()
 WHERE id = sqlc.arg(id);
 
+-- name: RequestUserPendingEmail :execrows
+-- Only while the stored hash is still the one the caller proved to know. One
+-- statement: a read that locked the row first would make two requests of
+-- the same account wait for each other.
+UPDATE users
+SET pending_email = sqlc.arg(pending_email), updated_at = now()
+WHERE id = sqlc.arg(id) AND password = sqlc.arg(password);
+
 -- name: ApplyUserPendingEmail :execrows
 -- The address was proven by the link mailed to it, so it is verified.
 UPDATE users
