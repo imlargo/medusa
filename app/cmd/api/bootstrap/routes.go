@@ -49,7 +49,7 @@ type apiGroups struct {
 	// one their path names as {organization_id}. It answers 404
 	// org.not_found to a caller who is not a member of it, and gives the
 	// others that organization as the tenant of their principal, and the
-	// scopes of their role in it.
+	// permissions of their role in it.
 	tenant *api.Group
 }
 
@@ -447,14 +447,14 @@ func registerOrgRoutes(g apiGroups, c *Container) {
 	)
 	api.Patch(g.tenant, one, h.Rename,
 		api.Summary("Rename an organization"),
-		api.Scopes(auth.Require, org.ScopeWrite),
-		api.Errors(auth.ErrInvalidToken, org.ErrNotFound, org.ErrNameRequired, auth.ErrInsufficientScope),
+		api.Permissions(auth.RequirePermission, org.PermissionWrite),
+		api.Errors(auth.ErrInvalidToken, org.ErrNotFound, org.ErrNameRequired, auth.ErrPermissionDenied),
 	)
 	api.Delete(g.tenant, one, h.Delete,
 		api.Summary("Delete an organization"),
 		api.Description("Its memberships go with it. Only an owner may."),
-		api.Scopes(auth.Require, org.ScopeDelete),
-		api.Errors(auth.ErrInvalidToken, org.ErrNotFound, auth.ErrInsufficientScope),
+		api.Permissions(auth.RequirePermission, org.PermissionDelete),
+		api.Errors(auth.ErrInvalidToken, org.ErrNotFound, auth.ErrPermissionDenied),
 	)
 	api.Post(g.tenant, one+"/leave", h.Leave,
 		api.Summary("Leave an organization"),
@@ -469,13 +469,13 @@ func registerOrgRoutes(g apiGroups, c *Container) {
 	api.Patch(g.tenant, one+"/members/{user_id}", h.SetRole,
 		api.Summary("Change the role of a member"),
 		api.Description("An admin manages members and admins. Only an owner makes an owner, or changes one."),
-		api.Scopes(auth.Require, org.ScopeWriteMembers),
-		api.Errors(auth.ErrInvalidToken, org.ErrNotFound, org.ErrMemberNotFound, org.ErrRoleNotAllowed, org.ErrLastOwner, auth.ErrInsufficientScope),
+		api.Permissions(auth.RequirePermission, org.PermissionWriteMembers),
+		api.Errors(auth.ErrInvalidToken, org.ErrNotFound, org.ErrMemberNotFound, org.ErrRoleNotAllowed, org.ErrLastOwner, auth.ErrPermissionDenied),
 	)
 	api.Delete(g.tenant, one+"/members/{user_id}", h.RemoveMember,
 		api.Summary("Remove a member"),
-		api.Scopes(auth.Require, org.ScopeWriteMembers),
-		api.Errors(auth.ErrInvalidToken, org.ErrNotFound, org.ErrMemberNotFound, org.ErrRoleNotAllowed, org.ErrLastOwner, auth.ErrInsufficientScope),
+		api.Permissions(auth.RequirePermission, org.PermissionWriteMembers),
+		api.Errors(auth.ErrInvalidToken, org.ErrNotFound, org.ErrMemberNotFound, org.ErrRoleNotAllowed, org.ErrLastOwner, auth.ErrPermissionDenied),
 	)
 }
 
@@ -487,19 +487,19 @@ func registerInvitationRoutes(g apiGroups, c *Container) {
 		api.Summary("Invite an address to an organization"),
 		api.Description("Mails the address a link that accepts or declines, which works for seven days. Inviting an address again replaces its invitation, and the link mailed before stops working. Nobody invites to a role above their own."),
 		api.Status(http.StatusCreated),
-		api.Scopes(auth.Require, org.ScopeWriteMembers),
-		api.Errors(auth.ErrInvalidToken, org.ErrNotFound, org.ErrRoleNotAllowed, org.ErrAlreadyMember, org.ErrTooManyInvitations, auth.ErrInsufficientScope),
+		api.Permissions(auth.RequirePermission, org.PermissionWriteMembers),
+		api.Errors(auth.ErrInvalidToken, org.ErrNotFound, org.ErrRoleNotAllowed, org.ErrAlreadyMember, org.ErrTooManyInvitations, auth.ErrPermissionDenied),
 	)
 	api.Get(g.tenant, invitations, h.Invitations,
 		api.Summary("List the invitations of an organization that wait"),
-		api.Scopes(auth.Require, org.ScopeWriteMembers),
-		api.Errors(auth.ErrInvalidToken, org.ErrNotFound, api.ErrInvalidCursor, auth.ErrInsufficientScope),
+		api.Permissions(auth.RequirePermission, org.PermissionWriteMembers),
+		api.Errors(auth.ErrInvalidToken, org.ErrNotFound, api.ErrInvalidCursor, auth.ErrPermissionDenied),
 	)
 	api.Delete(g.tenant, invitations+"/{invitation_id}", h.Revoke,
 		api.Summary("Revoke an invitation"),
 		api.Description("Its link stops working."),
-		api.Scopes(auth.Require, org.ScopeWriteMembers),
-		api.Errors(auth.ErrInvalidToken, org.ErrNotFound, org.ErrInvitationNotFound, auth.ErrInsufficientScope),
+		api.Permissions(auth.RequirePermission, org.PermissionWriteMembers),
+		api.Errors(auth.ErrInvalidToken, org.ErrNotFound, org.ErrInvitationNotFound, auth.ErrPermissionDenied),
 	)
 
 	// The answers are outside any organization: the token names it.

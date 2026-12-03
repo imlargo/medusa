@@ -40,9 +40,25 @@ type Principal struct {
 	// otherwise.
 	Tenant string
 
-	// Scopes are what the principal may do, as the application names it
-	// ("orders:read"). Checked by [Require] and [Principal.Has].
+	// Scopes are what the credential may do, as the application names it
+	// ("orders:read"): a token or an API key issued for less than its
+	// owner may do says so here. Checked by [Require] and [Principal.Has].
 	Scopes []string
+
+	// Permissions are what the principal may do in Tenant because of what
+	// it is there: the permissions of a member's role. The credential does
+	// not carry them. The application fills them per request with
+	// [Enrich], from the role it reads then, so a role that changed holds
+	// at the next request. Checked by [RequirePermission] and [Can].
+	//
+	// Scopes and permissions answer two questions. A route that asks for
+	// both ([Require] and [RequirePermission]) refuses an API key limited
+	// to "orders:read" whatever its owner's role is. A route that asks only
+	// for a permission is open to every credential of the member.
+	//
+	// Read it and do not change it: the slice may be shared with other
+	// requests.
+	Permissions []string
 
 	// Session is the session the request belongs to, when its token names
 	// one in the "sid" claim: [WithSession] for a token signed here, the
@@ -61,7 +77,8 @@ const (
 	MethodAPIKey = "api_key"
 )
 
-// Has reports whether the principal has scope.
+// Has reports whether the principal has scope: whether its credential
+// allows it. What its role allows is [Principal.Can].
 func (p Principal) Has(scope string) bool {
 	return slices.Contains(p.Scopes, scope)
 }
@@ -122,9 +139,9 @@ const (
 
 // Metadata returns who the principal is as plain strings, to store with work
 // that runs later: a job carries it, and its handler runs as the same
-// subject and tenant. Scopes are left out on purpose. They say what a
-// request was allowed to do when it was made; work that runs later decides
-// again with the facts of that moment.
+// subject and tenant. Scopes and permissions are left out on purpose. They
+// say what a request was allowed to do when it was made; work that runs
+// later decides again with the facts of that moment.
 func (p Principal) Metadata() map[string]string {
 	meta := map[string]string{metaKind: string(p.Kind), metaSubject: p.Subject}
 	if p.Tenant != "" {

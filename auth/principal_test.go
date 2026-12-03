@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -136,6 +137,59 @@ func TestRequireGuardsByScope(t *testing.T) {
 	if rec := serve(http.Header{}, auth.Require("orders:read"), ok); rec.Code != http.StatusUnauthorized {
 		t.Errorf("without Middleware = %d, want 401", rec.Code)
 	}
+}
+
+// What a role allows is not what a credential allows: a route can ask for
+// both, and neither stands in for the other.
+func TestRequirePermissionGuardsByWhatTheRoleAllows(t *testing.T) {
+	tokens := auth.MustNewJWT[int64](secret)
+	token, _ := tokens.Sign(7, time.Now().Add(time.Hour), auth.WithScopes("members:write"))
+
+	roles := map[string][]string{"admin": {"members:read", "members:write"}, "member": {"members:read"}}
+	as := func(role string) gin.HandlerFunc {
+		return auth.Enrich(func(_ *medusa.Context, p auth.Principal) (auth.Principal, error) {
+			p.Tenant, p.Permissions = "acme", roles[role]
+			return p, nil
+		})
+	}
+	can := func(c *gin.Context) {
+		c.String(http.StatusOK, strconv.FormatBool(auth.Can(c.Request.Context(), "members:write")))
+	}
+
+	if rec := serve(bearer(token), auth.Middleware(tokens), as("admin"), auth.RequirePermission("members:read", "members:write"), can); rec.Code != http.StatusOK || rec.Body.String() != "true" {
+		t.Errorf("a role with the permissions = %d %s, want 200 true", rec.Code, rec.Body)
+	}
+
+	// The token has the scope of the same name. It is not a permission.
+	rec := serve(bearer(token), auth.Middleware(tokens), as("member"), auth.RequirePermission("members:read", "members:write"), can)
+	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), auth.ErrPermissionDenied.Code()) {
+		t.Errorf("a role without one permission = %d %s, want 403 %s", rec.Code, rec.Body, auth.ErrPermissionDenied.Code())
+	}
+	if rec := serve(bearer(token), auth.Middleware(tokens), as("member"), auth.RequirePermission("members:read"), can); rec.Code != http.StatusOK || rec.Body.String() != "false" {
+		t.Errorf("Can() for a role without the permission = %d %s, want 200 false", rec.Code, rec.Body)
+	}
+
+	// And a permission is not a scope.
+	if rec := serve(bearer(token), auth.Middleware(tokens), as("admin"), auth.Require("members:read"), can); rec.Code != http.StatusForbidden {
+		t.Errorf("Require() of a scope the token lacks and the role allows = %d, want 403", rec.Code)
+	}
+
+	if rec := serve(http.Header{}, auth.RequirePermission("members:read"), can); rec.Code != http.StatusUnauthorized {
+		t.Errorf("without Middleware = %d, want 401", rec.Code)
+	}
+	if auth.Can(t.Context(), "members:read") {
+		t.Error("Can() without a principal = true, want false")
+	}
+}
+
+// A guard that asks for nothing would let everyone through.
+func TestRequirePermissionNeedsAPermission(t *testing.T) {
+	defer func() {
+		if recover() == nil {
+			t.Error("RequirePermission() without a permission did not panic")
+		}
+	}()
+	auth.RequirePermission()
 }
 
 var errNotAMember = apperr.PermissionDenied("workspace.not_a_member", "you are not a member of this workspace")

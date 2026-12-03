@@ -71,9 +71,9 @@ func Middleware(authenticators ...Authenticator) gin.HandlerFunc {
 
 // Enrich completes the principal after [Middleware] with what only the
 // application knows, on every request: the tenant the request acts in (from
-// a header or the path, checked against the caller's memberships), and
-// scopes derived from a role or a plan read now, not when the token was
-// signed. An error from fn ends the request; return a declared apperr error
+// a header or the path, checked against the caller's memberships), and the
+// permissions of the caller's role or plan there ([Principal.Permissions]),
+// read now and not when the token was signed. An error from fn ends the request; return a declared apperr error
 // for a caller who may not act in that tenant.
 func Enrich(fn func(c *medusa.Context, p Principal) (Principal, error)) gin.HandlerFunc {
 	return func(c *gin.Context) {

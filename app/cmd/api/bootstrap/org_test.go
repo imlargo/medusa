@@ -108,11 +108,20 @@ func TestARequestActsInTheOrganizationOfItsPath(t *testing.T) {
 		t.Errorf("get as a member = %d %v, want 200 with the role member", status, body)
 	}
 	status, body = send(http.MethodPatch, one, `{"name":"Mine"}`, grace)
-	refused("rename as a member", status, body, http.StatusForbidden, auth.ErrInsufficientScope.Code())
+	refused("rename as a member", status, body, http.StatusForbidden, auth.ErrPermissionDenied.Code())
 	status, body = send(http.MethodDelete, one, "", grace)
-	refused("delete as a member", status, body, http.StatusForbidden, auth.ErrInsufficientScope.Code())
+	refused("delete as a member", status, body, http.StatusForbidden, auth.ErrPermissionDenied.Code())
 	status, body = send(http.MethodPatch, fmt.Sprintf("%s/members/%d", one, graceID), `{"role":"admin"}`, grace)
-	refused("promote oneself as a member", status, body, http.StatusForbidden, auth.ErrInsufficientScope.Code())
+	refused("promote oneself as a member", status, body, http.StatusForbidden, auth.ErrPermissionDenied.Code())
+
+	// A scope is what the credential allows, never what the role allows: a
+	// token that carries the name of a permission gives its member nothing.
+	scoped, err := container.JWT.Sign(graceID, time.Now().Add(time.Minute), auth.WithScopes(org.PermissionDelete))
+	if err != nil {
+		t.Fatalf("sign a token with a scope: %v", err)
+	}
+	status, body = send(http.MethodDelete, one, "", scoped)
+	refused("delete as a member whose token carries the scope", status, body, http.StatusForbidden, auth.ErrPermissionDenied.Code())
 
 	status, page := send(http.MethodGet, one+"/members?limit=1", "", grace)
 	cursor, _ := page["next_cursor"].(string)
@@ -138,7 +147,7 @@ func TestARequestActsInTheOrganizationOfItsPath(t *testing.T) {
 	status, body = send(http.MethodPatch, fmt.Sprintf("%s/members/%d", one, adaID), `{"role":"member"}`, grace)
 	refused("demote the owner as an admin", status, body, http.StatusForbidden, org.ErrRoleNotAllowed.Code())
 	status, body = send(http.MethodDelete, one, "", grace)
-	refused("delete as an admin", status, body, http.StatusForbidden, auth.ErrInsufficientScope.Code())
+	refused("delete as an admin", status, body, http.StatusForbidden, auth.ErrPermissionDenied.Code())
 
 	status, body = send(http.MethodPost, one+"/leave", "", ada)
 	refused("leave as the only owner", status, body, http.StatusUnprocessableEntity, org.ErrLastOwner.Code())

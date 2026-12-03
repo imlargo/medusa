@@ -33,6 +33,9 @@ type operation struct {
 	errors []*apperr.Error
 	guards []gin.HandlerFunc
 	scopes []string
+
+	// permissions are what the caller's role has to allow.
+	permissions []string
 }
 
 // Summary is the route's one-line title in the document. Without it, one is
@@ -72,6 +75,31 @@ func Scopes(guard func(scopes ...string) gin.HandlerFunc, scopes ...string) Oper
 		o.guards = append(o.guards, guard(scopes...))
 	}
 }
+
+// Permissions requires the caller's role to allow permissions, and lists
+// them on the route in the document, as the extension x-permissions. guard
+// builds the middleware that checks them; with the auth battery it is
+// auth.RequirePermission:
+//
+//	api.Delete(v1, "/members/{id}", h.Remove, api.Permissions(auth.RequirePermission, "members:write"))
+//
+// A scope is what a credential may do and goes in [Scopes]. A permission
+// is what a role may do, whichever credential the member signed in with.
+// It panics without a permission. With [Document], which registers no
+// route, it only writes the extension: the handler has to check it.
+func Permissions(guard func(permissions ...string) gin.HandlerFunc, permissions ...string) OperationOption {
+	if len(permissions) == 0 {
+		panic("api: Permissions needs at least one permission")
+	}
+
+	return func(o *operation) {
+		o.permissions = append(o.permissions, permissions...)
+		o.guards = append(o.guards, guard(permissions...))
+	}
+}
+
+// permissionsExtension is where a route's permissions are in the document.
+const permissionsExtension = "x-permissions"
 
 // Idempotent documents that the route takes an Idempotency-Key header: a
 // client that sends the same key again gets the first answer instead of a
@@ -255,6 +283,10 @@ func newOperation(g *Group, method, path string, output any, opts []OperationOpt
 
 	for _, scheme := range g.security {
 		op.huma.Security = append(op.huma.Security, map[string][]string{scheme: append([]string{}, op.scopes...)})
+	}
+
+	if len(op.permissions) > 0 {
+		op.huma.Extensions = map[string]any{permissionsExtension: op.permissions}
 	}
 
 	op.huma.Metadata = map[string]any{routeKey: route{router: g.router, path: path, guards: op.guards}}
