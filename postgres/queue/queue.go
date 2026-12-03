@@ -218,11 +218,15 @@ func CatchUp(window time.Duration) EnqueueOption {
 //	madrid, err := time.LoadLocation("Europe/Madrid")
 //	kind.Schedule(worker, "0 9 * * mon-fri", payload, queue.TimeZone(madrid))
 //
-// On the two days a year the clocks change, a schedule that names its hours
-// still runs once for each time it names: a time the clocks skip runs at
-// the first minute after the gap, and a time they repeat runs the first
-// time. A schedule that names no hour ("*/15 * * * *", "@hourly") runs by
-// the minutes of each hour that passes.
+// When the clocks change, a schedule that names its hours still runs once
+// for what it names: the times the clocks skip run together, once, at the
+// first minute after the gap, and a time they repeat runs the first time.
+// A schedule that names no hour ("*/15 * * * *", "@hourly") is read on the
+// clock as it is, which with a change of a whole hour is every hour that
+// passes.
+//
+// A nil loc is UTC. The option is for Schedule: [Worker.Periodic] counts
+// its intervals in UTC and panics on it.
 //
 // time.LoadLocation needs the time zone database: the one of the system,
 // or the one the program embeds by importing time/tzdata.

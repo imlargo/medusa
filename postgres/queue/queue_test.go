@@ -1348,3 +1348,17 @@ func TestACanceledJobIsNeverHandedBack(t *testing.T) {
 		}
 	})
 }
+
+// Periodic counts its slots in UTC: a time zone on it would be ignored, and
+// read as a promise it does not keep.
+func TestAPeriodicJobRefusesATimeZone(t *testing.T) {
+	t.Parallel()
+	w := New(nil).Worker(slog.New(slog.DiscardHandler), Queues{DefaultQueue: 1})
+
+	defer func() {
+		if recover() == nil {
+			t.Error("Periodic with TimeZone did not panic")
+		}
+	}()
+	w.Periodic("report.daily", 24*time.Hour, nil, TimeZone(time.FixedZone("somewhere", 3600)))
+}

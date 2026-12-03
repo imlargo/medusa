@@ -349,7 +349,7 @@ func Register[T any](w *Worker, kind string, fn func(ctx context.Context, payloa
 }
 
 // Schedule enqueues a job of kind at the minutes a cron expression names, in
-// UTC: "35 6 * * *" is 06:35 every day, "40 4,16 * * *" is 04:40 and 16:40,
+// UTC unless [TimeZone] names a place: "35 6 * * *" is 06:35 every day, "40 4,16 * * *" is 04:40 and 16:40,
 // "*/5 * * * *" is every five minutes. The fields are minute, hour, day of
 // month, month and day of week. A month or a day of the week can be written
 // by name ("0 9 * * mon-fri"), and @hourly, @daily, @weekly, @monthly and
@@ -387,6 +387,13 @@ func (w *Worker) Schedule(kind, cronExpr string, payload any, opts ...EnqueueOpt
 func (w *Worker) Periodic(kind string, every time.Duration, payload any, opts ...EnqueueOption) {
 	if every < time.Second {
 		panic("queue: the interval of periodic job " + kind + " must be at least a second")
+	}
+	var o enqueueOptions
+	for _, opt := range opts {
+		opt(&o)
+	}
+	if o.zone != nil {
+		panic("queue: the periodic job " + kind + " has a TimeZone: its slots are counted in UTC, and a time of day somewhere is a Schedule")
 	}
 	w.periodic = append(w.periodic, periodic{kind: kind, every: every, payload: payload, opts: opts})
 }

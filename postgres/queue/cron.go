@@ -17,8 +17,9 @@ type cron struct {
 	domRestricted, dowRestricted bool
 
 	// everyHour is a schedule that names no hour, such as "*/15 * * * *".
-	// It follows the instants, not the wall clock: a change of the clocks
-	// neither skips nor repeats it.
+	// It is read on the wall clock with no correction when the clocks
+	// change: with a change of a whole hour, which is all but a few zones,
+	// that is every hour that passes, none skipped and none run twice.
 	everyHour bool
 }
 
@@ -64,7 +65,7 @@ func parseCron(expr string) (cron, error) {
 		return parseCron(named)
 	}
 	if strings.HasPrefix(strings.TrimSpace(expr), "@") {
-		return cron{}, fmt.Errorf("cron %q: not a schedule with a name (@hourly, @daily, @weekly, @monthly, @yearly)", expr)
+		return cron{}, fmt.Errorf("cron %q: unknown name, want @hourly, @daily, @midnight, @weekly, @monthly, @yearly or @annually", expr)
 	}
 
 	fields := strings.Fields(expr)
@@ -134,8 +135,16 @@ func parseCronField(field string, lo, hi int, names map[string]int) (uint64, err
 				to = hi // "5/15" means from 5 on, every 15
 			}
 		}
-		if from < lo || to > hi || from > to {
+		// A range of days that ends on Sunday, "sat-sun" or "fri-0": Sunday
+		// is also the day after Saturday.
+		if hi == 7 && to == 0 && from > 0 {
+			to = 7
+		}
+		if from < lo || to > hi {
 			return 0, fmt.Errorf("%q is outside %d-%d", part, lo, hi)
+		}
+		if from > to {
+			return 0, fmt.Errorf("range %q goes backwards", spec)
 		}
 
 		for v := from; v <= to; v += step {
@@ -149,15 +158,21 @@ func parseCronField(field string, lo, hi int, names map[string]int) (uint64, err
 // clocks of loc.
 //
 // Where the clocks change, a schedule that names its hours is due once for
-// each time it names, as the cron of every Unix does:
+// what it names, which is what Vixie's cron set out to do for daylight
+// saving:
 //
-//   - A time the clocks skip is due at the first minute after the gap. With
-//     the clocks going from 02:00 to 03:00, "30 2 * * *" is due at 03:00.
+//   - The times the clocks skip are due together, once, at the first minute
+//     after the gap. With the clocks going from 02:00 to 03:00, "30 2 * * *"
+//     is due at 03:00, and so is "0,30 2 * * *", once.
 //   - A time the clocks repeat is due the first time. With the clocks going
 //     back from 03:00 to 02:00, "30 2 * * *" is due at the first 02:30.
 //
-// A schedule that names no hour ("*/15 * * * *", "@hourly") is due by the
-// minutes of each hour that passes, skipped or repeated on the wall clock.
+// A schedule that names no hour ("*/15 * * * *", "@hourly") is read on the
+// wall clock as it is: by the minutes of each hour that passes, when the
+// clocks move by whole hours.
+//
+// A change of the clocks is taken to be a whole number of minutes, as
+// every one has been since the zones had names.
 func (c cron) matches(t time.Time, loc *time.Location) bool {
 	local := t.In(loc)
 	if c.everyHour {
@@ -181,12 +196,11 @@ func (c cron) matches(t time.Time, loc *time.Location) bool {
 		// The clocks went forward: the times they skipped are due now,
 		// with the one they show.
 		wall := time.Date(local.Year(), local.Month(), local.Day(), local.Hour(), local.Minute(), 0, 0, time.UTC)
-		for skipped := shift; skipped >= 0; skipped -= time.Minute {
+		for skipped := shift; skipped > 0; skipped -= time.Minute {
 			if c.names(wall.Add(-skipped)) {
 				return true
 			}
 		}
-		return false
 	}
 	return c.names(local)
 }

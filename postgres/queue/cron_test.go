@@ -88,6 +88,8 @@ func TestParseCronRejectsWhatItCannotRead(t *testing.T) {
 		"0 0 * MON *",
 		"0 JAN * * *",
 		"0 0 * * sat-mon",
+		"0 0 * * 5-1",
+		"0 0 * dec-jan *",
 	} {
 		if _, err := parseCron(expr); err == nil {
 			t.Errorf("parseCron(%q) = nil, want an error", expr)
@@ -240,6 +242,8 @@ func TestSchedulesWithAName(t *testing.T) {
 		"0 9 * * mon,Wed":     "0 9 * * 1,3",
 		"0 0 1 jan,JUL *":     "0 0 1 1,7 *",
 		"0 0 * mar-may sun":   "0 0 * 3-5 0",
+		"0 0 * * sat-sun":     "0 0 * * 6-7",
+		"0 0 * * fri-0":       "0 0 * * 5,6,0",
 		"30 6 * * sat/1":      "30 6 * * 6-7",
 		"0 0 * dec/1 *":       "0 0 * 12 *",
 		"15 10 * feb-apr/2 *": "15 10 * 2,4 *",
