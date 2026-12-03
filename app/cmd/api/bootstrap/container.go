@@ -34,6 +34,7 @@ import (
 	"github.com/imlargo/medusa/app/internal/account"
 	"github.com/imlargo/medusa/app/internal/config"
 	"github.com/imlargo/medusa/app/internal/events"
+	"github.com/imlargo/medusa/app/internal/mails"
 	"github.com/imlargo/medusa/app/internal/session"
 	"github.com/imlargo/medusa/app/internal/store"
 	"github.com/imlargo/medusa/app/internal/user"
@@ -90,6 +91,9 @@ type Container struct {
 	// Mail sends through SMTP, or writes each message to the log when no
 	// server is configured.
 	Mail mail.Sender
+
+	// MailTemplates renders the messages the app sends.
+	MailTemplates *mail.Templates
 
 	// Infrastructure, optional.
 	RedisClient *goredis.Client     // nil unless Redis is configured
@@ -235,6 +239,11 @@ func (c *Container) initInfrastructure(ctx context.Context, opts Options) error 
 	c.Idempotency = idempotency.New(db)
 
 	if c.Mail, err = newMailSender(cfg.Mail, c.Logger); err != nil {
+		return err
+	}
+	// Every template is rendered once here: one that cannot be would
+	// otherwise be found by the first message that needs it.
+	if c.MailTemplates, err = mails.Load(); err != nil {
 		return err
 	}
 

@@ -24,6 +24,7 @@ import (
 
 	"github.com/imlargo/medusa/app/internal/config"
 	"github.com/imlargo/medusa/app/internal/events"
+	"github.com/imlargo/medusa/app/internal/mails"
 )
 
 // newTestContainer builds a container with only the pieces the router touches,
@@ -304,5 +305,28 @@ func TestTheDocumentBuiltWithoutTheAPIIsTheOneItServes(t *testing.T) {
 	}
 	if !reflect.DeepEqual(standalone, served) {
 		t.Errorf("the document built without the API differs from the one it serves:\nbuilt:  %s\nserved: %s", built, rec.Body)
+	}
+}
+
+// The preview shows every mail the app sends: it is served in development
+// and nowhere else.
+func TestMailPreviewIsServedOnlyInDevelopment(t *testing.T) {
+	templates, err := mails.Load()
+	if err != nil {
+		t.Fatalf("load the mail templates: %v", err)
+	}
+
+	development := newRouter(newTestContainer(t, func(c *Container) { c.MailTemplates = templates }))
+	rec := get(t, development, mailPreviewPath+"?template="+mails.Welcome.Name)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "You signed up as "+mails.Welcome.Sample.Email) {
+		t.Errorf("the preview in development = %d %s, want the welcome with its sample", rec.Code, rec.Body.String())
+	}
+
+	production := newRouter(newTestContainer(t, func(c *Container) {
+		c.MailTemplates = templates
+		c.Config.Environment = config.EnvProduction
+	}))
+	if got := get(t, production, mailPreviewPath).Code; got != http.StatusNotFound {
+		t.Errorf("the preview in production = %d, want %d", got, http.StatusNotFound)
 	}
 }

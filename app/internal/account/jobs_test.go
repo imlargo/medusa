@@ -3,6 +3,7 @@ package account_test
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/imlargo/medusa/mail"
@@ -13,8 +14,19 @@ import (
 
 	"github.com/imlargo/medusa/app/internal/account"
 	"github.com/imlargo/medusa/app/internal/database/migrations"
+	"github.com/imlargo/medusa/app/internal/mails"
 	"github.com/imlargo/medusa/app/internal/user"
 )
+
+// templates loads the app's mail templates, as the container does.
+func templates(t *testing.T) *mail.Templates {
+	t.Helper()
+	loaded, err := mails.Load()
+	if err != nil {
+		t.Fatalf("load the mail templates: %v", err)
+	}
+	return loaded
+}
 
 func registered(userID int64) events.Event[account.Registered] {
 	return events.Event[account.Registered]{ID: "evt-1", Name: account.EventRegistered, Data: account.Registered{UserID: userID}}
@@ -33,12 +45,17 @@ func TestWelcomeWritesToTheNewAccount(t *testing.T) {
 	// The outbox refuses what a real sender refuses, so a message it keeps
 	// is one that can be sent.
 	outbox := &mailtest.Sender{}
-	if err := account.Welcome(users, outbox)(ctx, registered(created.ID)); err != nil {
+	if err := account.Welcome(users, outbox, templates(t))(ctx, registered(created.ID)); err != nil {
 		t.Fatalf("Welcome() = %v", err)
 	}
 
-	if sent := outbox.Sent(); len(sent) != 1 || len(sent.To("ada@example.com")) != 1 {
-		t.Fatalf("sent = %+v, want one message, to ada@example.com", sent)
+	sent := outbox.Sent().To("ada@example.com").Subject("Welcome")
+	if len(outbox.Sent()) != 1 || len(sent) != 1 {
+		t.Fatalf("sent = %+v, want one welcome, to ada@example.com", outbox.Sent())
+	}
+	// The message is the template's, in both forms.
+	if !strings.Contains(sent[0].Text, "You signed up as ada@example.com.") || !strings.Contains(sent[0].HTML, "<strong>ada@example.com</strong>") {
+		t.Errorf("the welcome = %+v, want the text and the HTML of its template", sent[0])
 	}
 }
 
@@ -47,7 +64,7 @@ func TestWelcomeSkipsADeletedAccount(t *testing.T) {
 	users := user.NewRepository(pgtest.New(t, migrations.FS))
 
 	outbox := &mailtest.Sender{}
-	if err := account.Welcome(users, outbox)(t.Context(), registered(404)); err != nil {
+	if err := account.Welcome(users, outbox, templates(t))(t.Context(), registered(404)); err != nil {
 		t.Fatalf("Welcome() = %v, want nil for an account that is gone", err)
 	}
 	if sent := outbox.Sent(); len(sent) != 0 {
@@ -77,7 +94,7 @@ func TestWelcomeRetriesOnlyWhatARetryCanFix(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			outbox := &mailtest.Sender{}
 			outbox.FailWith(tt.err)
-			err := account.Welcome(users, outbox)(ctx, registered(created.ID))
+			err := account.Welcome(users, outbox, templates(t))(ctx, registered(created.ID))
 			if err == nil {
 				t.Fatal("Welcome() = nil, want the send's error")
 			}

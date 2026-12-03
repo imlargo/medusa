@@ -233,7 +233,7 @@ flowchart LR
 
 The example app publishes one event, `account.registered`, which the `account.welcome` subscriber reacts to with a welcome email, and schedules one job, `account.purge_sessions`.
 
-**Mail** (`mail`) is sent from those jobs. With `MAIL_URL` the sender is an SMTP server, over STARTTLS or TLS; without it each message is written to the log and nothing is sent. A send that fails is retried by the queue, unless the server refused the message for good (an SMTP 5xx reply), which fails the job at once. A message can be sent twice when a job runs twice.
+**Mail** (`mail`) is sent from those jobs. With `MAIL_URL` the sender is an SMTP server, over STARTTLS or TLS; without it each message is written to the log and nothing is sent. A send that fails is retried by the queue, unless the server refused the message for good (an SMTP 5xx reply), which fails the job at once. A message can be sent twice when a job runs twice. What a message says is a template in `app/internal/mails`: a text file with the subject and the plain body, an optional HTML file, and a layout around both. `mail.LoadTemplates` renders each one with the sample of its declaration when the process starts, so a broken template stops the start and fails a test instead of a send. In development `/dev/mail` shows each message with its sample.
 
 `job.Every` remains for periodic work that belongs to one process (the app has none): no overlap, failures contained, canceled and awaited on shutdown, and run by every replica.
 

@@ -108,7 +108,7 @@ func NewWorker(ctx context.Context, name string) (*App, error) {
 // job, the way registerRoutes installs every route.
 func registerJobs(worker *queue.Worker, jobs *queue.Client, c *Container) {
 	subscribers := events.NewSubscribers(jobs)
-	events.Subscribe(subscribers, account.EventRegistered, account.SubscriberWelcome, account.Welcome(user.NewRepository(c.DB), c.Mail))
+	events.Subscribe(subscribers, account.EventRegistered, account.SubscriberWelcome, account.Welcome(user.NewRepository(c.DB), c.Mail, c.MailTemplates))
 	subscribers.Attach(worker)
 
 	// Daily, at a quiet hour. With CatchUp a deploy at that minute delays the
