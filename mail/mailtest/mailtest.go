@@ -33,7 +33,9 @@ var validator = mail.NewLog(slog.New(slog.DiscardHandler), mail.WithFrom(default
 //
 // A message a real sender would refuse (no recipient, no subject, no body, a
 // malformed address) is refused here too, with the same
-// mail.ErrInvalidMessage, and is not kept.
+// mail.ErrInvalidMessage, and is not kept. One difference: a message
+// without a From is accepted, as it is by a sender built with mail.WithFrom,
+// and kept with its From empty.
 type Sender struct {
 	mu   sync.Mutex
 	sent Messages
@@ -42,16 +44,18 @@ type Sender struct {
 
 var _ mail.Sender = (*Sender)(nil)
 
-// Send keeps msg, or returns the error given to FailWith.
+// Send keeps msg, or returns the error given to FailWith. A message that is
+// not valid is refused first, as a real sender refuses it before it
+// connects.
 func (s *Sender) Send(ctx context.Context, msg mail.Message) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if s.err != nil {
-		return s.err
-	}
 	if err := validator.Send(ctx, msg); err != nil {
 		return err
+	}
+	if s.err != nil {
+		return s.err
 	}
 
 	// The caller may reuse its slices and its map.
@@ -61,9 +65,9 @@ func (s *Sender) Send(ctx context.Context, msg mail.Message) error {
 	return nil
 }
 
-// FailWith makes every Send from now on return err, as a server that is
-// down or refuses the message would, and keep nothing. nil makes it work
-// again.
+// FailWith makes every Send of a valid message from now on return err, as a
+// server that is down or refuses the message would, and keep nothing. nil
+// makes it work again.
 func (s *Sender) FailWith(err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

@@ -100,6 +100,12 @@ func TestSenderFailsWhenToldTo(t *testing.T) {
 		t.Errorf("Sent() = %+v, want nothing while failing", got)
 	}
 
+	// What is wrong with the message comes first, as it does before a real
+	// sender connects.
+	if err := outbox.Send(ctx, mail.Message{Subject: "Welcome", Text: "Hello"}); !errors.Is(err, mail.ErrInvalidMessage) {
+		t.Errorf("Send() of a message without a recipient = %v, want mail.ErrInvalidMessage", err)
+	}
+
 	outbox.FailWith(nil)
 	if err := outbox.Send(ctx, welcome("ada@example.com")); err != nil {
 		t.Errorf("Send() after FailWith(nil) = %v", err)

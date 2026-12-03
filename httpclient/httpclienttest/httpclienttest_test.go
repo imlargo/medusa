@@ -136,6 +136,28 @@ func TestTransportTellsServicesApartByHost(t *testing.T) {
 	}
 }
 
+// A callback or a webhook URL often has no path at all. It is sent as "/".
+func TestTransportMatchesAURLWithoutAPath(t *testing.T) {
+	t.Parallel()
+	hooks := httpclienttest.New(t)
+	hooks.Respond("POST /", httpclienttest.Response{Status: http.StatusAccepted})
+
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "https://hooks.example.test", strings.NewReader(`{"event":"paid"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := httpclient.New(httpclient.WithTransport(hooks)).Do(req)
+	if err != nil {
+		t.Fatalf("Do() = %v", err)
+	}
+	_ = resp.Body.Close()
+
+	requests := hooks.Requests()
+	if resp.StatusCode != http.StatusAccepted || len(requests) != 1 || string(requests[0].Body) != `{"event":"paid"}` {
+		t.Errorf("the answer is %d and the requests %+v, want 202 and the one POST with its body", resp.StatusCode, requests)
+	}
+}
+
 // recorder stands for the test the transport would fail.
 type recorder struct {
 	testing.TB

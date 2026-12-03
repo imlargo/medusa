@@ -30,7 +30,9 @@ import (
 )
 
 // Published returns the events named name that were published and not yet
-// handed to their subscribers, oldest first, with their data decoded into T.
+// handed to their subscribers, in the order a worker would hand them over
+// (the order they were published in, unless one was published with a
+// priority or a delay), with their data decoded into T.
 // It fails the test on data that does not decode into T.
 //
 // Call it with the pool after the code under test returned, or with the
@@ -52,17 +54,19 @@ func Published[T any](t testing.TB, conn postgres.Conn, name string) []events.Ev
 	return published
 }
 
-// Dispatch hands the oldest published event to the subscribers attached to
-// worker, as a running worker would: each of them now has a job of its own,
-// named after the subscriber, for queuetest.RunNext to run. An event nobody
-// subscribes to ends there.
+// Dispatch hands the next published event, whatever its name, to the
+// subscribers attached to worker, as a running worker would: each of them
+// now has a job of its own, named after the subscriber, for
+// queuetest.RunNext to run. An event nobody subscribes to ends there. A
+// test that published two events calls it twice.
 //
 // It fails the test when no published event is waiting, or when handing it
 // over fails.
 func Dispatch(t testing.TB, worker *queue.Worker) {
 	t.Helper()
 
+	// A published event is a job of this kind until it is handed over.
 	if err := queuetest.RunNext(t, worker, wire.DispatchKind); err != nil {
-		t.Fatalf("eventstest: dispatch the next event: %v", err)
+		t.Fatalf("eventstest: hand the next event to its subscribers: %v", err)
 	}
 }

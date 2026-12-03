@@ -22,6 +22,10 @@
 //
 // It is an http.RoundTripper like any other, so it also serves an
 // *http.Client that is not Medusa's.
+//
+// A request nothing was set for fails the test through its testing.TB, so
+// the code under test must have stopped calling by the time the test ends,
+// as with any use of a test's t from another goroutine.
 package httpclienttest
 
 import (
@@ -104,7 +108,10 @@ func New(t testing.TB) *Transport {
 // Respond sets how requests that match pattern are answered. The pattern is
 // one of http.ServeMux: a method and a path, "GET /v1/users/7", with
 // wildcards, "GET /v1/users/{id}", and a host only when the test tells two
-// services apart, "POST api.example.test/v1/charges".
+// services apart, "POST api.example.test/v1/charges". The host is written
+// without a port, which the match ignores, and the path as the request
+// sends it: one the mux would redirect ("/v1//users", or "/v1/users" for
+// the pattern "/v1/users/") matches nothing.
 //
 // The first matching request gets the first response, the next the second,
 // and so on; the last one answers every request after it. Calling Respond
@@ -142,9 +149,6 @@ func (tr *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 			return nil, fmt.Errorf("httpclienttest: read the request body: %w", err)
 		}
 	}
-	if err := req.Context().Err(); err != nil {
-		return nil, err
-	}
 
 	tr.mu.Lock()
 	defer tr.mu.Unlock()
@@ -155,12 +159,19 @@ func (tr *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 		Header: req.Header.Clone(),
 		Body:   body,
 	})
+	if err := req.Context().Err(); err != nil {
+		return nil, err
+	}
 
-	// The mux matches the way a server does, on the Host a client request
-	// only carries in its URL.
+	// The mux matches the way a server does: on the Host, which a client
+	// request only carries in its URL, and on the path a client sends,
+	// which is "/" for a URL that has none.
 	lookup := req.Clone(req.Context())
 	if lookup.Host == "" {
 		lookup.Host = req.URL.Host
+	}
+	if lookup.URL.Path == "" {
+		lookup.URL.Path = "/"
 	}
 	handler, _ := tr.mux.Handler(lookup)
 	matched, ok := handler.(*route)
@@ -199,7 +210,8 @@ func (tr *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 }
 
 // Requests returns the requests received so far, oldest first, including
-// those that got an error or that nothing was set for.
+// those that got an error or that nothing was set for. Each attempt of a
+// request that was retried is one of them.
 func (tr *Transport) Requests() []Request {
 	tr.mu.Lock()
 	defer tr.mu.Unlock()
