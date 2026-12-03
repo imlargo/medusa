@@ -69,6 +69,7 @@ flowchart TD
    - the JWT signer
    - Redis (optional, pinged)
    - the SSE broker, on a Redis stream when Redis is configured
+   - the websocket hub, with a Redis backplane when Redis is configured
    - object storage (optional, bucket checked)
    - Prometheus metrics
    - the rate limiter
@@ -91,7 +92,7 @@ Middleware runs in this order:
 | 3 | `middleware.SecureHeaders` | all | `X-Content-Type-Options: nosniff` and `Content-Security-Policy: frame-ancestors 'none'` |
 | 4 | `middleware.CORS` | all | Configured origins plus the server's own URL |
 | 5 | `middleware.BodyLimit` | all | Bodies over `MAX_REQUEST_BODY_BYTES` fail with 413 |
-| 6 | `middleware.Metrics` | all, when enabled | Count and duration per route template |
+| 6 | `middleware.Metrics` | all but event streams and websockets, when enabled | Count and duration per route template |
 | 7 | `middleware.Recover` | all | A panic is logged with its stack and answered as a `server.internal` problem; the access log and metrics above it record a 500 |
 | 8 | `middleware.Timeout` | all but event streams | The request's context gets a `REQUEST_TIMEOUT` deadline; work past it answers 503 `server.timeout` |
 | 9 | `middleware.RateLimit` | `/v1` | 429 over quota; credential endpoints get a tighter rule |
@@ -258,6 +259,18 @@ Every log line written with a traced context carries `trace_id` and `span_id`, n
 - **Retention.** Events are kept for 5 minutes.
 - **Replicas.** With `REDIS_URL` the events are a Redis stream: one published on a replica reaches the clients of every other, and a client that reconnects to another replica resumes from its cursor. Each replica reads the stream on one connection, whatever the number of clients. Without Redis the events stay in the memory of the process that published them (see Scaling).
 
+## Websockets
+
+`GET /v1/device/socket` is the websocket of a user's device, held by the `ws.Hub` of the replica it connected to (ADR 0013).
+
+- **Authentication.** A ticket in `?ticket=`, from `POST /v1/device/ticket`, checked before the upgrade: a refusal is a problem document like any other. The tickets are of their own purpose, so one for the event stream does not open the socket.
+- **One per user.** The socket's key is the user. A second device closes the first with the status 4000.
+- **Expiry.** A socket is closed with the status 4001 one access-token lifetime after it opened: the ticket carries no expiry, and nothing else would end a socket after a sign-out or a password reset. The device gets a new ticket and connects again.
+- **Commands.** `POST /v1/device/commands` writes `{"id", "command", "args"}` to the socket and waits five seconds for `{"id", "result"}`. The reading loop pairs the two by the id. A device that is not connected answers 422 `ws.not_connected`; one that does not reply, 503 `ws.no_reply`; and when Redis cannot be reached, 503 `ws.unavailable`.
+- **Replicas.** With `REDIS_URL` each replica claims the keys of its sockets in Redis and listens on a channel of its own. A command made on another replica is published to the one that holds the socket, and the reply comes back the same way. A message is written at most once: one sent while its replica dies ends with `ws.no_reply`. Without Redis a replica reaches its own sockets only.
+- **Liveness.** A socket is pinged every 30 seconds and dropped when it does not answer. The claims of a replica that died expire within a minute.
+- **The request's deadline** does not apply: the socket keeps the values of the request's context, the request ID among them, and none of its deadline.
+
 ## Background jobs
 
 Work that outlives a request runs in a second process, the worker (`cmd/worker`), through a job queue kept in Postgres (`postgres/queue`, ADR 0004).
@@ -300,7 +313,7 @@ On SIGTERM, `lifecycle` runs this sequence:
 
 Then, within `SHUTDOWN_TIMEOUT` (10 s by default):
 
-1. **Drain SSE streams.** One third of the budget. Without this step, the HTTP server would wait on streams that never finish.
+1. **Drain SSE streams and websockets**, both at once. One third of the budget. Without this step, the HTTP server would wait on streams that never finish, and websockets would be cut with no close. Each socket is closed with the status 1012, so its device connects again, to a replica that stays; from then on this one answers 503 to a new socket. A device that does not answer the close in that time is cut.
 2. **Stop the servers.** The HTTP server gets the remaining two thirds: in-flight requests finish and new ones are refused. Jobs registered with `lifecycle` are canceled and waited for at the same step.
 3. **Close the container in reverse order:** rate limiter, then the event log, then Redis, then the Postgres pool.
 
@@ -371,4 +384,5 @@ A few pieces of state live inside each process. They are fine for one replica an
 - **Rate limiter counters** are per replica without `REDIS_URL`: N replicas allow N times the configured rate. With it, the replicas report their demand to Redis every second and each hands out its share, so the total holds. Redis is not asked on a request, and when it stops answering each replica limits on its own again.
 - **`job.Every` jobs** run on every replica. Queue jobs do not: they are claimed by one worker.
 - **SSE events** are in memory without `REDIS_URL`: an event published on one replica does not reach a client connected to another. With it they are shared (see Real-time events).
+- **Websockets** are reachable only from their own replica without `REDIS_URL`: a command for a device connected to another replica answers 422 `ws.not_connected`. With it every replica reaches them (see Websockets).
 - **Readiness** checks the database. A database blip therefore takes every replica out of rotation at once.

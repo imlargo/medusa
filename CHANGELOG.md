@@ -4,6 +4,10 @@ All notable changes to the Medusa core (`github.com/imlargo/medusa`). Each batte
 
 ## [Unreleased]
 
+### Fixed
+
+- `middleware.Metrics` skips websocket upgrades, as it already skipped server-sent event streams. A socket that stayed open for hours was recorded as one request of that duration, in the latency of the route that opened it.
+
 ## [0.8.0] - 2026-12-03
 
 ### Added

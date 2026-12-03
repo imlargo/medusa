@@ -28,6 +28,9 @@ Every error the API answers with, as the `code` of its RFC 9457 problem. Generat
 | `auth.key_set_unavailable` | 503 | unavailable | the request could not be authenticated right now, retry later |
 | `auth.malformed_credentials` | 401 | unauthenticated | the authorization header must be 'Bearer &lt;token&gt;' |
 | `auth.missing_credentials` | 401 | unauthenticated | the authorization header is missing |
+| `device.invalid_reply` | 503 | unavailable | the device answered with something that is not a reply |
+| `device.ticket_with_idempotency_key` | 400 | invalid | a ticket cannot be requested with an Idempotency-Key: every request gets a new one |
+| `device.users_only` | 403 | permission_denied | only a signed-in user has a device |
 | `events.publish_failed` | 500 | internal | could not publish the event |
 | `events.ticket_with_idempotency_key` | 400 | invalid | a ticket cannot be requested with an Idempotency-Key: every request gets a new one |
 | `events.users_only` | 403 | permission_denied | only a signed-in user has an event stream |
@@ -57,3 +60,7 @@ Every error the API answers with, as the `code` of its RFC 9457 problem. Generat
 | `session.not_found` | 404 | not_found | session not found |
 | `user.email_taken` | 409 | conflict | a user with this email already exists |
 | `user.not_found` | 404 | not_found | user not found |
+| `ws.draining` | 503 | unavailable | the server is restarting: connect again |
+| `ws.no_reply` | 503 | unavailable | the other end did not answer in time |
+| `ws.not_connected` | 422 | failed_precondition | the other end is not connected |
+| `ws.unavailable` | 503 | unavailable | connections on other servers cannot be reached right now |

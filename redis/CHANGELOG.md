@@ -4,6 +4,10 @@ All notable changes to `github.com/imlargo/medusa/redis`. The format follows [Ke
 
 ## [Unreleased]
 
+### Added
+
+- `Backplane`, from `NewBackplane(client, prefix)`: what the websocket hubs of several replicas share, so that a message for a connection reaches the replica that holds it. It keeps who holds each key (`Claim`, `Renew`, `Release`, `Locate`), as keys that expire, and a pub/sub channel per replica (`Publish`, `Subscribe`). It has the methods of the `ws` battery's `Backplane` and does not import it. It needs Redis 6.2 or later.
+
 ## [0.2.0] - 2026-12-03
 
 ### Added

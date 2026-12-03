@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net/url"
 	"os"
+	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -33,9 +34,11 @@ import (
 	"github.com/imlargo/medusa/redis"
 	"github.com/imlargo/medusa/storage"
 	"github.com/imlargo/medusa/tracing"
+	"github.com/imlargo/medusa/ws"
 
 	"github.com/imlargo/medusa/app/internal/account"
 	"github.com/imlargo/medusa/app/internal/config"
+	"github.com/imlargo/medusa/app/internal/device"
 	"github.com/imlargo/medusa/app/internal/events"
 	"github.com/imlargo/medusa/app/internal/identity"
 	"github.com/imlargo/medusa/app/internal/mails"
@@ -76,6 +79,14 @@ const (
 	// the stream.
 	streamTicketPrefix  = redisKeyPrefix + ":events.tickets"
 	streamTicketPurpose = "events.stream"
+
+	// The same for the tickets that open a device's socket.
+	socketTicketPrefix  = redisKeyPrefix + ":device.tickets"
+	socketTicketPurpose = "device.socket"
+
+	// socketPrefix is where the replicas keep which of them holds each
+	// websocket, and the channels they reach each other on.
+	socketPrefix = redisKeyPrefix + ":sockets"
 
 	// signInPrefix is where the sign-ins at a provider are kept while they
 	// are in progress, and the codes they end with until they are traded.
@@ -130,6 +141,10 @@ type Container struct {
 	// the HTTP server's timeout, which is to say not at all.
 	EventsLifecycle *sse.Lifecycle
 
+	// Sockets holds the websockets open on this replica. Always present:
+	// with Redis the other replicas reach them, without it only this one.
+	Sockets *ws.Hub
+
 	HealthService *health.Service
 
 	Services *Services
@@ -156,6 +171,7 @@ type Handlers struct {
 	Health  *health.Handler
 	Account *account.Handler
 	Events  *events.Handler
+	Device  *device.Handler
 
 	// Providers serves the sign-in at identity providers.
 	Providers *account.ProviderHandler
@@ -305,6 +321,7 @@ func (c *Container) initInfrastructure(ctx context.Context, opts Options) error 
 	c.onClose(eventLog.Close)
 	c.Events = sse.NewBroker("events", eventLog)
 	c.EventsLifecycle = sse.NewLifecycle()
+	c.Sockets = newSocketHub(c.RedisClient, c.Logger, allowedOrigins(c))
 
 	if opts.WithStorage && cfg.Storage.Enabled() {
 		fileStorage, err := storage.NewFileStorage(ctx, cfg.Storage.Provider, cfg.Storage.Config)
@@ -518,6 +535,7 @@ func (c *Container) buildHandlers() *Handlers {
 		Health:  health.NewHandler(c.HealthService),
 		Account: account.NewHandler(c.Services.Account),
 		Events:  events.NewHandler(c.Events, c.EventsLifecycle, c.JWT, c.streamTickets(), c.Config.Auth.TokenExpiration),
+		Device:  device.NewHandler(c.Sockets, c.socketTickets(), c.Config.Auth.TokenExpiration),
 
 		Providers: account.NewProviderHandler(c.Services.Account, c.Providers, c.signInStore(), c.Logger,
 			c.Config.Mail.FrontendURL+signInLandingPath,
@@ -535,11 +553,33 @@ func (c *Container) buildHandlers() *Handlers {
 // than the one that issued the ticket; without it they live in this
 // process, which is right for one replica only.
 func (c *Container) streamTickets() *auth.Tickets {
+	return c.tickets(streamTicketPrefix, streamTicketPurpose)
+}
+
+// socketTickets issues the tickets that open a device's socket, kept as
+// the stream's are. A ticket of one kind does not open the other.
+func (c *Container) socketTickets() *auth.Tickets {
+	return c.tickets(socketTicketPrefix, socketTicketPurpose)
+}
+
+func (c *Container) tickets(prefix, purpose string) *auth.Tickets {
 	var store auth.TicketStore = auth.NewMemoryTicketStore()
 	if c.RedisClient != nil {
-		store = redis.NewOneTime(c.RedisClient, streamTicketPrefix)
+		store = redis.NewOneTime(c.RedisClient, prefix)
 	}
-	return auth.NewTickets(store, streamTicketPurpose, auth.DefaultTicketTTL)
+	return auth.NewTickets(store, purpose, auth.DefaultTicketTTL)
+}
+
+// newSocketHub builds the hub of this replica's websockets. With Redis the
+// replicas share which of them holds each socket; without it the hub
+// reaches its own, which is right for one replica only. The pages that may
+// open a socket are the ones CORS allows to call the API.
+func newSocketHub(client *goredis.Client, logger *slog.Logger, origins []string) *ws.Hub {
+	opts := []ws.Option{ws.WithOrigins(origins...)}
+	if client != nil {
+		opts = append(opts, ws.WithBackplane(redis.NewBackplane(client, socketPrefix)))
+	}
+	return ws.NewHub(logger, opts...)
 }
 
 // servedOverHTTPS reports whether rawURL, already validated by the
@@ -622,6 +662,46 @@ func (c *Container) LeaveRotation(ctx context.Context) error {
 		c.Logger.Info("leaving rotation", slog.Duration("delay", delay))
 	}
 	return c.HealthService.Drain(ctx, delay)
+}
+
+// DrainConnections ends what the HTTP server cannot end by itself, the
+// event streams and the websockets, both within the one drain timeout.
+func (c *Container) DrainConnections(ctx context.Context) error {
+	var streams, sockets error
+
+	var drains sync.WaitGroup
+	drains.Go(func() { streams = c.DrainEventStreams(ctx) })
+	drains.Go(func() { sockets = c.DrainSockets(ctx) })
+	drains.Wait()
+
+	return errors.Join(streams, sockets)
+}
+
+// DrainSockets closes every websocket of this replica with the status that
+// tells its client to connect again, which it then does on a replica that
+// stays. A socket is not a request the HTTP server waits for: without this
+// they would be cut with no close at all when the process exits. A device
+// that is gone without having said so does not answer the close: when the
+// time is up the hub cuts those, which is not a failed shutdown.
+func (c *Container) DrainSockets(ctx context.Context) error {
+	if c.Sockets == nil {
+		return nil
+	}
+
+	// With no socket open the drain still runs: from here on the hub opens
+	// none.
+	timeout := c.Config.Runtime.DrainTimeout()
+	if open := c.Sockets.Len(); open > 0 {
+		c.Logger.Info("draining websockets", slog.Int("open", open), slog.Duration("timeout", timeout))
+	}
+
+	drainCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	if err := c.Sockets.Drain(drainCtx); err != nil {
+		return fmt.Errorf("drain websockets: %w", err)
+	}
+	return nil
 }
 
 // DrainEventStreams ends every open SSE session.

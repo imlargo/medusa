@@ -14,8 +14,10 @@ import (
 	"github.com/imlargo/medusa/auth/password"
 	"github.com/imlargo/medusa/middleware"
 	"github.com/imlargo/medusa/tracing"
+	"github.com/imlargo/medusa/ws"
 
 	"github.com/imlargo/medusa/app/internal/account"
+	"github.com/imlargo/medusa/app/internal/device"
 	"github.com/imlargo/medusa/app/internal/events"
 	"github.com/imlargo/medusa/app/internal/hosturl"
 	"github.com/imlargo/medusa/app/internal/session"
@@ -209,6 +211,7 @@ func registerRoutes(router *gin.Engine, c *Container) *api.API {
 	registerAccountRoutes(groups, c)
 	registerProviderRoutes(groups, c)
 	registerEventRoutes(groups, c)
+	registerDeviceRoutes(groups, c)
 
 	return contract
 }
@@ -400,3 +403,37 @@ func registerEventRoutes(g apiGroups, c *Container) {
 //	    api.Patch(g.protected, "/products/{id}", h.Update, api.Errors(product.ErrNotFound))
 //	    api.Delete(g.protected, "/products/{id}", h.Delete, api.Errors(product.ErrNotFound))
 //	}
+
+func registerDeviceRoutes(g apiGroups, c *Container) {
+	h := c.Handlers.Device
+
+	// The socket is a plain Gin handler: it is upgraded, not answered, and
+	// its only credential is the ticket in its URL, which it checks before
+	// the upgrade. Hence public here, not unauthenticated. Document lists
+	// it.
+	g.public.Router().GET("/device/socket", h.Socket())
+	api.Document(g.public, http.MethodGet, "/device/socket",
+		api.Summary("The socket of the signed-in user's device"),
+		api.Description("A websocket. Open it with a ticket from POST /v1/device/ticket as the ticket query parameter. The API sends commands as JSON text messages, {\"id\", \"command\", \"args\"}, and the device answers each with {\"id\", \"result\"} carrying the same id. A user has one device connected: opening another socket closes the one before with the status 4000, after which that device does not reconnect. A socket is closed with 4001 once it has been open for the lifetime of an access token, and with 1012 or 1013 when its server restarts: in each case the device gets a new ticket and opens it again."),
+		api.Status(http.StatusSwitchingProtocols),
+		api.Errors(medusa.ErrMissingCredentials, auth.ErrInvalidTicket, ws.ErrDraining),
+	)
+
+	api.Post(g.protected, "/device/ticket", h.Ticket,
+		api.Summary("Get a ticket that opens one socket"),
+		api.Description("The ticket works once and for a few seconds. Do not send an Idempotency-Key: every request gets a new ticket."),
+		api.Status(http.StatusCreated),
+		api.Errors(auth.ErrInvalidToken, device.ErrUsersOnly, device.ErrTicketWithIdempotencyKey),
+	)
+
+	api.Get(g.protected, "/device", h.Status,
+		api.Summary("Whether your device is connected"),
+		api.Errors(auth.ErrInvalidToken, ws.ErrUnavailable),
+	)
+
+	api.Post(g.protected, "/device/commands", h.Command,
+		api.Summary("Send a command to your device"),
+		api.Description("Sends the command to the device's socket, on whichever replica holds it, and answers with the device's reply. A device that does not reply within five seconds answers 503, after which the command may still have run."),
+		api.Errors(auth.ErrInvalidToken, ws.ErrNotConnected, ws.ErrNoReply, ws.ErrUnavailable, device.ErrInvalidReply),
+	)
+}

@@ -71,13 +71,16 @@ func NewWithOptions(ctx context.Context, name string, opts Options) (*App, error
 	return &App{
 		App: lifecycle.New(
 			lifecycle.WithName(name),
-			lifecycle.WithServer(server),
+			// The hub of the websockets listens to the other replicas for
+			// as long as the server serves.
+			lifecycle.WithServer(server, container.Sockets),
 			lifecycle.WithLogger(container.Logger),
 			// Both run before the HTTP server stops, in this order: first
 			// the load balancer stops sending requests, then open SSE
-			// streams end on their own instead of holding the shutdown open.
+			// streams end on their own instead of holding the shutdown
+			// open, and websockets are closed with a reason to reconnect.
 			lifecycle.WithOnStop(container.LeaveRotation),
-			lifecycle.WithOnStop(container.DrainEventStreams),
+			lifecycle.WithOnStop(container.DrainConnections),
 		),
 		Container: container,
 	}, nil
