@@ -12,3 +12,4 @@ CREATE TABLE IF NOT EXISTS users (
 
 -- No Down: on a database that adopted this baseline, rolling it back would
 -- drop every account.
+-- a trial edit
