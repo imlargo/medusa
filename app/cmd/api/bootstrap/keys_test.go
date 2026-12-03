@@ -133,9 +133,9 @@ func TestTheConfiguredKeysDecideWhoSignsAndWhoIsAccepted(t *testing.T) {
 	}
 }
 
-// The limiter's key comes from what every replica shares. It must not
-// change when private keys are added next to the secret, or the counters
-// would split between old and new replicas for the whole deploy.
+// The limiter's key comes from what every replica shares. It does not
+// change when private keys are added next to the secret, so the move to key
+// pairs does not split the counters between old and new replicas.
 func TestTheSharedSecretIsStableWhileTheSecretStays(t *testing.T) {
 	t.Parallel()
 	secret, keys := strings.Repeat("s", 32), "pem"

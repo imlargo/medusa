@@ -23,7 +23,7 @@ RFC 8725 and OWASP ASVS 5.0 (V9) ask for algorithms that are pinned, which Medus
 
 **A token is verified with the key its header names, and with nothing else.** The algorithm picks the kind of key (the secret for HS256, a public key for EdDSA) and the ID picks which. The parser only accepts the algorithms of the keys it holds. So `none`, an algorithm of no key, an HS256 token "signed" with a public key and an unknown ID are all refused.
 
-**Public keys are published as a JWKS** by `JWT.JWKS()`, and **`auth.Verifier` verifies with a JWKS it fetches**: another service's, or an identity provider's. It holds no key that signs. It needs the issuer, accepts EdDSA unless told ES256 or RS256, keeps the set for an hour, and fetches again when a token names a key it does not have, at most once a minute, because anyone can send such a token. While it has never fetched a set it answers `ErrKeySetUnavailable`, a 500, and not `auth.invalid_token`: a client told its token is invalid signs the user out.
+**Public keys are published as a JWKS** by `JWT.JWKS()`, and **`auth.Verifier` verifies with a JWKS it fetches**: another service's, or an identity provider's. It holds no key that signs. It needs the issuer, accepts EdDSA unless told ES256 or RS256, keeps the set for an hour, and fetches again when a token names a key it does not have, at most once a minute, because anyone can send such a token. Until it holds a first set it answers `ErrKeySetUnavailable`, a 503, and not `auth.invalid_token`: a client told its token is invalid signs the user out. The fetch belongs to no request: a caller that goes away does not cancel it, and a set with no keys does not replace the one held.
 
 ## Alternatives
 
@@ -31,11 +31,13 @@ RFC 8725 and OWASP ASVS 5.0 (V9) ask for algorithms that are pinned, which Medus
 - **RS256 for signing.** The default of most identity providers, with keys and signatures ten times larger. The verifier reads it, because that is what the providers publish; Medusa does not sign with it.
 - **A key ID chosen by the application** (`kid: "2026-12"`). Readable, and one more value to configure, to keep unique and to keep the same on every replica.
 - **A separate option for the old secret** (`WithLegacySecret`). It expresses the last two steps of the move and not the first one, where the secret still signs and the key is only accepted.
-- **A `Verifier` on the core's `httpclient`.** It would raise the core version `auth` requires for one call. The verifier takes a `Doer`, which `*http.Client` and `*httpclient.Client` both are.
+- **A `Verifier` on the core's `httpclient`.** It would raise the core version `auth` requires for one call. The verifier takes an `auth.HTTPClient`, which `*http.Client` and `*httpclient.Client` both are.
+- **A public key as a `SigningKey`**, so that a service could verify EdDSA and HS256 with one `JWT` and no fetch. It would make "the first key signs" false for some lists. A service that has to accept both for a while tries a `Verifier` and then the secret, in an `AuthenticatorFunc`.
 
 ## Consequences
 
 - An application that calls `NewJWT` changes nothing. The changelog of `auth` says how to move to key pairs.
 - The private keys are configuration, as PEM. The application reads them from its secret store; Medusa does not generate or store keys.
 - A verifier trusts a removed key for as long as it keeps the set: up to an hour, and longer while the issuer cannot be reached. Revoking one token is still the job of a short expiry and of refresh tokens (ADR 0005).
-- OIDC sign-in (8.8) verifies ID tokens with the same `Verifier`.
+- The example app derives its rate limiter's cluster key from the keys every replica shares. With key pairs alone that value changes at each step of a rotation, so for the length of a deploy old and new replicas count separately.
+- Whether OIDC sign-in (8.8) verifies ID tokens with this `Verifier` or with go-oidc is decided there. It would need the nonce and claims such as `email`, which can be added without a break.

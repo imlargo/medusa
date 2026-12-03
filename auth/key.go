@@ -42,6 +42,7 @@ const (
 	uncompressedPoint  = 0x04
 
 	pemTypePrivate = "PRIVATE KEY"
+	pemBegin       = "-----BEGIN "
 )
 
 // jwksCacheControl is how long a client may keep the key set without asking
@@ -138,6 +139,12 @@ func ParseKeys(pemData string) ([]SigningKey, error) {
 	}
 	if len(keys) == 0 {
 		return nil, errors.New("jwt: no PEM block with a private key was found")
+	}
+	// pem.Decode passes over a block it cannot read, a truncated or badly
+	// escaped one, and goes on to the next. Dropping it in silence would
+	// let the second key sign in place of the first.
+	if blocks := strings.Count(pemData, pemBegin); blocks != len(keys) {
+		return nil, fmt.Errorf("jwt: %d of the %d PEM blocks could not be read", blocks-len(keys), blocks)
 	}
 	return keys, nil
 }

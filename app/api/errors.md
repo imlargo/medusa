@@ -12,6 +12,7 @@ Every error the API answers with, as the `code` of its RFC 9457 problem. Generat
 | `auth.invalid_refresh_token` | 401 | unauthenticated | invalid or expired refresh token |
 | `auth.invalid_ticket` | 401 | unauthenticated | invalid, expired or already used ticket |
 | `auth.invalid_token` | 401 | unauthenticated | invalid or expired token |
+| `auth.key_set_unavailable` | 503 | unavailable | the request could not be authenticated right now, retry later |
 | `auth.malformed_credentials` | 401 | unauthenticated | the authorization header must be 'Bearer &lt;token&gt;' |
 | `auth.missing_credentials` | 401 | unauthenticated | the authorization header is missing |
 | `events.publish_failed` | 500 | internal | could not publish the event |

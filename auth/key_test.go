@@ -327,6 +327,9 @@ func TestParseKeysRefusesWhatIsNotAnEd25519PrivateKey(t *testing.T) {
 			Type: "PRIVATE KEY", Bytes: []byte("not DER"),
 		})),
 		"a good key followed by a bad one": pemOf(t, private) + string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: []byte("x")})),
+		// A block cut short is passed over by the PEM decoder: the key
+		// after it must not sign in its place.
+		"a block cut short before a good key": strings.Replace(pemOf(t, private), "-----END PRIVATE KEY-----\n", "", 1) + pemOf(t, newPrivateKey(t)),
 	}
 	for name, input := range tests {
 		t.Run(name, func(t *testing.T) {

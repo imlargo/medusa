@@ -3,6 +3,7 @@ package auth
 import (
 	"crypto/ed25519"
 	"crypto/rand"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
@@ -17,6 +18,7 @@ type rotatingIssuer struct {
 	server  *httptest.Server
 	fetches atomic.Int64
 	down    atomic.Bool
+	empty   atomic.Bool
 	tokens  atomic.Pointer[JWT[string]]
 }
 
@@ -30,6 +32,10 @@ func newRotatingIssuer(t *testing.T, keys ...SigningKey) *rotatingIssuer {
 		i.fetches.Add(1)
 		if i.down.Load() {
 			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		if i.empty.Load() {
+			_, _ = w.Write([]byte(`{"keys":[]}`))
 			return
 		}
 		i.tokens.Load().JWKS().ServeHTTP(w, r)
@@ -163,5 +169,55 @@ func TestTheKeySetIsFetchedAgainWhenItIsOld(t *testing.T) {
 	}
 	if _, err := verifier.Parse(ctx, issuer.sign()); err != nil {
 		t.Errorf("Parse() of a token of the key that replaced it = %v, want it accepted", err)
+	}
+}
+
+// A proxy or an error page that answers 200 with no keys must not take the
+// keys the verifier holds: every token would be refused until the next
+// fetch.
+func TestAnAnswerWithNoKeysKeepsTheKeysHeld(t *testing.T) {
+	t.Parallel()
+	issuer := newRotatingIssuer(t, newTestKey(t))
+	verifier, clock := newTestVerifier(t, issuer)
+	ctx := t.Context()
+
+	token := issuer.sign()
+	if _, err := verifier.Parse(ctx, token); err != nil {
+		t.Fatalf("Parse() = %v", err)
+	}
+
+	issuer.empty.Store(true)
+	clock.at = clock.at.Add(DefaultKeySetTTL)
+	for range 3 {
+		if _, err := verifier.Parse(ctx, token); err != nil {
+			t.Fatalf("Parse() after an answer with no keys = %v, want the key held to be used", err)
+		}
+	}
+	if got := issuer.fetches.Load(); got != 2 {
+		t.Errorf("the key set was fetched %d times, want 2", got)
+	}
+}
+
+// The issuer was down when the first token came. Once it is back, the next
+// fetch the interval allows brings the keys, and the tokens are accepted.
+func TestTheKeysArriveOnceTheIssuerIsBack(t *testing.T) {
+	t.Parallel()
+	issuer := newRotatingIssuer(t, newTestKey(t))
+	issuer.down.Store(true)
+	verifier, clock := newTestVerifier(t, issuer)
+	ctx := t.Context()
+
+	token := issuer.sign()
+	if _, err := verifier.Parse(ctx, token); !errors.Is(err, ErrKeySetUnavailable) {
+		t.Fatalf("Parse() with the issuer down = %v, want ErrKeySetUnavailable", err)
+	}
+
+	issuer.down.Store(false)
+	if _, err := verifier.Parse(ctx, token); !errors.Is(err, ErrKeySetUnavailable) {
+		t.Errorf("Parse() inside the interval = %v, want ErrKeySetUnavailable: no fetch was allowed yet", err)
+	}
+	clock.at = clock.at.Add(DefaultKeySetRefetchInterval)
+	if _, err := verifier.Parse(ctx, token); err != nil {
+		t.Errorf("Parse() once the issuer is back = %v, want the token accepted", err)
 	}
 }

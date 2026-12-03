@@ -76,6 +76,14 @@ func WithScopes(scopes ...string) SignOption {
 	return func(c *tokenClaims) { c.Scope = strings.Join(scopes, " ") }
 }
 
+// ForAudience names who the token is for, in its "aud" claim: the services
+// that accept it. A [Verifier] built with [WithAudience] refuses a token
+// that does not name it, so a token signed for one service cannot be
+// replayed to another.
+func ForAudience(audiences ...string) SignOption {
+	return func(c *tokenClaims) { c.Audience = audiences }
+}
+
 // WithTenant binds the token to one tenant.
 func WithTenant(tenant string) SignOption {
 	return func(c *tokenClaims) { c.Tenant = tenant }

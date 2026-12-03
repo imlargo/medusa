@@ -20,6 +20,7 @@ import (
 
 	"github.com/golang-jwt/jwt/v5"
 
+	"github.com/imlargo/medusa/apperr"
 	"github.com/imlargo/medusa/auth"
 )
 
@@ -305,43 +306,120 @@ func TestAVerifierReadsTheKeysOfOtherAlgorithms(t *testing.T) {
 }
 
 // While no key set could be fetched the verifier cannot tell a valid token
-// from a forged one, and says that instead of blaming the token.
+// from a forged one, and says that instead of blaming the token: on the
+// request that tried to fetch and on every one after it.
 func TestAVerifierWithoutAKeySetSaysSo(t *testing.T) {
 	t.Parallel()
 	signer := issuer(t, auth.Ed25519Key(newPrivateKey(t)))
 	token := signed(t, signer)
 
-	down := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusServiceUnavailable) })
 	tests := map[string]http.Handler{
-		"the issuer is down": down,
+		"the issuer is down": http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusServiceUnavailable) }),
 		"the answer is not a key set": http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			_, _ = w.Write([]byte("<html>maintenance</html>"))
+		}),
+		"the answer has no keys": http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(`{"keys":[]}`))
 		}),
 	}
 	for name, handler := range tests {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			server := newKeyServer(t, handler)
-			verifier, err := auth.NewVerifier[string](server.URL, testIssuer, auth.WithKeySetRefetchInterval(time.Nanosecond))
+			verifier, err := auth.NewVerifier[string](server.URL, testIssuer)
 			if err != nil {
 				t.Fatal(err)
 			}
 
-			if _, err := verifier.Parse(t.Context(), token); !errors.Is(err, auth.ErrKeySetUnavailable) {
-				t.Fatalf("Parse() = %v, want ErrKeySetUnavailable", err)
+			// The second and third do not fetch: the interval has not
+			// passed. They are told the same.
+			for attempt := range 3 {
+				if _, err := verifier.Parse(t.Context(), token); !errors.Is(err, auth.ErrKeySetUnavailable) {
+					t.Fatalf("Parse() number %d = %v, want ErrKeySetUnavailable", attempt+1, err)
+				}
 			}
-			req := httptest.NewRequest(http.MethodGet, "/", nil)
-			req.Header.Set("Authorization", "Bearer "+token)
-			if _, err := verifier.Authenticate(req); !errors.Is(err, auth.ErrKeySetUnavailable) || errors.Is(err, auth.ErrInvalidToken) {
-				t.Errorf("Authenticate() = %v, want ErrKeySetUnavailable and not an invalid token", err)
+			if got := server.hits.Load(); got != 1 {
+				t.Errorf("the key set was asked for %d times, want once per interval", got)
 			}
 
-			// The issuer comes back, and so do the tokens.
-			server.serve(signer.JWKS())
-			if _, err := verifier.Parse(t.Context(), token); err != nil {
-				t.Errorf("Parse() once the issuer is back = %v, want the token accepted", err)
+			req := httptest.NewRequest(http.MethodGet, "/", nil)
+			req.Header.Set("Authorization", "Bearer "+token)
+			_, err = verifier.Authenticate(req)
+			if !errors.Is(err, auth.ErrKeySetUnavailable) || errors.Is(err, auth.ErrInvalidToken) {
+				t.Errorf("Authenticate() = %v, want ErrKeySetUnavailable and not an invalid token", err)
+			}
+			// It answers 503: the client tries again and keeps its session.
+			if declared := apperr.From(err); declared.Kind() != apperr.KindUnavailable {
+				t.Errorf("Authenticate() = a %s error, want unavailable", declared.Kind())
 			}
 		})
+	}
+}
+
+// A token is for the services its issuer names. One signed for another
+// service is refused by a verifier that says who it is.
+func TestATokenSignedForAnotherAudienceIsRefused(t *testing.T) {
+	t.Parallel()
+	signer := issuer(t, auth.Ed25519Key(newPrivateKey(t)))
+	server := newKeyServer(t, signer.JWKS())
+	orders, err := auth.NewVerifier[string](server.URL, testIssuer, auth.WithAudience("orders-api"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := orders.Parse(t.Context(), signed(t, signer, auth.ForAudience("orders-api", "billing-api"))); err != nil {
+		t.Errorf("Parse() of a token for this service = %v, want it accepted", err)
+	}
+	if _, err := orders.Parse(t.Context(), signed(t, signer, auth.ForAudience("billing-api"))); err == nil {
+		t.Error("Parse() of a token for another service = nil, want an error")
+	}
+	if _, err := orders.Parse(t.Context(), signed(t, signer)); err == nil {
+		t.Error("Parse() of a token for nobody in particular = nil, want an error")
+	}
+	// The signer itself reads its own tokens whoever they are for.
+	if _, err := signer.Parse(signed(t, signer, auth.ForAudience("orders-api"))); err != nil {
+		t.Errorf("the signer refuses its own token with an audience: %v", err)
+	}
+}
+
+// The issuer and the verifier run on two machines whose clocks differ. A
+// token used the moment it was signed is not yet valid by a clock that is
+// a little behind.
+func TestAVerifierAllowsForClockSkew(t *testing.T) {
+	t.Parallel()
+	private := newPrivateKey(t)
+	key := auth.Ed25519Key(private)
+	server := newKeyServer(t, issuer(t, key).JWKS())
+
+	// Signed by a clock ten seconds ahead of this one.
+	ahead := time.Now().Add(10 * time.Second)
+	token := jwt.NewWithClaims(jwt.SigningMethodEdDSA, jwt.RegisteredClaims{
+		Subject:   "user-1",
+		Issuer:    testIssuer,
+		IssuedAt:  jwt.NewNumericDate(ahead),
+		NotBefore: jwt.NewNumericDate(ahead),
+		ExpiresAt: jwt.NewNumericDate(ahead.Add(time.Hour)),
+	})
+	token.Header["kid"] = key.ID()
+	fromTheFuture, err := token.SignedString(private)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tolerant, err := auth.NewVerifier[string](server.URL, testIssuer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tolerant.Parse(t.Context(), fromTheFuture); err != nil {
+		t.Errorf("Parse() of a token signed ten seconds ahead = %v, want it accepted by default", err)
+	}
+
+	strict, err := auth.NewVerifier[string](server.URL, testIssuer, auth.WithClockSkew(0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := strict.Parse(t.Context(), fromTheFuture); err == nil {
+		t.Error("Parse() with no skew allowed = nil, want the token refused")
 	}
 }
 
@@ -380,22 +458,51 @@ func TestRequestsShareOneFetchOfTheKeySet(t *testing.T) {
 	}
 }
 
-// A caller that gives up stops waiting for the key set.
-func TestParseStopsWaitingWhenItsContextEnds(t *testing.T) {
+// A caller that gives up stops waiting for the key set, and the fetch goes
+// on for the others: the set is not the caller's, and a client that hangs
+// up must not be able to keep the keys from arriving.
+func TestACallerThatLeavesDoesNotTakeTheFetchWithIt(t *testing.T) {
 	t.Parallel()
 	signer := issuer(t, auth.Ed25519Key(newPrivateKey(t)))
-	block := make(chan struct{})
-	server := newKeyServer(t, http.HandlerFunc(func(http.ResponseWriter, *http.Request) { <-block }))
-	t.Cleanup(func() { close(block) })
-
+	asked, release := make(chan struct{}, 1), make(chan struct{})
+	server := newKeyServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked <- struct{}{}
+		<-release
+		signer.JWKS().ServeHTTP(w, r)
+	}))
 	verifier, err := auth.NewVerifier[string](server.URL, testIssuer)
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	token := signed(t, signer)
+
+	// The first caller starts the fetch and then goes away.
+	fetcherCtx, leave := context.WithCancel(t.Context())
+	fetched := make(chan error, 1)
+	go func() {
+		_, err := verifier.Parse(fetcherCtx, token)
+		fetched <- err
+	}()
+	<-asked
+	leave()
+
+	// A second caller waits behind it, for as long as it is willing to.
+	waiterCtx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
 	defer cancel()
-	if _, err := verifier.Parse(ctx, signed(t, signer)); !errors.Is(err, auth.ErrKeySetUnavailable) {
-		t.Errorf("Parse() with a context that ended = %v, want ErrKeySetUnavailable", err)
+	if _, err := verifier.Parse(waiterCtx, token); !errors.Is(err, auth.ErrKeySetUnavailable) {
+		t.Errorf("Parse() by a caller that stopped waiting = %v, want ErrKeySetUnavailable", err)
+	}
+
+	// The issuer answers: the fetch the first caller left behind finished.
+	close(release)
+	if err := <-fetched; err != nil {
+		t.Errorf("Parse() by the caller that fetched = %v, want the token accepted: its fetch was not canceled", err)
+	}
+	if _, err := verifier.Parse(t.Context(), token); err != nil {
+		t.Errorf("Parse() after the fetch = %v, want the token accepted", err)
+	}
+	if got := server.hits.Load(); got != 1 {
+		t.Errorf("the key set was fetched %d times, want once", got)
 	}
 }
 
@@ -424,6 +531,10 @@ func TestNewVerifierRefusesWhatItCannotUse(t *testing.T) {
 		},
 		"a TTL of zero": func() error {
 			_, err := auth.NewVerifier[string](keys, testIssuer, auth.WithKeySetTTL(0))
+			return err
+		},
+		"a negative clock skew": func() error {
+			_, err := auth.NewVerifier[string](keys, testIssuer, auth.WithClockSkew(-time.Second))
 			return err
 		},
 	}
