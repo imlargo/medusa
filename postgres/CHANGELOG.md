@@ -4,6 +4,8 @@ All notable changes to `github.com/imlargo/medusa/postgres`. The format follows 
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-03
+
 ### Added
 
 - `postgres/onetime`: values that are read once, in a table every replica sees. `onetime.Install(ctx, conn)` creates it, in the migration step; `onetime.New(conn, prefix)` has `Put(ctx, key, value, ttl)` and `Take(ctx, key)`, the methods of the `auth` battery's `TicketStore` and the same as `redis.OneTime`, so `auth.NewTickets` works across replicas without Redis. A key is kept as its SHA-256, since it is often the ticket itself. `onetime.Purge(ctx, conn)` deletes the values nobody took in time: run it from a periodic job, every few minutes when a public route puts values.
@@ -129,7 +131,8 @@ All notable changes to `github.com/imlargo/medusa/postgres`. The format follows 
 - `Conn`, `IsNoRows`, `IsUniqueViolation`.
 - `pgtest.New`: a fresh database per test, cloned from a template migrated once.
 
-[Unreleased]: https://github.com/imlargo/medusa/compare/postgres/v0.9.0...HEAD
+[Unreleased]: https://github.com/imlargo/medusa/compare/postgres/v0.10.0...HEAD
+[0.10.0]: https://github.com/imlargo/medusa/releases/tag/postgres/v0.10.0
 [0.9.0]: https://github.com/imlargo/medusa/releases/tag/postgres/v0.9.0
 [0.8.0]: https://github.com/imlargo/medusa/releases/tag/postgres/v0.8.0
 [0.7.0]: https://github.com/imlargo/medusa/releases/tag/postgres/v0.7.0
