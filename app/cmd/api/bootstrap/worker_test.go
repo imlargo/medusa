@@ -151,10 +151,10 @@ func TestAForgottenPasswordIsResetByMail(t *testing.T) {
 		t.Fatalf("ResetPassword() = %v", err)
 	}
 
-	if _, err := service.Login(ctx, "ada@example.com", "correct horse"); !errors.Is(err, account.ErrInvalidCredentials) {
+	if _, err := service.Login(ctx, "ada@example.com", "correct horse", ""); !errors.Is(err, account.ErrInvalidCredentials) {
 		t.Errorf("Login() with the old password = %v, want ErrInvalidCredentials", err)
 	}
-	if _, err := service.Login(ctx, "ada@example.com", "a brand new passphrase"); err != nil {
+	if _, err := service.Login(ctx, "ada@example.com", "a brand new passphrase", ""); err != nil {
 		t.Errorf("Login() with the new password = %v", err)
 	}
 	// The session from before the reset is over.

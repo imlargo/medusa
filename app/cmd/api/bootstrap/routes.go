@@ -243,6 +243,7 @@ func registerAccountRoutes(g apiGroups, c *Container) {
 	)
 	api.Post(g.public, "/auth/login", h.Login,
 		api.Summary("Sign in"),
+		api.Description("Signs in with an email and a password. After several failed sign-ins in a row an account waits before the next one, and a sign-in made during the wait is answered like a wrong password. Send the device_token of the device's last session for the account: a sign-in with it waits only for the failures of this device, not for those of anyone else who tries the account."),
 		api.Errors(account.ErrInvalidCredentials),
 	)
 	// Public on purpose: the refresh token is the credential of both.

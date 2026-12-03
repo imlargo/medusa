@@ -15,6 +15,7 @@ An API built on Medusa exports Prometheus metrics for its requests, and its work
 |---|---|---|
 | `http_requests_total` | `method`, `path`, `status` | The API, `middleware.Metrics` |
 | `http_request_duration_seconds` | `method`, `path`, `status` | The API |
+| `account_sign_ins_total` | `result` (`accepted`, `refused`, `slowed`, `failed`), `client` (`known`, `unknown`) | The example app, per password sign-in |
 | `jobs_runs_total` | `queue`, `kind`, `outcome` (`succeeded`, `failed`) | The worker, per run |
 | `jobs_run_duration_seconds`, `jobs_wait_seconds` | `queue`, `kind` | The worker, per run |
 | `jobs_ready`, `jobs_scheduled`, `jobs_running`, `jobs_failed`, `jobs_oldest_ready_seconds` | `queue` | The worker, read from the table at each scrape |

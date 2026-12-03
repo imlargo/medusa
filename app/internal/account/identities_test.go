@@ -56,7 +56,7 @@ func TestAProviderAccountNobodyKnowsBecomesANewVerifiedAccount(t *testing.T) {
 
 	// It has no password: none signs in, the empty one included.
 	for _, guess := range []string{"", "correct horse"} {
-		if _, err := svc.Login(ctx, "grace@example.com", guess); !errors.Is(err, account.ErrInvalidCredentials) {
+		if _, err := svc.Login(ctx, "grace@example.com", guess, ""); !errors.Is(err, account.ErrInvalidCredentials) {
 			t.Errorf("Login() with %q of an account that has no password = %v, want ErrInvalidCredentials", guess, err)
 		}
 	}
@@ -93,7 +93,7 @@ func TestAProviderAccountSignsInToTheAccountOfItsEmailOnlyWhenBothAreVerified(t 
 	signedIn, err := svc.SignInWith(ctx, atGoogle("g-ada", "ADA@example.com", true))
 	wantUser(t, signedIn, err, ada.User.ID, "SignInWith() with both addresses verified")
 	// Linked from then on: no second account, and the password still works.
-	if _, err := svc.Login(ctx, "ada@example.com", "correct horse"); err != nil {
+	if _, err := svc.Login(ctx, "ada@example.com", "correct horse", ""); err != nil {
 		t.Errorf("Login() with the password after a provider was linked = %v", err)
 	}
 	if published := eventstest.Published[account.Registered](t, pool, account.EventRegistered); len(published) != 1 {

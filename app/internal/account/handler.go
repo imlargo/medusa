@@ -11,8 +11,7 @@ import (
 	"github.com/imlargo/medusa/app/internal/user"
 )
 
-// Credentials are an email and a password, as login and registration take
-// them.
+// Credentials are an email and a password, as registration takes them.
 type Credentials struct {
 	Email    string `json:"email" format:"email" doc:"The account's email, in any letter case"`
 	Password string `json:"password" minLength:"1" doc:"The account's password"`
@@ -20,7 +19,11 @@ type Credentials struct {
 
 // LoginInput is the input of a password login.
 type LoginInput struct {
-	Body Credentials
+	Body struct {
+		Email       string `json:"email" format:"email" doc:"The account's email, in any letter case"`
+		Password    string `json:"password" minLength:"1" doc:"The account's password"`
+		DeviceToken string `json:"device_token,omitempty" maxLength:"128" doc:"The device_token of the last session this device got for the account, if it kept one. Right after a password reset, the token of the reset link."`
+	}
 }
 
 // RegisterInput is the input of a registration.
@@ -96,7 +99,7 @@ func NewHandler(service *Service) *Handler {
 
 // Login exchanges credentials for a session.
 func (h *Handler) Login(ctx context.Context, in *LoginInput) (*Session, error) {
-	return h.service.Login(fromClient(ctx), in.Body.Email, in.Body.Password)
+	return h.service.Login(fromClient(ctx), in.Body.Email, in.Body.Password, in.Body.DeviceToken)
 }
 
 // Register creates an account and signs it in.
