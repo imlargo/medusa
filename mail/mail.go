@@ -22,6 +22,8 @@
 // A job can run twice, so a message can be sent twice: when the server accepts
 // it and the worker dies before the job is recorded as done.
 //
+// What a message says can be a template: see [Template] and [LoadTemplates].
+//
 // In tests, package mailtest is a Sender that keeps the messages.
 package mail
 

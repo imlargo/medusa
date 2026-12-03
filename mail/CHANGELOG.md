@@ -6,6 +6,11 @@ All notable changes to `github.com/imlargo/medusa/mail`. The format follows [Kee
 
 ### Added
 
+- Templates. `Template[T]{Name, Sample}` declares a message and the type of its data, and `Render(set, data)` returns a `Message` with its subject, text and HTML. `LoadTemplates(fsys, declared, opts...)` reads them from an `fs.FS`: `name.txt` defines the subject (`{{define "subject"}}`) and holds the text body, `name.html` is optional and holds the HTML body, `layout.txt` and `layout.html` wrap every body, and a file that starts with `_` is a piece any template can use. HTML is `html/template`, text and the subject are `text/template`. Loading renders every template with its sample and returns an error for a file that does not parse, a field or a key the sample does not have, a message with no text or no subject, a subject that is empty or has a line break, and a file no declaration names. `Declaration` is a `Template` of any type, `WithFuncs` adds functions to every template, and `Templates.Names()` lists them.
+- `Templates.Preview()`: an `http.Handler` for development that lists the templates and shows each one rendered with its sample, the HTML in a sandboxed frame.
+
+### Added
+
 - `mailtest.Sender`: a `Sender` for tests whose zero value keeps every message. `Sent()` returns them, narrowed with `To(address)` (To, Cc or Bcc, ignoring display name and case) and `Subject(subject)`. It refuses what a real sender refuses, with `ErrInvalidMessage`, and `FailWith(err)` makes every send fail.
 
 ## [0.1.0] - 2026-11-30

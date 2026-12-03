@@ -190,7 +190,7 @@ The auth flow a SaaS needs before real users, and the rest of 2.3. Needs D11 and
 
 | ID | Item | Size | Priority | Depends on | Issue |
 |---|---|---|---|---|---|
-| 8.1 | **Mail templates**: HTML and text with a layout, checked at load, previewed in development | M | P1 | D16 | #97 |
+| 8.1 | **Mail templates**: HTML and text with a layout, checked at load, previewed in development. Done, unreleased: `mail.Template[T]`, `LoadTemplates`, `Templates.Preview`, and the app's `internal/mails` | M | P1 | D16 | #97 |
 | 8.2 | **Asymmetric keys, `kid` and JWKS** (`auth/token` of 2.3); HS256 stays an option | M | P1 | D11 | #98 |
 | 8.3 | **Password reset**: hashed single-use token, every session revoked on use, the same answer whether the email exists or not | M | P0 | 8.1 | #99 |
 | 8.4 | **Email verification**, and routes that can require it | M | P0 | 8.1 | #100 |

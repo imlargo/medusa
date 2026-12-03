@@ -72,6 +72,9 @@ func newRouterAndContract(c *Container) (*gin.Engine, *api.API) {
 	return router, registerRoutes(router, c)
 }
 
+// mailPreviewPath is where the mail templates are previewed in development.
+const mailPreviewPath = "/dev/mail"
+
 // ginMode maps the deployment environment onto Gin's own mode. Release mode
 // disables Gin's debug output and startup warnings.
 func ginMode(c *Container) string {
@@ -125,6 +128,13 @@ func registerRoutes(router *gin.Engine, c *Container) *api.API {
 	// orchestrators keep getting an answer even while the app sheds load.
 	router.GET("/health", c.Handlers.Health.Live)
 	router.GET("/ready", c.Handlers.Health.Ready)
+
+	// Every mail the app sends, rendered with its sample. It shows no data
+	// of anyone, and is still for whoever writes the templates: development
+	// only.
+	if c.Config.Environment.IsDevelopment() && c.MailTemplates != nil {
+		router.GET(mailPreviewPath, gin.WrapH(c.MailTemplates.Preview()))
+	}
 
 	v1 := router.Group("/v1")
 
