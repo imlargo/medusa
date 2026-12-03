@@ -196,10 +196,13 @@ func (h *Handler) authenticate(r *http.Request) (userID int64, deadline time.Tim
 		return 0, time.Time{}, err
 	}
 
+	// A ticket issued to something that is not one of this app's users.
+	if principal.Kind != auth.KindUser {
+		return 0, time.Time{}, auth.ErrInvalidTicket.WithCause(fmt.Errorf("the ticket belongs to a %s, not a user", principal.Kind))
+	}
 	userID, err = strconv.ParseInt(principal.Subject, 10, 64)
-	if err != nil || principal.Kind != auth.KindUser {
-		// A ticket issued to something that is not one of this app's users.
-		return 0, time.Time{}, auth.ErrInvalidTicket.WithCause(fmt.Errorf("the ticket of %s %q is not a user's: %w", principal.Kind, principal.Subject, err))
+	if err != nil {
+		return 0, time.Time{}, auth.ErrInvalidTicket.WithCause(fmt.Errorf("the ticket's subject %q is not a user ID: %w", principal.Subject, err))
 	}
 	return userID, time.Now().Add(h.ticketSession), nil
 }
