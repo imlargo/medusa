@@ -4,6 +4,27 @@ All notable changes to `github.com/imlargo/medusa/auth`. The format follows [Kee
 
 ## [Unreleased]
 
+### Added
+
+- Key pairs. `NewJWTWithKeys[S](keys, opts...)` returns a `JWT` that holds several `SigningKey` values: the first signs and every one verifies. `Ed25519Key(private)` is a key pair: its tokens are EdDSA and carry the key's ID in `kid`, the RFC 7638 thumbprint of the public key (`SigningKey.ID()`). `ParseKeys(pem)` reads Ed25519 private keys from PKCS #8 PEM blocks, in order (`openssl genpkey -algorithm ed25519`). To rotate, one deploy per step: add the new key last, move it first, remove the old one after its last token expired.
+- `JWT.JWKS()`: an `http.Handler` that serves the public keys as a JSON Web Key Set, for `/.well-known/jwks.json`, cacheable for five minutes. A secret is never in it.
+- `Verifier[S]`, from `NewVerifier[S](jwksURL, issuer, opts...)`: validates the tokens someone else signs (another service, an identity provider) with the keys they publish, and is an `Authenticator`. `Parse(ctx, token)` requires the issuer, an expiry, a `kid` of the set and an allowed algorithm: `EdDSA` by default, `ES256` and `RS256` (2048 bits or more) with `WithAlgorithms`. `WithAudience` requires the `aud` claim. The key set is fetched at the first token, kept for `DefaultKeySetTTL` (`WithKeySetTTL`), and fetched again for a `kid` it does not have at most once per `DefaultKeySetRefetchInterval` (`WithKeySetRefetchInterval`). `WithKeySetClient` takes any `Doer`, such as the core's `*httpclient.Client`. While no key set could be fetched, tokens fail with `ErrKeySetUnavailable`, which answers 500, and not with `ErrInvalidToken`.
+- `SecretKey(secret)`: the shared secret of `NewJWT` as a `SigningKey`, for the move below.
+
+### Changed
+
+- `NewJWT(secret)` is now `NewJWTWithKeys` with one `SecretKey`. Its tokens are the same HS256 tokens, with no `kid`, and it accepts the same ones.
+
+### Moving from a secret to key pairs
+
+Nothing has to change: `NewJWT` stays. To stop sharing a secret with the services that verify tokens, and to be able to rotate:
+
+1. Generate a key (`openssl genpkey -algorithm ed25519`) and deploy `NewJWTWithKeys[S]([]auth.SigningKey{auth.SecretKey(secret), key})`. Tokens are still HS256; every replica now also accepts the key's.
+2. Deploy with the key first: `{key, auth.SecretKey(secret)}`. Tokens are EdDSA, and the HS256 ones still in use are accepted.
+3. Once the last HS256 token has expired, deploy `{key}` and delete the secret.
+
+A service that verified with the secret moves to `NewVerifier` on the issuer's `JWKS()` URL between steps 1 and 2. Steps 1 and 2 can be one deploy when clients can take a 401 and refresh: during it, a replica still on the old version refuses the tokens the new ones sign.
+
 ## [0.5.0] - 2026-12-03
 
 ### Added

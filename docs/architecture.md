@@ -173,6 +173,9 @@ Signing in returns two tokens with different jobs.
 | Where it is checked | By its signature, with no lookup | In the `refresh_tokens` table, by its hash |
 | Used for | Every request to a protected route | `POST /v1/auth/refresh` and `/v1/auth/logout` only |
 
+- **The access token is signed** with the first key of `JWT_PRIVATE_KEYS` (Ed25519, EdDSA) and names it in its `kid` header, or with `JWT_SECRET` (HS256) when no key is configured. A token is verified with the key it names and with no other: `none`, another algorithm and an unknown key are refused (ADR 0011).
+- **The public keys are served** at `/.well-known/jwks.json`. A service that needs to know who calls it verifies the tokens with `auth.NewVerifier` on that URL and never holds a key that signs.
+- **A key is replaced in three deploys**, each changing only `JWT_PRIVATE_KEYS`: the new key added last, so every replica accepts it; moved first, so it signs; the old one removed once its last token has expired (`JWT_TOKEN_EXPIRATION`). Leaving `JWT_SECRET` is the same: set `JWT_PRIVATE_KEYS` next to it, then remove it. During the deploy that adds the first key a replica still on the old configuration refuses the tokens the new ones sign, and the client gets a new one with its refresh token.
 - **Rotation.** Each refresh returns a new refresh token and retires the one used.
 - **Reuse ends the session.** A retired token presented again was copied, so every token of that sign-in is deleted and both holders sign in again.
 - **Bursts can be allowed.** With `JWT_REFRESH_REUSE_GRACE` (off by default), a token presented again within that window is the client's own burst: each request gets a token, and when one of them is rotated the others are retired. Without it, two refreshes racing with the same token count as a reuse. The window trades detection for convenience: a thief replaying inside it is not told apart.
@@ -256,11 +259,11 @@ Then, within `SHUTDOWN_TIMEOUT` (10 s by default):
 All configuration comes from environment variables, optionally loaded from a `.env` file that never overrides real variables.
 
 - The full list with defaults is in `app/.env.example`.
-- Only `DATABASE_URL` and `JWT_SECRET` are required.
+- Only `DATABASE_URL` and one of `JWT_SECRET` and `JWT_PRIVATE_KEYS` are required.
 - Production (`APP_ENV=production`) also enables:
   - Gin release mode
   - docs off by default
-  - a JWT secret of at least 32 characters
+  - a JWT secret of at least 32 characters, when there is one
   - `MAIL_URL` required, because without it mail is written to the log
   - no statement logging
 

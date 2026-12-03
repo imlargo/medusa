@@ -72,6 +72,9 @@ func newRouterAndContract(c *Container) (*gin.Engine, *api.API) {
 	return router, registerRoutes(router, c)
 }
 
+// jwksPath is where the public keys of the access tokens are served.
+const jwksPath = "/.well-known/jwks.json"
+
 // ginMode maps the deployment environment onto Gin's own mode. Release mode
 // disables Gin's debug output and startup warnings.
 func ginMode(c *Container) string {
@@ -125,6 +128,11 @@ func registerRoutes(router *gin.Engine, c *Container) *api.API {
 	// orchestrators keep getting an answer even while the app sheds load.
 	router.GET("/health", c.Handlers.Health.Live)
 	router.GET("/ready", c.Handlers.Health.Ready)
+
+	// The public keys of the access tokens, for a service that verifies
+	// them without holding a key that signs (auth.NewVerifier). Empty while
+	// the tokens are signed with JWT_SECRET.
+	router.GET(jwksPath, gin.WrapH(c.JWT.JWKS()))
 
 	v1 := router.Group("/v1")
 

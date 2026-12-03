@@ -76,6 +76,15 @@ type DatabaseConfig struct {
 
 // AuthConfig signs and times the access and refresh tokens.
 type AuthConfig struct {
+	// JwtPrivateKeys are Ed25519 private keys as PEM blocks. The first one
+	// signs the access tokens and all of them verify, so a key is replaced
+	// by adding the new one last, moving it first, and removing the old one,
+	// one deploy each.
+	JwtPrivateKeys string
+
+	// JwtSecret signs the access tokens (HS256) when there are no private
+	// keys. With private keys it only verifies the tokens it signed before
+	// them, until it is removed.
 	JwtSecret         string
 	JwtIssuer         string
 	TokenExpiration   time.Duration
@@ -220,7 +229,8 @@ func Load() (*Config, error) {
 			URL: l.Required(envDatabaseURL),
 		},
 		Auth: AuthConfig{
-			JwtSecret:         l.Required(envJWTSecret),
+			JwtPrivateKeys:    pemFromEnv(l.String(envJWTPrivateKeys, "")),
+			JwtSecret:         l.String(envJWTSecret, ""),
 			JwtIssuer:         l.String(envJWTIssuer, defaultJWTIssuer),
 			TokenExpiration:   l.Duration(envJWTTokenExpiration, defaultTokenExpiration),
 			RefreshExpiration: l.Duration(envJWTRefreshExpiration, defaultRefreshExpiration),
@@ -270,6 +280,12 @@ func Load() (*Config, error) {
 	}
 
 	return cfg, nil
+}
+
+// pemFromEnv returns a PEM value as it was written. Where a variable cannot
+// hold line breaks, they are written as the two characters \n.
+func pemFromEnv(value string) string {
+	return strings.ReplaceAll(value, `\n`, "\n")
 }
 
 // LoadDatabase reads only what migrations need, so the migrate step does not
@@ -342,7 +358,10 @@ func (c *Config) Validate() error {
 			envJWTRefreshExpiration, c.Auth.RefreshExpiration, envJWTTokenExpiration, c.Auth.TokenExpiration))
 	}
 
-	if c.Environment.IsProduction() && len(c.Auth.JwtSecret) < minJWTSecretLength {
+	if c.Auth.JwtSecret == "" && c.Auth.JwtPrivateKeys == "" {
+		errs = append(errs, fmt.Errorf("%s or %s: one of them is required to sign the access tokens", envJWTPrivateKeys, envJWTSecret))
+	}
+	if c.Environment.IsProduction() && c.Auth.JwtSecret != "" && len(c.Auth.JwtSecret) < minJWTSecretLength {
 		errs = append(errs, fmt.Errorf("%s: must be at least %d characters in %s", envJWTSecret, minJWTSecretLength, EnvProduction))
 	}
 	// Staging is deployed too: what only a developer's machine may do is
