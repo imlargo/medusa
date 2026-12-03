@@ -329,7 +329,7 @@ A step that returned nil is recorded on the job, under its lease, and a later ru
 - A handler has tens of steps, not thousands: they are read with the job at every claim.
 - A step that is one short write to the database can be recorded with it: `Step` inside `store.WithTx`, with its `ctx`. One step per transaction, before any other write of it, and nothing slow in it, since it holds the job's row and the lease is renewed behind it.
 - Steps say what one job did. A handler registered with `queue.Coalesce()` stands in for other jobs, so it does not run in steps.
-- `jobs.Retry(id)` keeps the steps of a failed job; `jobs.RetryFromStart(id)` forgets them, for a step whose result turned out wrong.
+- `jobs.Retry(id)` keeps the steps of a failed job; `jobs.RetryFromStart(id)` forgets them, for a step whose result turned out wrong. The queue admin shows the steps a job finished and offers both.
 
 When the application keeps its own row for a job's work (a render, an export), three things keep the two in step:
 
@@ -471,6 +471,7 @@ Every module (the core and each battery) is versioned and released on its own, w
 - Generated code (each feature's `internal/db`, `app/api/errors.md`, the templates of `cmd/medusa`) is regenerated, never edited. The OpenAPI document is not generated into the repo: it is built from the routes when the API starts, and served at `/openapi.json` and `/docs` when `DOCS_ENABLED` is on. CI compares it with the base's and fails on a breaking change the PR does not accept (see Change the API contract).
 - Migrations never run on API startup, and a migration on `main` is never edited. A new one passes CI's `migration lint`, and what renames or removes goes through expand and contract (see "Change a table the app is using").
 - Every error a client can see is an `apperr` error declared in an `errors.go`, with a `domain.rule` code. Causes go in `WithCause` and reach the log, never the response.
+- A link that verifies or changes an address is followed by its account, signed in (`g.protected`): the token proves the mailbox, the session proves the password. Only the reset link works alone, since it is how an account without a session is taken back.
 - A link that proves someone received a mail (a password reset, a verification) carries an `auth.OneTimeTokens` token in its fragment, is redeemed in the transaction of the write it allows, and its request endpoint answers the same for every address when anyone can call it: the lookup and the mail are a job's. A route that takes the caller's password (the change of address) may say an address is taken, as registration does.
 - A route whose body carries a password goes on `g.sensitive`, which runs no `middleware.Idempotency`, and refuses an `Idempotency-Key` (`account.ErrIdempotencyKeyWithPassword`): the middleware keeps a fast hash of the body.
 - A change that takes an account over (its password, its address) asks a signed-in caller for the current password again (`reauthenticate` in `account/service.go`), and answers a wrong one with a declared 400, never a 401. A link that confirms an address is bound to that address: the address is part of the token's purpose (`emailChanges`).

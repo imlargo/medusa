@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -92,6 +93,7 @@ type jobView struct {
 	FailedAt        time.Time       `json:"failed_at"`
 	StartedAt       *time.Time      `json:"started_at"`
 	CancelRequested bool            `json:"cancel_requested"`
+	Steps           []string        `json:"steps"`
 }
 
 type listView struct {
@@ -462,5 +464,80 @@ func TestCancelOfARunningJobMarksIt(t *testing.T) {
 	}
 	if job := list.Jobs[0]; job.ID != id || job.State != "running" || !job.CancelRequested || job.StartedAt == nil || job.Attempts != 1 {
 		t.Errorf("the running job after a cancel = %+v, want it marked, with when it started", job)
+	}
+}
+
+// A job that runs in steps shows the ones it finished, where it failed and
+// while it waits. A retry keeps them, and a retry from the start forgets
+// them.
+func TestTheStepsAJobFinishedAreShownAndARetryFromTheStartForgetsThem(t *testing.T) {
+	t.Parallel()
+	f := setup(t)
+
+	finish := func(id int64, steps string) {
+		t.Helper()
+		if _, err := f.pool.Exec(t.Context(), "UPDATE medusa_jobs SET steps = $2::jsonb WHERE id = $1", id, steps); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stored := func(id int64) (steps string) {
+		t.Helper()
+		if err := f.pool.QueryRow(t.Context(), "SELECT steps::text FROM medusa_jobs WHERE id = $1", id).Scan(&steps); err != nil {
+			t.Fatal(err)
+		}
+		return steps
+	}
+
+	kept := f.enqueue(t, "video.render", nil)
+	forgotten := f.enqueue(t, "video.render", nil)
+	plain := f.enqueue(t, "mail.send", nil)
+	for _, id := range []int64{kept, forgotten} {
+		finish(id, `{"upload": {"key": "a.mp4"}, "download": null}`)
+	}
+	for _, id := range []int64{kept, forgotten, plain} {
+		f.fail(t, id, "the encoder crashed")
+	}
+
+	var failed listView
+	if status := f.do(t, http.MethodGet, "/failed", &failed); status != http.StatusOK || len(failed.Jobs) != 3 {
+		t.Fatalf("GET /failed = %d %+v, want the three jobs", status, failed)
+	}
+	if got := failed.Jobs[1].Steps; !slices.Equal(got, []string{"download", "upload"}) {
+		t.Errorf("the steps of the failed job = %v, want download and upload, sorted", got)
+	}
+	if got := failed.Jobs[0].Steps; got == nil || len(got) != 0 {
+		t.Errorf("the steps of a job without steps = %#v, want an empty list and not null", got)
+	}
+
+	path := func(id int64) string { return "/jobs/" + strconv.FormatInt(id, 10) + "/retry" }
+	if status := f.do(t, http.MethodPost, path(kept), nil); status != http.StatusNoContent {
+		t.Fatalf("retry = %d, want 204", status)
+	}
+	if got := stored(kept); !strings.Contains(got, "upload") {
+		t.Errorf("the steps after a retry = %s, want them kept", got)
+	}
+	if status := f.do(t, http.MethodPost, path(forgotten)+"?from=start", nil); status != http.StatusNoContent {
+		t.Fatalf("retry from the start = %d, want 204", status)
+	}
+	if got := stored(forgotten); got != "{}" {
+		t.Errorf("the steps after a retry from the start = %s, want none", got)
+	}
+	if !strings.Contains(f.logs.String(), "retried from the start") {
+		t.Errorf("the retry from the start left no line of its own in the log: %s", f.logs)
+	}
+
+	// The retried jobs wait again, one with its steps and one without.
+	var active listView
+	f.do(t, http.MethodGet, "/jobs", &active)
+	if len(active.Jobs) != 2 || !slices.Equal(active.Jobs[1].Steps, []string{"download", "upload"}) || len(active.Jobs[0].Steps) != 0 {
+		t.Errorf("GET /jobs after the retries = %+v, want the first job with its steps and the second without", active.Jobs)
+	}
+
+	var refused map[string]string
+	if status := f.do(t, http.MethodPost, path(plain)+"?from=the-middle", &refused); status != http.StatusBadRequest || refused["code"] != "invalid_request" {
+		t.Errorf("a retry from somewhere else = %d %v, want 400 invalid_request", status, refused)
+	}
+	if status := f.do(t, http.MethodPost, path(kept)+"?from=start", &refused); status != http.StatusNotFound {
+		t.Errorf("a retry from the start of a job that waits = %d, want 404", status)
 	}
 }

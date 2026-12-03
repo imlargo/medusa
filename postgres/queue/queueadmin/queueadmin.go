@@ -23,6 +23,8 @@
 // The lists take queue, kind, limit (50, at most 500) and before (the id of
 // the last job of the previous page, which the answer gives as next_before);
 // /jobs also takes state, queued or running. A retry and a cancel answer 204.
+// A retry keeps the steps the job finished, which both lists give as steps;
+// with ?from=start it forgets them and the job does all its work again.
 // An error is {"code": "...", "error": "..."}: the code is stable
 // (unauthorized, invalid_request, not_found, internal), the text is for a
 // person.
@@ -210,6 +212,7 @@ type failedView struct {
 	Attempts  int             `json:"attempts"`
 	LastError string          `json:"last_error"`
 	FailedAt  time.Time       `json:"failed_at"`
+	Steps     []string        `json:"steps"`
 }
 
 func (h *handler) failed(w http.ResponseWriter, r *http.Request) {
@@ -226,7 +229,7 @@ func (h *handler) failed(w http.ResponseWriter, r *http.Request) {
 
 	views := make([]failedView, len(jobs))
 	for i, job := range jobs {
-		views[i] = failedView{ID: job.ID, Queue: job.Queue, Kind: job.Kind, Attempts: job.Attempts, LastError: job.LastError, FailedAt: job.FailedAt}
+		views[i] = failedView{ID: job.ID, Queue: job.Queue, Kind: job.Kind, Attempts: job.Attempts, LastError: job.LastError, FailedAt: job.FailedAt, Steps: named(job.Steps)}
 		if h.payloads {
 			views[i].Payload = job.Payload
 		}
@@ -247,6 +250,7 @@ type activeView struct {
 	ScheduledFor    time.Time       `json:"scheduled_for"`
 	StartedAt       *time.Time      `json:"started_at"`
 	CancelRequested bool            `json:"cancel_requested"`
+	Steps           []string        `json:"steps"`
 }
 
 func (h *handler) active(w http.ResponseWriter, r *http.Request) {
@@ -274,6 +278,7 @@ func (h *handler) active(w http.ResponseWriter, r *http.Request) {
 			ID: job.ID, Queue: job.Queue, Kind: job.Kind, State: string(job.State),
 			Attempts: job.Attempts, MaxAttempts: job.MaxAttempts, LastError: job.LastError,
 			EnqueuedAt: job.EnqueuedAt, ScheduledFor: job.ScheduledFor, CancelRequested: job.CancelRequested,
+			Steps: named(job.Steps),
 		}
 		if !job.StartedAt.IsZero() {
 			views[i].StartedAt = &job.StartedAt
@@ -285,8 +290,29 @@ func (h *handler) active(w http.ResponseWriter, r *http.Request) {
 	respond(w, http.StatusOK, map[string]any{"jobs": views, "next_before": nextBefore(len(jobs), page.limit, func(i int) int64 { return jobs[i].ID })})
 }
 
+// named is steps as JSON shows them: a job without steps has an empty list,
+// never null.
+func named(steps []string) []string {
+	if steps == nil {
+		return []string{}
+	}
+	return steps
+}
+
+// retryFromStart is the value of from that makes a retry forget the steps
+// the job finished.
+const retryFromStart = "start"
+
 func (h *handler) retry(w http.ResponseWriter, r *http.Request) {
-	h.act(w, r, "retried", "it is not a failed job: it does not exist, or was already retried", h.jobs.Retry)
+	const refused = "it is not a failed job: it does not exist, or was already retried"
+	switch from := r.URL.Query().Get("from"); from {
+	case "":
+		h.act(w, r, "retried", refused, h.jobs.Retry)
+	case retryFromStart:
+		h.act(w, r, "retried from the start", refused, h.jobs.RetryFromStart)
+	default:
+		problem(w, http.StatusBadRequest, "from is start, or left out")
+	}
 }
 
 func (h *handler) cancel(w http.ResponseWriter, r *http.Request) {

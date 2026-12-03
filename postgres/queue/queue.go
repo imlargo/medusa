@@ -554,6 +554,11 @@ type FailedJob struct {
 	Attempts  int
 	LastError string
 	FailedAt  time.Time
+
+	// Steps names the steps the job finished ([Step]), sorted by their
+	// bytes, as slices.Sort does. [Client.Retry]
+	// keeps them and [Client.RetryFromStart] forgets them.
+	Steps []string
 }
 
 // FailedFilter selects failed jobs. Empty fields match everything.
@@ -579,7 +584,8 @@ func (c *Client) Failed(ctx context.Context, filter FailedFilter) ([]FailedJob, 
 	}
 
 	rows, err := c.conn.Query(ctx, `
-		SELECT id, queue, kind, payload, attempts, last_error, finished_at
+		SELECT id, queue, kind, payload, attempts, last_error, finished_at,
+		       ARRAY(SELECT step FROM jsonb_object_keys(steps) AS step ORDER BY step COLLATE "C")
 		FROM medusa_jobs
 		WHERE status = 'failed'
 		  AND ($1 = '' OR queue = $1)
@@ -596,7 +602,7 @@ func (c *Client) Failed(ctx context.Context, filter FailedFilter) ([]FailedJob, 
 	var jobs []FailedJob
 	for rows.Next() {
 		var job FailedJob
-		if err := rows.Scan(&job.ID, &job.Queue, &job.Kind, &job.Payload, &job.Attempts, &job.LastError, &job.FailedAt); err != nil {
+		if err := rows.Scan(&job.ID, &job.Queue, &job.Kind, &job.Payload, &job.Attempts, &job.LastError, &job.FailedAt, &job.Steps); err != nil {
 			return nil, fmt.Errorf("queue: list failed jobs: %w", err)
 		}
 		jobs = append(jobs, job)

@@ -280,17 +280,17 @@ func TestANewAccountVerifiesItsAddressByMail(t *testing.T) {
 	if err != nil {
 		t.Fatalf("IssuePasswordReset() = %v", err)
 	}
-	if err := service.VerifyEmail(ctx, reset); !errors.Is(err, auth.ErrInvalidOneTimeToken) {
+	if err := service.VerifyEmail(ctx, userID, reset); !errors.Is(err, auth.ErrInvalidOneTimeToken) {
 		t.Errorf("VerifyEmail() with a reset token = %v, want auth.ErrInvalidOneTimeToken", err)
 	}
 
-	if err := service.VerifyEmail(ctx, verification); err != nil {
+	if err := service.VerifyEmail(ctx, userID, verification); err != nil {
 		t.Fatalf("VerifyEmail() = %v", err)
 	}
 	if err := service.RequireVerifiedEmail(ctx, userID); err != nil {
 		t.Errorf("RequireVerifiedEmail() after the link is followed = %v, want nil", err)
 	}
-	if err := service.VerifyEmail(ctx, verification); !errors.Is(err, auth.ErrInvalidOneTimeToken) {
+	if err := service.VerifyEmail(ctx, userID, verification); !errors.Is(err, auth.ErrInvalidOneTimeToken) {
 		t.Errorf("VerifyEmail() with a used link = %v, want auth.ErrInvalidOneTimeToken", err)
 	}
 
