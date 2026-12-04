@@ -716,9 +716,17 @@ func (w *Worker) run(jobsCtx context.Context, job *Job) error {
 
 	attrs := []any{slog.String("kind", job.Kind), slog.Int64("job", job.ID), slog.Int("attempt", job.Attempt), slog.Duration("took", took)}
 	switch {
-	case lost.Load(), errors.Is(err, ErrLeaseLost):
-		// The second is a step that found out before the heartbeat did.
+	case lost.Load():
 		w.logger.Warn("queue job lost its lease; another worker has it", attrs...)
+	case errors.Is(err, ErrLeaseLost):
+		// A step, or the handler's own HoldsLease, found out before the
+		// heartbeat did: the job was canceled, or another worker has it. fail
+		// writes only while this run still holds the lease, so it removes a
+		// canceled job at once and leaves another worker's job alone.
+		w.logger.Info("queue job stopped: it was canceled or another worker has it", append(attrs, slog.Any("error", err))...)
+		w.record(job, func(ctx context.Context) (bool, error) {
+			return w.client.fail(ctx, job, err, false, w.backoff(job.Attempt), w.onGiveUp)
+		})
 	case err == nil:
 		w.logger.Debug("queue job succeeded", attrs...)
 		w.record(job, func(ctx context.Context) (bool, error) { return w.client.succeed(ctx, job) })

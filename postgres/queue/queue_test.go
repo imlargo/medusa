@@ -1361,6 +1361,76 @@ func TestCancelStopsARunningJob(t *testing.T) {
 	}
 }
 
+// A handler that checks HoldsLease hears of a cancel before the heartbeat
+// does, and returns ErrLeaseLost. The job is removed when it returns, not
+// left running until it is reaped.
+func TestACanceledJobIsRemovedWhenItsHandlerReturnsErrLeaseLost(t *testing.T) {
+	t.Parallel()
+	c, pool := newClient(t)
+
+	id, _, err := c.Enqueue(t.Context(), "render", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var givenUp atomic.Int32
+	w := fastWorker(c, Queues{DefaultQueue: 1}, WithOnGiveUp(func(context.Context, *Job, error) error {
+		givenUp.Add(1)
+		return nil
+	}))
+	w.Handle("render", func(ctx context.Context, job *Job) error {
+		if canceled, err := c.CancelJob(ctx, job.ID); err != nil || !canceled {
+			t.Errorf("CancelJob() = %v, %v, want true", canceled, err)
+		}
+		if held, err := c.HoldsLease(ctx, job); err != nil || held {
+			t.Errorf("HoldsLease() after the cancel = %v, %v, want false", held, err)
+		}
+		return ErrLeaseLost
+	})
+
+	if err := runOnce(t, w, "render"); !errors.Is(err, ErrLeaseLost) {
+		t.Fatalf("the run = %v, want ErrLeaseLost", err)
+	}
+	if jobExists(t, pool, id) {
+		t.Error("the canceled job is still in the table, want it removed when its handler returned")
+	}
+	if givenUp.Load() != 0 {
+		t.Errorf("give-ups = %d, want none for a canceled job", givenUp.Load())
+	}
+}
+
+// A handler that returns ErrLeaseLost because another worker has the job
+// changes nothing of that worker's run.
+func TestAHandlerThatReturnsErrLeaseLostLeavesTheOtherRunsJobAlone(t *testing.T) {
+	t.Parallel()
+	c, pool := newClient(t)
+
+	id, _, err := c.Enqueue(t.Context(), "render", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	w := fastWorker(c, Queues{DefaultQueue: 1})
+	w.Handle("render", func(ctx context.Context, _ *Job) error {
+		// Another worker takes the job while this run is on it.
+		if _, err := pool.Exec(ctx, "UPDATE medusa_jobs SET lease_token = gen_random_uuid() WHERE id = $1", id); err != nil {
+			t.Errorf("take the job: %v", err)
+		}
+		return ErrLeaseLost
+	})
+
+	if err := runOnce(t, w, "render"); !errors.Is(err, ErrLeaseLost) {
+		t.Fatalf("the run = %v, want ErrLeaseLost", err)
+	}
+	var status, lastError string
+	if err := pool.QueryRow(t.Context(), "SELECT status, coalesce(last_error, '') FROM medusa_jobs WHERE id = $1", id).Scan(&status, &lastError); err != nil {
+		t.Fatalf("read the job: %v", err)
+	}
+	if status != string(StateRunning) || lastError != "" {
+		t.Errorf("the job = %s with last error %q, want still running for the other worker, with no error recorded", status, lastError)
+	}
+}
+
 // The cancel is not lost when the worker is: whoever moves the job next
 // removes it instead of running it again.
 func TestACanceledJobIsNeverHandedBack(t *testing.T) {

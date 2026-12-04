@@ -4,6 +4,10 @@ All notable changes to `github.com/imlargo/medusa/postgres`. The format follows 
 
 ## [Unreleased]
 
+### Fixed
+
+- A running job that is canceled, and whose handler returns an error wrapping `queue.ErrLeaseLost` before the worker's heartbeat hears of the cancel (as a handler does that checks `HoldsLease`), is removed when the handler returns, as in `v0.8.0` and before. Since `v0.9.0` it stayed `running` until its lease expired and the reaper removed it, and the log said another worker had it. When another worker does have the job, its run is left alone, as before.
+
 ## [0.10.0] - 2026-12-03
 
 ### Added
